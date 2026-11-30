@@ -279,6 +279,9 @@ def cmd_add_tables(lang: str, project: Path, into: str | None = None, stars: str
     if status == "kept":
         print(f"add-tables: kept {target}: it differs from this kit's copy (an older kit, or the project's edits); "
               "to take this kit's copy, delete it and rerun")
+        if "table_label" not in (project / target).read_text(encoding="utf-8", errors="replace"):
+            print(f"add-tables: {target} has no tex_text(), label_key() or table_label() (kit 0.8): copy the three "
+                  f"functions from {template} into it")
     elif status == "current":
         print(f"add-tables: {target} is current")
     if not own:
@@ -334,4 +337,5 @@ def notes(project: Path, lang: str, folder: str, target: str) -> None:
         print(f"add-tables: import {target} the way the project imports its library")
     call = "style <- table_style(param)" if lang == "r" else "style = table_style(param)"
     print(f"add-tables: in a driver, {call}, then tex_number(), star_marker(), se_cell(), tex_table() and "
-          "write_tex() with that style")
+          "write_tex() with that style, and table_label(name, param) for the paper's labels (label_<key> in "
+          "analysis/params.yml)")

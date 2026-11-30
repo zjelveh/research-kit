@@ -18,7 +18,7 @@ flowchart TB
     subgraph session["Each Claude Code session in a kit project"]
         direction LR
         start["Session start: rules, current state, status checks"]
-        skills["/kit:notes, /kit:lit, /kit:numbers, /kit:figures, /kit:code, /kit:writing, /kit:slides"]
+        skills["/kit:notes, /kit:lit, /kit:numbers, /kit:figures, /kit:code, /kit:tables, /kit:writing, /kit:slides"]
         review["/kit:review: Codex reviews the code change; Claude checks each finding"]
         learn["/kit:learn: saves a correction"]
         checkpoint["/kit:checkpoint: updates the current state"]
@@ -61,6 +61,7 @@ flowchart TB
 - **Parameters.** Every number, date and path the code uses lives in `analysis/params.yml`, with a comment saying what it is and why, and code reads it with `param("name")`. A git hook blocks a commit that types such a value on a new or edited line.
 - **Generated numbers and tables.** Each language's `make_numbers` script writes `numbers.tex`, one LaTeX macro per result, and the claims ledger records which script produced each one. The paper and the talks use the macros. A git hook blocks a commit that adds a hand-typed number to the paper or the slides, and, in the paper, a table that prints a negative number with a hyphen, uses stars without a legend, or gives a star a different threshold from the paper's other tables. See [The paper's checks](#the-papers-checks).
 - **Figures.** `/kit:figures` records each figure's data, the reader's task and the chosen idiom in a short spec, checks the design against a catalogue of 52 visualization idioms, and only then writes the plotting code, as a library function whose sizes and other numbers are parameters.
+- **Tables.** `/kit:tables` settles the paper's table conventions and variable labels once, agrees with you what each table compares and what it says (and whether a figure would say it better), picks a layout from a catalogue of table idioms with exemplars from top journals, and renders the table with the manuscript's own preamble so Claude and you can look at it.
 - **Prose.** `/kit:writing` works from the paper's argument down: a short argument file, a section outline you approve, the whole section drafted and read in context, and line edits last.
 - **Checkpoints.** `/kit:checkpoint` updates `CURRENT_STATE.md` before a session ends, so the next session starts where this one stopped.
 - **Code review.** With the Codex CLI installed, `/kit:review` has Codex review a code change. Claude then checks each finding against the code and proposes fixes for your approval.
@@ -127,14 +128,17 @@ my-paper/
 | `/kit:learn` | Saves a lesson to your rules, voice, writing patterns, slide or figure style, or a venue file, or to the project's `CLAUDE.md` | A correction that should hold from now on |
 | `/kit:notes` | Research questions, dated memos and notation | Recording an idea, conjecture, memo or symbol |
 | `/kit:lit` | Literature map, verified `.bib` entries and saved searches | Searching, adding or citing literature |
-| `/kit:numbers` | Generated number macros, and the number and table checks | Adding a number, table or figure, or a commit blocked by the numbers check |
+| `/kit:numbers` | Generated number macros, and the number and table checks | Adding a number, or a commit blocked by the numbers or table check |
 | `/kit:figures` | Designs a figure from its data and the reader's task with Munzner's idioms, or critiques an existing one | Making or reviewing a figure |
+| `/kit:tables` | Settles the paper's table conventions and labels, records what each table compares and says, picks a layout from the table idioms, writes it with the table writer and renders it to check; also critiques one table or reviews them all | Making or reviewing a table, or adding the table writer |
 | `/kit:code` | Reads the project's code map first, keeps definitions in the project's library and every number, date and path in its parameter files, and answers quick questions with dated explore scripts; a pre-commit check blocks typed values and functions in pipeline scripts | Writing or changing analysis code, or a commit blocked by the code gate |
 | `/kit:writing` | Works from the paper's argument to a section outline, a whole-section draft and line edits, with the voice, writing patterns and venue rules | Drafting or editing manuscript prose |
 | `/kit:slides` | Beamer talks from the kit's template, slide by slide | Creating or revising a talk |
 | `/kit:review` | Codex reviews the change; Claude checks every finding and proposes fixes for approval | Before reporting a change to 2+ code files as done |
 
 `/kit:figures` builds on Tamara Munzner's framework in *Visualization Analysis & Design* (2014) and her lecture decks: each idiom file cites the deck pages it rests on, and idioms marked `origin: kit` are the kit's own, built in her terms. Idioms you add are marked `origin: own`.
+
+`/kit:tables` draws on Gelman, Pasarica and Dodhia, "Let's Practice What We Preach: Turning Tables into Graphs" (*The American Statistician*, 2002), and Wainer, *A Study of Display Methods for NAEP Results: I. Tables* (ETS Research Report RR-95-10, 1995), each cited by page. Its idioms come from the tables of recent papers in top journals of economics, political science, sociology and demography, criminology, public health and medicine, statistics, and computing. Each idiom cites published exemplar tables by article and table number, and none is reproduced.
 
 ## Analysis code and parameters
 
@@ -178,7 +182,7 @@ The paper's clone gets its own pre-commit hook, which runs two checks on what th
 - significance stars with no legend in the table;
 - a legend whose thresholds differ from what most of the paper's tables say.
 
-**The table writer** writes tables that pass these checks: `kit scaffold.py add-tables r|python --stars '*:0.1,**:0.05,***:0.01'` (or `--no-stars`) copies `tex_tables.R` or `tex_tables.py` into the project's library, where the project owns it, and appends the paper's table settings to `analysis/params.yml`: the star rule, decimals, thousands separator, brackets for standard errors and intervals, the p-value form, the notes and the table's size. Every number goes through one formatter with a real minus; stars and their legend come from the same thresholds; a p-value is never printed as zero or on the other side of a threshold. A driver builds the style once, `style <- table_style(param)`, and overrides a setting for one table by name (`table_style(param, size = "scriptsize")`). The writer uses base R or Python's standard library only, so the paper's replication code runs without the kit. Your usual settings for new papers go in `kit customize table-style`.
+**The table writer** writes tables that pass these checks: `kit scaffold.py add-tables r|python --stars '*:0.1,**:0.05,***:0.01'` (or `--no-stars`) copies `tex_tables.R` or `tex_tables.py` into the project's library, where the project owns it, and appends the paper's table settings to `analysis/params.yml`: the star rule, decimals, thousands separator, brackets for standard errors and intervals, the p-value form, the notes and the table's size. Every number goes through one formatter with a real minus; stars and their legend come from the same thresholds; a p-value is never printed as zero or on the other side of a threshold. A driver builds the style once, `style <- table_style(param)`, and overrides a setting for one table by name (`table_style(param, size = "scriptsize")`). Variable names print as the paper's labels, plain text in `analysis/params.yml` that the figures share (`table_label(name, param)`). The writer uses base R or Python's standard library only, so the paper's replication code runs without the kit. Your usual settings for new papers go in `kit customize table-style`. `/kit:tables` covers designing a table with it.
 
 A negative zero printed with a real minus (`$-$0.0`) and a table input the check can't find are warnings, not blocks; a negative zero printed with a hyphen (`-0.0`) blocks, as a hyphen. A line that has to keep a form ends with `%table-ok: <reason>`, and a table whose legend is given elsewhere carries `%legend-ok: <reason>`. `kit lint_tables.py --project . --report` lists where the paper mixes two forms of one thing, such as p-values with and without a leading zero, or captions with and without a final period. Which form to use is the project's choice; the report only shows the mix.
 

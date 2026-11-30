@@ -460,3 +460,56 @@ def test_the_by_name_rule_in_python_and_r():
     assert not lint_code.reads_params_by_name("a.py", 'param("x")\n# param(n)\n"param(n)"\n')
     assert lint_code.reads_params_by_name("a.R", "v <- lapply(names, function(n) param(n))\n")
     assert not lint_code.reads_params_by_name("a.R", 'param("x")  # param(n)\nparam_path( "y")\n')
+
+
+# Labels (tables spec sections 4.2 and 8).
+LABEL_PARAMS = """
+# Labels: plain text shared by tables and figures; texlabel_<key> overrides one for tables
+
+# Rearrested on any charge within 180 days of release
+label_rearrest_180: 'Rearrested within 6 months'
+# Age in years at release
+label_age_at_release: 'Age at release'
+# The R-squared row
+texlabel_r2: '$R^2$'
+# Failed to appear at a court date
+label_fta: 'Failed to appear'
+# A label no code uses
+label_unused: 'Unused'
+# The outcomes of the main table
+outcomes: ['rearrest_180', 'fta']
+"""
+RUN_T = ('d[["age.at.release"]] <- 1\nr2 <- table_label("R2", param)\n'
+         'labs <- vapply(param("outcomes"), table_label, "", param = param)\n')
+
+
+def test_labels_are_used_where_a_name_is_quoted_or_listed_and_counted_on_one_line(project, capsys):
+    write(project / "analysis" / "params.yml", PARAMS + LABEL_PARAMS)
+    write(project / "analysis" / "run_t.R", RUN_T)
+    out = out_of(capsys, project)
+    assert "5 parameters (1 unused), 5 labels (1 not found in code)," in out.splitlines()[0]
+    params = section(out, "Parameters")
+    assert "5 labels (label_* and texlabel_*), 1 not found in code: --all lists them" in params
+    assert "label_fta" not in params and "outcomes = ['rearrest_180', 'fta']" in params
+    assert "## Labels" not in out
+
+
+def test_all_lists_each_label_with_its_users(project, capsys):
+    write(project / "analysis" / "params.yml", PARAMS + LABEL_PARAMS)
+    write(project / "analysis" / "run_t.R", RUN_T)
+    write(project / "analysis" / "run_f.py", 'from params import param\nlabel = param("label_fta")\n')
+    labels = section(out_of(capsys, project, "--all"), "Labels")
+    assert "label_rearrest_180 = 'Rearrested within 6 months'  pipeline:13  used in 1: analysis/run_t.R" in labels
+    assert "label_age_at_release = 'Age at release'  pipeline:15  used in 1: analysis/run_t.R" in labels
+    assert "texlabel_r2 = '$R^2$'  pipeline:17  used in 1: analysis/run_t.R" in labels
+    assert "label_fta = 'Failed to appear'  pipeline:19  used in 2: analysis/run_f.py, analysis/run_t.R" in labels
+    assert "label_unused = 'Unused'  pipeline:21  used in 0" in labels
+
+
+def test_label_keys_come_from_the_writer_template():
+    key = code_map.label_key()
+    assert (key("Age.at.Release"), key("x-1 y")) == ("age_at_release", "x_1_y")
+    users = {"outcomes": {"a.R"}}
+    params = {"label_x_1": ("X", 1, "", "pipeline"), "outcomes": (["x.1", "café", ""], 2, "", "pipeline")}
+    code_map.label_uses(users, {"b.py": [(1, "x-1"), (2, "café")]}, params)
+    assert users["label_x_1"] == {"a.R", "b.py"}

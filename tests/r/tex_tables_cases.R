@@ -1,4 +1,5 @@
-# Runs the R table writer on the shared cases (tests/fixtures/tex_tables_cases.csv) and two whole tables, for
+# Runs the R table writer on the shared cases (tests/fixtures/tex_tables_cases.csv: cells, label text and keys,
+# labels read through param) and three whole tables, for
 # tests/python/test_tex_tables.py, which runs the Python writer the same way and compares the text.
 # Usage: Rscript --vanilla tex_tables_cases.R <tex_tables.R> <cases.csv> <out file>, from a project folder whose
 # analysis/params.R reads the style's analysis/params.yml.
@@ -6,7 +7,8 @@ args <- commandArgs(trailingOnly = TRUE)
 source("analysis/params.R")
 source(args[[1]])
 style <- table_style(param)
-cases <- read.csv(args[[2]], colClasses = "character", na.strings = character(), check.names = FALSE)
+cases <- read.csv(args[[2]], colClasses = "character", na.strings = character(), check.names = FALSE,
+                  encoding = "UTF-8")
 value <- function(s) if (identical(s, "NA")) NA else if (nzchar(s)) as.numeric(s) else NULL
 one <- function(r) {
   d <- value(r[["decimals"]])
@@ -18,7 +20,10 @@ one <- function(r) {
          interval = interval_cell(value(r[["a"]]), value(r[["b"]]), style, decimals = d),
          p = p_cell(value(r[["a"]]), style),
          star = star_marker(value(r[["a"]]), style),
-         legend = star_legend(style))
+         legend = star_legend(style),
+         text = tex_text(r[["a"]]),
+         key = label_key(r[["a"]]),
+         label = table_label(r[["a"]], param))
 }
 out <- vapply(seq_len(nrow(cases)), function(i) {
   r <- as.list(cases[i, ])

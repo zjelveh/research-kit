@@ -34,6 +34,10 @@ STYLES = {
                "table_tabcolsep": "'4pt'", "table_arraystretch": "'1.2'", "table_caption_period": "true",
                "table_notes_size": "''"},
 }
+# The labels the shared cases read through param(), as written in params.yml.
+LABELS = {"label_rearrest_180": "'Rearrested within 6 months'", "label_age_at_release": "'Age at release'",
+          "label_r2": "'R-squared'", "texlabel_r2": "'$R^2$'", "label_share_up": "'50% & up'",
+          "label_womens_wages": "'Women''s wages'", "label_count": "12"}
 
 
 def load_writer():
@@ -48,18 +52,19 @@ tt = load_writer()
 
 
 def params_text(overrides):
-    """A params.yml holding the kit's default table settings with these entries replaced or added."""
+    """A params.yml holding the kit's default table settings and the test labels, with these entries replaced or
+    added."""
     entries, problems = kit_params.read_text(DEFAULT.read_text(), "default")
     assert not problems
     lines = ["# Parameters for a test (research-kit)", ""]
     raw = {name: line.split(":", 1)[1].strip() for line in DEFAULT.read_text().splitlines()
            if (name := line.split(":", 1)[0]) in entries}
-    for name, value in {**raw, **overrides}.items():
+    for name, value in {**raw, **LABELS, **overrides}.items():
         lines += [f"# {name}", f"{name}: {value}", ""]
     return "\n".join(lines)
 
 
-def style_of(overrides=ECON, **kw):
+def param_of(overrides=ECON):
     entries, problems = kit_params.read_text(params_text(overrides), "test")
     assert not problems, problems
 
@@ -67,11 +72,15 @@ def style_of(overrides=ECON, **kw):
         if name not in entries:
             raise KeyError(f"no parameter {name!r}")
         return entries[name][0]
-    return tt.table_style(param, **kw)
+    return param
+
+
+def style_of(overrides=ECON, **kw):
+    return tt.table_style(param_of(overrides), **kw)
 
 
 # --- the Python harness, the same steps as tests/r/tex_tables_cases.R ----------------------------------------------
-def run_cases(mod, style):
+def run_cases(mod, style, param):
     def value(s):
         return float("nan") if s == "NA" else float(s) if s else None
 
@@ -88,6 +97,12 @@ def run_cases(mod, style):
             return mod.p_cell(value(r["a"]), style)
         if fn == "star":
             return mod.star_marker(value(r["a"]), style)
+        if fn == "text":
+            return mod.tex_text(r["a"])
+        if fn == "key":
+            return mod.label_key(r["a"])
+        if fn == "label":
+            return mod.table_label(r["a"], param)
         return mod.star_legend(style)
     out = []
     with open(CASES, newline="", encoding="utf-8") as fh:
@@ -116,7 +131,8 @@ def run_cases(mod, style):
 
 
 def results(style_name):
-    return dict(line.split("\t", 1) for line in run_cases(tt, style_of(STYLES[style_name])).splitlines())
+    param = param_of(STYLES[style_name])
+    return dict(line.split("\t", 1) for line in run_cases(tt, tt.table_style(param), param).splitlines())
 
 
 # --- cells -----------------------------------------------------------------------------------------------------------
@@ -306,6 +322,53 @@ def test_write_tex_names_the_script_by_its_base_name(tmp_path, monkeypatch):
     assert (tmp_path / "u.tex").read_text().startswith("% Generated; edit")
 
 
+# --- labels --------------------------------------------------------------------------------------------------------
+def test_label_text_is_escaped_in_one_pass():
+    r = results("econ")
+    assert r["text_plain"] == "Rearrested within 6 months"
+    assert r["text_each"] == ("\\& \\% \\$ \\# \\_ \\{ \\} \\textasciitilde{} \\textasciicircum{} "
+                              "\\textbackslash{} \\textless{} \\textgreater{} \\textbar{}")
+    assert r["text_backslash_brace"] == "a\\textbackslash{}\\{b\\}"
+    assert r["text_empty"] == "" and r["text_non_ascii"] == "\u2265 5 years"
+
+
+def test_label_keys():
+    r = results("econ")
+    assert (r["key_dots"], r["key_caps"], r["key_others"]) == ("age_at_release", "fta", "x_1_y")
+    assert r["key_non_ascii"] == r["key_empty"] == "ERROR"
+
+
+def test_table_labels_read_the_override_first_and_escape_the_plain_label():
+    r = results("econ")
+    assert r["label_plain"] == "Rearrested within 6 months"
+    assert r["label_mapped"] == "Age at release"
+    assert r["label_override"] == "$R^2$"
+    assert r["label_escaped"] == "50\\% \\& up"
+    assert r["label_quote"] == "Women's wages"
+    assert r["label_missing"] == r["label_not_text"] == "ERROR"
+
+
+def test_table_label_names_the_missing_label_and_passes_other_errors_on():
+    param = param_of()
+    with pytest.raises(KeyError, match="label_no_such_variable"):
+        tt.table_label("no_such_variable", param)
+    with pytest.raises(TypeError, match="label_count is 12, not one piece of text"):
+        tt.table_label("count", param)
+    with pytest.raises(KeyError) as missing:
+        tt.table_label("no_such_variable", param)
+    assert missing.value.__context__ is None          # the texlabel_ lookup isn't chained into the error
+
+    def broken(name):
+        raise OSError("disk on fire")
+    with pytest.raises(OSError, match="disk on fire"):
+        tt.table_label("x", broken)
+    with pytest.raises(ValueError, match="outside ASCII"):
+        tt.label_key("caf\u00e9")
+    with pytest.raises(TypeError):
+        tt.tex_text(3)
+    assert [tt.table_label(x, param) for x in ["rearrest_180", "R2"]] == ["Rearrested within 6 months", "$R^2$"]
+
+
 # --- R gives the same text ------------------------------------------------------------------------------------------
 def style_project(tmp_path, name):
     p = tmp_path / name
@@ -319,7 +382,7 @@ def python_through_its_reader(p):
     spec = importlib.util.spec_from_file_location(f"params_{p.name}", p / "analysis" / "params.py")
     params = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(params)
-    return run_cases(tt, tt.table_style(params.param))
+    return run_cases(tt, tt.table_style(params.param), params.param)
 
 
 @R
@@ -374,6 +437,29 @@ def test_r_write_tex_names_the_sourced_script(tmp_path):
                          timeout=120)
     assert out.returncode == 0, out.stderr
     assert (p / "out" / "t.tex").read_text().startswith("% Generated by make_table.R;")
+
+
+R_LABELS = """
+source("analysis/params.R"); source("{writer}")
+message_of <- function(expr) tryCatch({{ expr; "ok" }}, error = function(e) conditionMessage(e))
+broken <- function(name) stop("disk on fire")
+cat(message_of(table_label("no_such_variable", param)), message_of(table_label("count", param)),
+    message_of(table_label("x", broken)), message_of(tex_text(3)),
+    paste(vapply(c("rearrest_180", "R2"), table_label, "", param = param), collapse = ";"), sep = "|")
+"""
+
+
+@R
+def test_r_table_label_names_the_missing_label_and_passes_other_errors_on(tmp_path):
+    p = style_project(tmp_path, "econ")
+    out = subprocess.run(["Rscript", "--vanilla", "-e", R_LABELS.format(writer=WRITER / "tex_tables.R")], cwd=p,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("|") == [
+        "no parameter 'label_no_such_variable' in analysis/params.yml or analysis/explore/params.yml",
+        "table_label: label_count is 12, not one piece of text; write it as one quoted string in analysis/params.yml",
+        "disk on fire",
+        "tex_text: 3 is not text", "Rearrested within 6 months;$R^2$"]
 
 
 # --- the paper's table check passes -----------------------------------------------------------------------------------

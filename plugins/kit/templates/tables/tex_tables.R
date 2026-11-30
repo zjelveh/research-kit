@@ -3,8 +3,12 @@
 #   style <- table_style(param)                        # the table_* settings in analysis/params.yml
 #   small <- table_style(param, size = "scriptsize")   # one setting overridden, for one table
 # Every number goes through tex_number(), so a negative prints with a real minus and a value that rounds to zero
-# without a sign; stars and their legend come from the same thresholds. Base R only, so the paper's replication
-# code needs nothing else to run it. In a package, the #' lines are roxygen's titles and export tags.
+# without a sign; stars and their legend come from the same thresholds. Variable names print as the paper's labels,
+# plain text shared with figures (label_<key> in analysis/params.yml; texlabel_<key> where a table needs LaTeX):
+#   table_label("rearrest_180", param)                 # Rearrested within 6 months
+#   vapply(param("outcomes"), table_label, "", param = param)
+# Base R only, so the paper's replication code needs nothing else to run it. In a package, the #' lines are
+# roxygen's titles and export tags.
 
 # The paper's table settings, entries of analysis/params.yml; the style's fields drop the table_ prefix.
 .tex_tables_settings <- c(
@@ -232,6 +236,58 @@ interval_cell <- function(lo, hi, style, decimals = NULL) {
   paste0(style$interval_brackets[[1L]],
          paste(bound(.tex_tables_number(lo, "lo")), bound(.tex_tables_number(hi, "hi")), sep = style$interval_sep),
          style$interval_brackets[[2L]])
+}
+
+# Plain text's characters that LaTeX reads as markup, and what prints them; one pass over the text, so a
+# replacement is never escaped again.
+.tex_tables_text <- c("\\" = "\\textbackslash{}", "~" = "\\textasciitilde{}", "^" = "\\textasciicircum{}",
+                      "<" = "\\textless{}", ">" = "\\textgreater{}", "|" = "\\textbar{}", "&" = "\\&", "%" = "\\%",
+                      "$" = "\\$", "#" = "\\#", "_" = "\\_", "{" = "\\{", "}" = "\\}")
+
+#' Plain text, such as a label, escaped for a table.
+#' @export
+tex_text <- function(s) {
+  if (!is.character(s) || length(s) != 1L || is.na(s)) stop("tex_text: ", deparse(s), " is not text", call. = FALSE)
+  chars <- strsplit(s, "", fixed = TRUE)[[1L]]
+  hit <- chars %in% names(.tex_tables_text)
+  chars[hit] <- .tex_tables_text[chars[hit]]
+  paste(chars, collapse = "")
+}
+
+#' A variable's key among the paper's labels: lowercase, with every other character made an underscore.
+#' @export
+label_key <- function(name) {
+  if (!is.character(name) || length(name) != 1L || is.na(name) || !nzchar(name)) {
+    what <- if (is.character(name)) deparse(name) else paste("a", class(name)[[1L]])
+    stop("label_key: ", what, " is not a variable name (one string)", call. = FALSE)
+  }
+  if (grepl("[\\x80-\\xff]", name, perl = TRUE, useBytes = TRUE)) {
+    stop("label_key: '", name, "' has a character outside ASCII; read its label by the parameter's full name ",
+         "instead", call. = FALSE)
+  }
+  lower <- chartr(paste(LETTERS, collapse = ""), paste(letters, collapse = ""), name)  # A-Z only, in any locale
+  gsub("[^a-z0-9_]", "_", lower, perl = TRUE, useBytes = TRUE)
+}
+
+#' A variable's label for a table: its texlabel_ entry as written, else its label_ entry escaped by tex_text().
+#' @export
+table_label <- function(name, param) {
+  key <- label_key(name)
+  which <- paste0("texlabel_", key)
+  value <- tryCatch(param(which), error = function(e) {
+    if (!startsWith(conditionMessage(e), "no parameter")) stop(e)
+    NULL
+  })
+  escape <- is.null(value)
+  if (escape) {
+    which <- paste0("label_", key)
+    value <- param(which)
+  }
+  if (!is.character(value) || length(value) != 1L || is.na(value)) {
+    stop("table_label: ", which, " is ", deparse(value),
+         ", not one piece of text; write it as one quoted string in analysis/params.yml", call. = FALSE)
+  }
+  if (escape) tex_text(value) else value
 }
 
 #' Cells joined into one table row, with the row end.

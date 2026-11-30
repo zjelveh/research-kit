@@ -15,7 +15,7 @@ COMMON = [
     "state/CURRENT_STATE.md", "state/DECISIONS.md", "state/CLAIMS_LEDGER.md", "state/archive/.gitkeep",
     "notes/research_questions.md", "notes/notation.md", "notes/memos/.gitkeep", "notes/lit/map.md",
     "notes/lit/searches/.gitkeep", "analysis/sims/.gitkeep", "analysis/applications/.gitkeep", "slides/.gitkeep",
-    "notes/figures/.gitkeep", "notes/argument.md", "notes/outlines/.gitkeep",
+    "notes/figures/.gitkeep", "notes/tables/.gitkeep", "notes/argument.md", "notes/outlines/.gitkeep",
     "analysis/params.yml", "analysis/explore/params.yml",
 ]
 R_FILES = ["analysis/numbers/make_numbers.R", ".Rprofile", "renv/activate.R", "renv.lock", "analysis/params.R"]
@@ -135,7 +135,8 @@ def test_refuses_existing(tmp_path):
 def test_ignores(tmp_path):
     p = cmd_new("demo", tmp_path, ["r"])
     assert (p / "notes/lit/pdfs").is_dir()
-    for rel in ("notes/lit/pdfs/x.pdf", ".venv/x", "analysis/__pycache__/x.pyc", "state/.sessions/x.json"):
+    for rel in ("notes/lit/pdfs/x.pdf", ".venv/x", "analysis/__pycache__/x.pyc", "state/.sessions/x.json",
+                "state/checks/2026-11-30-move/macros.tsv"):
         assert ignored(p, rel), rel
 
 

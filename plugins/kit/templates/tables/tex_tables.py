@@ -5,13 +5,19 @@ file and may edit it. A driver builds the paper's style once and passes it to ev
     small = table_style(param, size="scriptsize")     # one setting overridden, for one table
 
 Every number goes through tex_number(), so a negative prints with a real minus and a value that rounds to zero
-without a sign; stars and their legend come from the same thresholds. Standard library only, so the paper's
-replication code needs nothing else to run it.
+without a sign; stars and their legend come from the same thresholds. Variable names print as the paper's labels,
+plain text shared with figures (label_<key> in analysis/params.yml; texlabel_<key> where a table needs LaTeX):
+
+    table_label("rearrest_180", param)                # Rearrested within 6 months
+    [table_label(x, param) for x in param("outcomes")]
+
+Standard library only, so the paper's replication code needs nothing else to run it.
 """
 from __future__ import annotations
 
 import dataclasses
 import math
+import string
 import sys
 from pathlib import Path
 
@@ -268,6 +274,52 @@ def interval_cell(lo, hi, style, decimals=None):
         text = _signed(x, w, style)
         bounds.append(MINUS + text if x < 0 and _zero(text) else text)
     return style.interval_brackets[0] + style.interval_sep.join(bounds) + style.interval_brackets[1]
+
+
+# Plain text's characters that LaTeX reads as markup, and what prints them; one pass over the text, so a
+# replacement is never escaped again.
+_TEX_TEXT = {"\\": "\\textbackslash{}", "~": "\\textasciitilde{}", "^": "\\textasciicircum{}",
+             "<": "\\textless{}", ">": "\\textgreater{}", "|": "\\textbar{}", "&": "\\&", "%": "\\%", "$": "\\$",
+             "#": "\\#", "_": "\\_", "{": "\\{", "}": "\\}"}
+_KEY_CHARS = frozenset(string.ascii_lowercase + string.digits + "_")
+
+
+def tex_text(s):
+    """Plain text, such as a label, escaped for a table: 50% & up gives 50\\% \\& up."""
+    if not isinstance(s, str):
+        raise TypeError(f"tex_text: {s!r} is not text")
+    return "".join(_TEX_TEXT.get(c, c) for c in s)
+
+
+def label_key(name):
+    """A variable's key among the paper's labels: lowercase, with every character outside a-z, 0-9 and _ made _
+    (age.at.release gives age_at_release). Its label is the parameter label_<key>."""
+    if not isinstance(name, str) or not name:
+        raise TypeError(f"label_key: {name!r} is not a variable name")
+    if not name.isascii():
+        raise ValueError(f"label_key: {name!r} has a character outside ASCII; read its label by the "
+                         "parameter's full name instead")
+    return "".join(c if c in _KEY_CHARS else "_" for c in name.lower())
+
+
+def table_label(name, param):
+    """A variable's label for a table, read through the driver's param(): texlabel_<key> as written when the
+    paper has one, else label_<key> escaped by tex_text(). For a list of names, call it per name."""
+    key = label_key(name)
+    which = "texlabel_" + key
+    try:
+        value = param(which)
+    except KeyError:
+        which = None
+    if which is None:                       # outside the except block, so a missing label's error stands alone
+        which = "label_" + key
+        value = param(which)
+        if isinstance(value, str):
+            return tex_text(value)
+    if not isinstance(value, str):
+        raise TypeError(f"table_label: {which} is {value!r}, not one piece of text; write it as one quoted string "
+                        "in analysis/params.yml")
+    return value
 
 
 def table_row(cells):

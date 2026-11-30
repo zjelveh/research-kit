@@ -4,6 +4,7 @@ analysis/explore/out/
 *.log
 state/.session_id
 state/.sessions/
+state/checks/
 .Rhistory
 .RData
 .venv/

@@ -198,3 +198,14 @@ The gate blocks a new library function that is 95% or more alike another library
 - **`add-tables` checks R name clashes by top-level assignments at the start of a line** in the R library folders. A name assigned another way (`assign()`, `->`, a backticked name, inside `local()`) isn't seen, and a named argument that starts a line inside a multi-line call is read as an assignment.
 - **`add-tables` lays out a `NAMESPACE` as roxygen writes it** only when roxygen wrote it (its header line, one directive per line); any other `NAMESPACE` gets the new `export()` lines at its end.
 - **The code map counts a quoted parameter name as used** in a file that calls `param()` or `param_path()` with a non-literal argument, as the writer does; in such a file, a string that merely equals a parameter's name also counts.
+- **A writer added before 0.8** lacks `tex_text()`, `label_key()` and `table_label()`, and `add-tables` never overwrites the project's copy: copy the three functions from the kit's template into it.
+
+## Tables skill (`/kit:tables`, `tables.py`)
+
+- **Nothing validates a table's record or the paper's table conventions**; the skill writes them and reads them back.
+- **The code map counts any quoted string as a use of the label its key names,** so a common word in code (`"n"`, `"yes"`) can count as using `label_n` or `label_yes`. A label it reports as not found in code is unused.
+- **`tables.py render` uses the manuscript's preamble for a talk's table too**: the image checks the content, not the slide's design.
+- **Render runs no BibTeX,** so citations and cross-references in a table print as `?` and `??`.
+- **Overleaf keeps its compiler setting outside the clone,** so render's automatic engine choice can't see it; pass `--engine`.
+- **Render exits 2 when two roots input the same table** (a paper and its supplement, say); pass `--main`.
+- **`tex_text()` escapes only LaTeX's special characters.** TeX's own ligatures still apply: `--` prints an en dash, `` ?` `` and `` !` `` print ¿ and ¡, and a straight `"` prints as a closing quote under the default encoding. A control character (DEL) stops the compile. Write a label as it should print, or give it a `texlabel_`.

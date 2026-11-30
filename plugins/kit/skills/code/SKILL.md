@@ -1,6 +1,6 @@
 ---
 name: code
-description: Use when writing or changing analysis code in a research-kit project, from a quick question about the data to a new analysis or a fix; plotting code also follows /kit:figures, and paper numbers follow /kit:numbers.
+description: Use when writing or changing analysis code in a research-kit project, from a quick question about the data to a new analysis or a fix; plotting code also follows /kit:figures, table code /kit:tables, and paper numbers /kit:numbers.
 ---
 
 # Analysis code
@@ -66,7 +66,8 @@ It lists the library's functions, with how many files call each one, the paramet
 - **Reading them:** R: `source("analysis/params.R")` (by its path from the script's working folder), then `param("min_group_size")`. Python: put the project's `analysis/` folder on `sys.path`, `from params import param, param_path`, then `param("min_group_size")`. The readers find the parameter files from their own place, so a script may run from any folder in the project, and a missing `analysis/params.yml` is an error, as is an unknown name. Read a path with `param_path("analysis_data")`, which joins it to the project root, so it works from any folder; `param()` returns the path as written.
 - **Changing a pipeline value** is shown as a before/after for approval, with the scripts the map lists as its users; then say which outputs are stale and rerun them. Adding a pipeline value is shown with the code that uses it.
 - **Design settings are parameters too,** when they are strings the check can't see: the clustering variable, the kernel, an estimator option. Put them in the pipeline file and read them with `param()`.
-- **Style is set once for the paper:** the look figures share and the `table_*` settings of the table writer (`/kit:numbers`). A figure or table gets its own entry only where it really differs, named for it, with a comment saying why, as an override of the paper-wide value, not a copy of every number an old script typed.
+- **Style is set once for the paper:** the look figures share and the `table_*` settings of the table writer (`/kit:tables`). A figure or table gets its own entry only where it really differs, named for it, with a comment saying why, as an override of the paper-wide value, not a copy of every number an old script typed.
+- **Labels:** the name a variable prints under, in tables and figures alike, is a `label_<key>` parameter, plain text, under the `# Labels` heading of `analysis/params.yml`, with a comment saying exactly what the variable is (`/kit:tables`). The prefixes `label_` and `texlabel_` are for labels only. Changing a label means rerunning every table and figure driver that reads labels.
 
 ## 4. The library
 
@@ -74,7 +75,7 @@ The library holds every step that produces a result in the paper, as functions:
 - **Definitions:** loading, cleaning, sample restrictions, variable and outcome construction. Only the library reads the project's datasets. Scripts may read result files (a numbers source, a figure's data) through `param()`.
 - **Analysis:** estimation, robustness checks, simulations, and the computation behind each number the paper reports.
 - **Reported quantities:** how each is computed, such as a minimum detectable effect, a rejection rule or the significance stars.
-- **Outputs:** the code that builds each table and each figure. A driver calls it with the results and the output path.
+- **Outputs:** the code that builds each table and each figure. A driver calls it with the results and the output path. A table layout has one function, extended with arguments rather than copied for each table.
 
 Functions that define data or compute a reported quantity get a test when they are written; the rest get one when they are changed.
 
@@ -92,6 +93,8 @@ Then:
   The check compares a new library function with every other one once local names and typed values are set aside, and blocks a near copy. A real difference ends the definition line with `# distinct: <reason>`, which review sees.
 
   Moving an old figure or table onto the paper's style may change how it looks: show the user before and after renders for approval, instead of requiring the outputs to stay identical. Result files (CSVs, numbers, a table's values) still must not change.
+
+  **Before-and-after checks** (a snapshot of outputs, macros or renders taken to show a change leaves results as they were) go in `state/checks/<YYYY-MM-DD>-<topic>/`, which git ignores, or in your scratch space; never in a new folder beside the project. A project made before kit 0.8 adds `state/checks/` to its `.gitignore`. Write the comparison's result in the commit message ("outputs identical to the snapshot", or what changed and why), and delete the snapshot once the user has accepted the result.
 - **Changing what a library function does:** find its callers (the map's `callers` count, then a search for `name(`), run their tests, and tell the user which outputs are now stale.
 - **Two builders that must coexist,** such as a legacy panel kept for one output, get a test that they agree: keys, row counts and key columns.
 - **Scripts never assign to library variables;** they pass arguments.

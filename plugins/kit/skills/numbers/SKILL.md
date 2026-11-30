@@ -1,6 +1,6 @@
 ---
 name: numbers
-description: Use when adding or changing any number, table or figure in the paper or slides, or when a commit is blocked by the numbers or table check, in a research-kit project.
+description: Use when adding or changing any number in the paper or slides, or when a commit is blocked by the numbers or table check, in a research-kit project.
 ---
 
 # Numbers
@@ -42,7 +42,7 @@ Not a result, so `%num-ok` at the end of the line is allowed, with approval: a d
 
 **Packages the scripts need.** R: `renv::install("<name>")`, then `renv::snapshot()`; Python: `uv add <name>`. Commit the lockfile (`renv.lock` or `pyproject.toml` and `uv.lock`) with the script change.
 
-Tables and figures are written by code into the paper's `tables/` and `figures/` folders, never typed. They sit beside the `generated/` folder that holds `numbers.tex`: `paper/tables/` by default, `paper/draft/tables/` for `numbers_tex: paper/draft/generated/numbers.tex`. `tables/` isn't linted for bare numbers, so every number in a table must come from code. Designing a figure, or reviewing one, goes through `/kit:figures`.
+Tables and figures are written by code into the paper's `tables/` and `figures/` folders, never typed. They sit beside the `generated/` folder that holds `numbers.tex`: `paper/tables/` by default, `paper/draft/tables/` for `numbers_tex: paper/draft/generated/numbers.tex`. `tables/` isn't linted for bare numbers, so every number in a table must come from code. Designing a figure, or reviewing one, goes through `/kit:figures`; a table, through `/kit:tables`.
 
 **Table checks.** The paper repo's hook also checks the tables the manuscript inputs (`tabular`, `tabular*`, `tabularx` and `longtable`), and every `.tex` file directly in `tables/`:
 - **A negative number printed with a hyphen** in a cell (`-0.18`): LaTeX sets it as a hyphen, not a minus. The code that writes the table prints `$-$0.18` or `\ensuremath{-}0.18`. siunitx `S` and dcolumn `D` columns set their own minus, and so do `\num{}` and its relatives.
@@ -53,11 +53,7 @@ A value that rounds to zero printed with a real minus (`$-$0.0`) is a warning, n
 
 ## Writing tables
 
-Tables are written with the kit's table writer, which passes these checks by construction: every number through one formatter (a real minus, no sign on a value that prints as zero, the paper's separators), stars and their legend from the same thresholds, p-values never printed as zero or on the other side of a threshold, an interval bound that would print as zero given decimals instead.
-- **Adding it:** `"${CLAUDE_PLUGIN_ROOT}/bin/kit" scaffold.py add-tables r|python --stars '<marker>:<threshold>,...'` (or `--no-stars`) copies `tex_tables.R` or `tex_tables.py` into the library and appends the `table_*` settings `analysis/params.yml` lacks, in one commit. Before running it, ask the user for the star rule, unless `analysis/params.yml` already sets `table_star_thresholds` and `table_star_markers` (adding the second language's writer, say: then run it without a star flag) or `kit which table-style` prints a personal file that sets them. When the paper already has tables with stars, read their legends and propose the rule most of them use, so the first new table doesn't disagree. With several library folders it asks for `--into <folder>`. The project then owns the file: edits are fine, and a rerun never overwrites them.
-- **Using it:** a driver builds the paper's style once and passes it to every call: `style <- table_style(param)` (Python: `style = table_style(param)`), then `tex_number()`, `star_marker()`, `p_cell()`, `se_cell()`, `interval_cell()`, `table_row()`, `header_band()`, `tex_table()` and `write_tex()` with the output path from `param_path()`. Passing `param` to the writer works in a package too, whose own code never calls `param("x")`. Rows are built in the driver with `table_row()` over the results, in an anonymous function or a loop; a helper the driver defines is a code-gate finding, so a row builder the paper's tables share goes in the library. `tex_table()` with a caption writes the whole float; without one, the table and its notes, for a manuscript that holds the caption and `\input`s the file inside its own float.
-- **The paper's style** is the `table_*` settings in `analysis/params.yml`, changed there with approval like any parameter. A table that needs another value overrides it by name (`table_style(param, size = "scriptsize")`). A number typed in a driver is a code-gate finding, so a numeric override (`decimals = 4`) is a parameter of its own named for the table (`balance_table_decimals`, not a `table_` name), with a comment saying why; so is a string override that several tables share.
-- The paper loads `booktabs` (and `pdflscape` for a landscape table).
+Tables are written with the kit's table writer, which passes these checks by construction: every number through one formatter (a real minus, no sign on a value that prints as zero, the paper's separators), stars and their legend from the same thresholds, p-values never printed as zero or on the other side of a threshold, an interval bound that would print as zero given decimals instead. Adding the writer, using it, the paper's table style and its labels are in `/kit:tables`.
 
 ## When a commit is blocked
 

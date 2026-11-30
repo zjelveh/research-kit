@@ -9,7 +9,7 @@ KIT = Path(__file__).resolve().parents[2]
 SKILLS = KIT / "plugins" / "kit" / "skills"
 SCRIPTS = KIT / "plugins" / "kit" / "scripts"
 EXPECTED = {"writing", "slides", "checkpoint", "learn", "notes", "lit", "numbers", "new-project", "review", "figures",
-            "code"}
+            "code", "tables"}
 PRIVATE = ("/" + "projects/", "/" + "home/", "(user" + ", 20")  # built from parts: this file is scanned by the leak check
 
 
@@ -52,7 +52,7 @@ def test_referenced_scripts_and_links_exist(path):
 
 def test_supporting_files_have_no_plugin_variables():
     """${CLAUDE_PLUGIN_ROOT} is substituted only in SKILL.md bodies; other files Claude reads keep it literal."""
-    for f in SKILLS.glob("*/*.md"):
+    for f in SKILLS.rglob("*.md"):
         if f.name != "SKILL.md":
             assert "CLAUDE_PLUGIN_ROOT" not in f.read_text(), f
 
@@ -115,3 +115,67 @@ def test_code_skill_makes_the_library_the_released_code():
     text = (SKILLS / "code" / "SKILL.md").read_text()
     assert "the paper's code as it will be released" in text and "thin drivers" in text
     assert "**(hard rule)** A pipeline script defines no function" in text and "run-all script" in text
+    assert "state/checks/<YYYY-MM-DD>-<topic>/" in text and "never in a new folder beside the project" in text
+
+
+@pytest.mark.parametrize("path", skill_files(), ids=[p.parent.name for p in skill_files()])
+def test_plugin_paths_a_skill_names_exist(path):
+    _, text = frontmatter(path)
+    for rel in re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([\w./-]+)", text):
+        assert (KIT / "plugins" / "kit" / rel).exists(), f"{path}: no {rel} in the plugin"
+
+
+# --- /kit:tables: the idiom catalogue (tables spec section 5) ---------------------------------------------------------
+TABLES = SKILLS / "tables"
+IDIOM_SECTIONS = ["What the reader compares", "Layout", "Cells", "Summary rows", "Variants", "Common faults",
+                  "When a figure does better", "Exemplars", "Sources"]
+FIGURE_IDIOMS = {p.stem for p in (KIT / "plugins" / "kit" / "defaults" / "idioms").glob("*.md")}
+
+
+def idiom_files():
+    return sorted((TABLES / "idioms").glob("*.md"))
+
+
+def test_the_catalogue_has_idioms():
+    assert len(idiom_files()) >= 10
+
+
+@pytest.mark.parametrize("path", idiom_files(), ids=[p.stem for p in idiom_files()])
+def test_an_idiom_file_has_its_frontmatter_sections_and_exemplars(path):
+    fm, text = frontmatter(path)
+    assert set(fm) == {"id", "name", "figure_alternative"} and fm["id"] == path.stem
+    assert fm["figure_alternative"] == "none" or fm["figure_alternative"] in FIGURE_IDIOMS
+    assert re.findall(r"(?m)^## (.+)$", text) == IDIOM_SECTIONS
+    exemplars = text.split("## Exemplars\n")[1].split("\n## ")[0]
+    items = re.findall(r"(?m)^- (.+)$", exemplars)
+    assert 2 <= len(items) <= 4, f"{path.name}: {len(items)} exemplars"
+    for item in items:
+        assert re.search(r"\b(?:Table|Exhibit) [A-Z]*[\dIVXL]+(?:\.\d+)?[a-z]?\b", item), f"{path.name}: no table number: {item}"
+        assert re.search(r"https://\S+$", item), f"{path.name}: no link at the end: {item}"
+    assert "(Gelman et al. 2002" in text or "(Wainer 1995" in text
+
+
+def test_the_index_lists_every_idiom_file_once():
+    index = (TABLES / "idioms.md").read_text()
+    listed = re.findall(r"(?m)^\| `([a-z0-9-]+)` \|", index)
+    assert listed == sorted(set(listed), key=listed.index)
+    assert set(listed) == {p.stem for p in idiom_files()}
+    assert "## Kinds without an idiom" in index
+
+
+def test_every_convention_by_field_names_its_source():
+    text = (TABLES / "conventions-by-field.md").read_text()
+    rules = [line for line in text.splitlines() if line.startswith("- ")]
+    assert len(rules) > 50
+    for line in rules:
+        assert re.search(r"\((?:[^()]*https://[^()\s]+|seen in \d+ of \d+[^()]*)\)$", line), line
+
+
+def test_numbers_points_to_tables_for_the_writer():
+    numbers = (SKILLS / "numbers" / "SKILL.md").read_text()
+    assert "/kit:tables" in numbers and "**Adding it:**" not in numbers
+    assert "table" not in frontmatter(SKILLS / "numbers" / "SKILL.md")[0]["description"].split("blocked")[0]
+    tables = (TABLES / "SKILL.md").read_text()
+    assert "**Adding it:**" in tables and "scaffold.py add-tables" in tables and "tables.py render" in tables
+    readme = (KIT / "README.md").read_text()
+    assert "| `/kit:tables` |" in readme and "/kit:code, /kit:tables," in readme

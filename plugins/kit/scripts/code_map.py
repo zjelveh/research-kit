@@ -9,12 +9,16 @@
                                          data
   code_map.py --project P --all          every list for the whole project
 
-Caller counts, parameter users and writers are found by text, not by running the code. Nothing is saved.
+Caller counts, parameter users and writers are found by text, not by running the code. A label (label_<key> or
+texlabel_<key>, tables spec section 4.2) is used where its variable's name is quoted, or is an item of a list
+parameter, the key computed by the table writer's label_key(); the map counts labels on one line and --all lists
+them. Nothing is saved.
 Exit: 0 report printed, 2 config or project error.
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import re
 import sys
@@ -41,6 +45,45 @@ READER = re.compile(r"(?<![\w.])(?:read\.csv|read\.table|read\.dta|read_csv|read
                     r"read_rds|read_parquet|read_feather|read_dta|read_sav|read_excel|open_dataset|"
                     r"(?:pd\.|pandas\.)?read_(?:csv|parquet|feather|stata|excel|pickle|json|table|fwf|spss|hdf|sas)|"
                     r"pq\.read_table|np\.load|pickle\.load)\s*\(")
+
+
+LABELS = ("label_", "texlabel_")
+
+
+def is_label(name: str) -> bool:
+    return name.startswith(LABELS)
+
+
+@functools.lru_cache(maxsize=1)
+def label_key():
+    """The table writer template's own label_key(), so the map and the writers map names alike."""
+    import tables_add
+    return tables_add.writer_module().label_key
+
+
+def label_uses(users: dict, lits: dict, params: dict) -> None:
+    """Add the files that use each label: a quoted name whose key has one, or the users of a list parameter that
+    holds the name."""
+    known = {n for n in params if is_label(n)}
+    if not known:
+        return
+
+    def labels_of(name) -> list[str]:
+        try:
+            key = label_key()(name)
+        except (TypeError, ValueError):
+            return []
+        return [n for n in (f"label_{key}", f"texlabel_{key}") if n in known]
+    for f, found in lits.items():
+        for _, s in found:
+            for n in labels_of(s):
+                users.setdefault(n, set()).add(f)
+    for name, (value, *_) in params.items():
+        if isinstance(value, list) and not is_label(name):
+            for item in value:
+                if isinstance(item, str):
+                    for n in labels_of(item):
+                        users.setdefault(n, set()).update(users.get(name, ()))
 
 
 def significant(lines: list[str]) -> list[tuple[int, str]]:
@@ -121,7 +164,8 @@ def output_writers(project: Path, cfg: dict, lits: dict[str, list[tuple[int, str
         return None
     *_, figures, tables = paper_folders(project, cfg, paper)
     tails = {f: {t for _, s in found for t in (s, s.rsplit("/", 1)[-1])} for f, found in lits.items()}
-    named = [(name, v.rsplit("/", 1)[-1]) for name, (v, *_) in params.items() if isinstance(v, str)]
+    named = [(name, v.rsplit("/", 1)[-1]) for name, (v, *_) in params.items() if isinstance(v, str) and
+             not is_label(name)]
     out = {}
     for d in (figures, tables):
         for p in sorted(d.iterdir()) if d.is_dir() else []:
@@ -194,6 +238,7 @@ def build(project: Path, near: str | None = None) -> dict:
                 passed.append((names, by_line[n] & data_params))
             if cls != "library" and READER.search(c) and (hit := sorted(by_line[n] & data_params)):
                 reads.append((f, n, hit))     # kept below only for data the library itself loads
+    label_uses(users, lits, {**pipe, **expl})
     callers = {fn.name: sum(1 for f in calls if f != fn.file and fn.name in calls[f]) for fn in funcs}
     # the library's data: what it reads with param(), or what scripts pass to its loaders (a package can't
     # call param(), so its loaders take the path as an argument); a helper that only writes doesn't count
@@ -216,7 +261,7 @@ def build(project: Path, near: str | None = None) -> dict:
                 not any(classes[b.file] == "library" for b in g), -len(g), min((b.file, b.line) for b in g))),
             "writers": output_writers(project, cfg, lits, params, users), "reads": reads, "unparsed": unparsed,
             "pipeline": pipeline_report(project, cfg, library, {n: v for n, (v, *_) in params.items()
-                                                                 if isinstance(v, str)})}
+                                                                 if isinstance(v, str) and not is_label(n)})}
 
 
 def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[str, str]) -> dict:
@@ -260,10 +305,14 @@ def summary(m: dict) -> list[str]:
         sum(core(b["classes"]) for b in m["blocks"])
     all_rep = len(m["name_repeats"]) + len(m["blocks"])
     writers = m["writers"]
-    unused = sum(1 for n in m["params"] if not m["users"].get(n))
+    plain = [n for n in m["params"] if not is_label(n)]
+    labels = [n for n in m["params"] if is_label(n)]
+    unused = sum(1 for n in plain if not m["users"].get(n))
     parts = [f"{_n(len(m['funcs']), 'library function')} "
              f"({sum(1 for f in m['funcs'] if m['callers'][f.name] == 0)} with no callers)",
-             f"{_n(len(m['params']), 'parameter')} ({unused} unused)",
+             f"{_n(len(plain), 'parameter')} ({unused} unused)",
+             *([f"{_n(len(labels), 'label')} ({sum(1 for n in labels if not m['users'].get(n))} not found in code)"]
+               if labels else []),
              f"{_n(sum(len(v) for v in m['outside'].values()), 'function')} outside the library",
              f"{_n(pipe_rep, 'repeat')} in pipeline code ({all_rep - pipe_rep} in explore, "
              f"{m['archive_repeats']} with archive copies)",
@@ -300,6 +349,14 @@ def _shown(value) -> str:
         f"{value:g}" if isinstance(value, float) else repr(value)
 
 
+def _param_line(m: dict, name: str, value, line: int, about: str, where: str, most: int | None) -> str:
+    used = sorted(m["users"].get(name, ()))
+    shown = used if most is None else used[:most]
+    more = " ..." if len(used) > len(shown) else ""
+    return (f"{name} = {_shown(value)}  {where}:{line}  used in {len(used)}"
+            f"{': ' + ', '.join(shown) + more if used else ''}  {about}")
+
+
 def report(m: dict, mode: str = "map", only: set[str] | None = None, typed: list[str] | None = None) -> str:
     """mode "map": the summary, the library and the parameters; "files": the checks, limited to `only`;
     "all": everything."""
@@ -314,10 +371,18 @@ def report(m: dict, mode: str = "map", only: set[str] | None = None, typed: list
         out += ["", f"## Parameters ({kit_params.PIPELINE} and {kit_params.EXPLORE}; read with param())"]
         if not m["params"]:
             out.append("none yet")
+        labels = [n for n in m["params"] if is_label(n)]
         for name, (value, line, about, where) in m["params"].items():
-            used = sorted(m["users"].get(name, ()))
-            out.append(f"{name} = {_shown(value)}  {where}:{line}  used in {len(used)}"
-                       f"{': ' + ', '.join(used[:3]) + (' ...' if len(used) > 3 else '') if used else ''}  {about}")
+            if not is_label(name):
+                out.append(_param_line(m, name, value, line, about, where, 3))
+        if labels and mode == "map":
+            missing = sum(1 for n in labels if not m["users"].get(n))
+            out.append(f"{_n(len(labels), 'label')} (label_* and texlabel_*), {missing} not found in code: --all "
+                       "lists them")
+        if labels and mode == "all":
+            out += ["", "## Labels (plain text shared by tables and figures; used where the variable's name is quoted "
+                        "or listed in a parameter)"]
+            out += [_param_line(m, n, *m["params"][n], None) for n in labels]
     if mode in ("map", "all"):
         out += pipeline_section(m["pipeline"])
     if mode == "map":

@@ -46,7 +46,7 @@ Types are categorical, ordinal or quantitative. An attribute the base layout doe
 ## Design a figure
 
 1. **What.** Read the analysis output the figure draws on, and fill `what`: what one item is, how many marks the figure draws, the keys and values with their types and level counts, and the roles.
-2. **Why.** Agree with the user on the task, the focus attribute, and a one-sentence message saying what the reader should see. The tasks are compare-values, trend (change along an ordered key, such as time), part-to-whole, relationship, distribution, clusters-outliers, spatial-pattern and lookup. Don't go on without the user's agreement.
+2. **Why.** Agree with the user on the task, the focus attribute, and a one-sentence message saying what the reader should see. The tasks are compare-values, trend (change along an ordered key, such as time), part-to-whole, relationship, distribution, clusters-outliers, spatial-pattern and lookup. Don't go on without the user's agreement. A figure handed over from `/kit:tables` comes with the comparison and the message the user agreed there: they become `why`, and the task is agreed with the user.
 3. **Candidates.**
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" figures.py candidates --project "${CLAUDE_PROJECT_DIR}" --task <task> --shape <shape> --key-types <types> --value-types <types>
@@ -63,6 +63,7 @@ Types are categorical, ordinal or quantitative. An attribute the base layout doe
    - The figure style in effect applies: read the file that `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which figure-style` prints, in full.
    - The output is a vector PDF in the paper's figures folder.
    - The output path and every size or number the code needs (the printed width, a reference value) are parameters in `analysis/params.yml`, read with `param()`, never typed (`/kit:code`). So is the look the paper's figures share (figure sizes, line widths, marker sizes, font sizes, the palette as a list of strings): a library style function applies them, and each figure function uses it. A style value is set once for the paper: a figure gets its own entry only where it really differs, named for the figure, with a comment saying why, as an override of the paper-wide value, not a copy of every number an old script typed. In a library folder the style function reads them with `param()`; in a package it takes them as arguments, which the driver passes with `param()`. `# literal: <reason>` is only for a number that isn't a design choice, such as an index into a fixed structure.
+   - Axis titles, legend entries and panel titles are the paper's labels, plain text shared with its tables (`/kit:tables`): `param(paste0("label_", label_key(name)))` in R, `param("label_" + label_key(name))` in Python, with `label_key()` from the table writer; in a language the project has no writer for, spell the key out (`param("label_fta")`). A package's figure function takes the labels as arguments. In matplotlib, pass `parse_math=False` with a label.
    - The title, in the image or as the caption's first clause, names what is plotted, not the finding.
    - Every number in a label or annotation comes from code (`/kit:numbers`).
 6. **Render and look.** Run the script, convert the PDF to an image in your scratch folder (`pdftoppm -png -r 150 -singlefile <pdf> <scratch>/<figure>`), and look at it. Then run the check again without `--draft`.

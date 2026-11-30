@@ -25,6 +25,8 @@ A correction about the current task is not a lesson. Record a standing rule only
 | Table settings a new paper starts from (star rule, decimals, brackets) | `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which table-style` |
 | Specific to a venue | `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which venue <venue>` |
 | How a kit procedure works | the kit skill `${CLAUDE_PLUGIN_ROOT}/skills/<stream>/SKILL.md`, only when the kit folder is a git checkout (section 4) |
+| How this paper's tables are laid out (what parentheses hold, summary rows, how controls are marked) | the project's `notes/table-conventions.yml` (`/kit:tables`) |
+| This paper's variable labels and how its tables print numbers | the `label_*` and `table_*` entries in the project's `analysis/params.yml` |
 | Specific to a project | `${CLAUDE_PROJECT_DIR}/CLAUDE.md`, or `state/DECISIONS.md` for a decision |
 
 - **When the level is unclear, default to project.** A wrong global rule affects every project.
