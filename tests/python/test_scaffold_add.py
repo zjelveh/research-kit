@@ -48,8 +48,96 @@ def test_add_package_adds_language_in_one_commit(tmp_path):
 
 def test_refuses_existing_language(tmp_path):
     p = cmd_new("demo", tmp_path, ["r"])
-    with pytest.raises(KitError, match="already in languages"):
+    with pytest.raises(KitError, match="already in languages in .*, and its environment is there"):
         cmd_add_language("r", p)
+
+
+# A language research.yml lists without its environment (0.8.1 spec)
+PY_ENV = ["pyproject.toml", "uv.lock", ".python-version", "analysis/numbers/make_numbers.py"]
+
+
+def without(p, *rels):
+    sh(p, "rm", "-rq", "--ignore-unmatch", "--", *rels)
+    for rel in rels:
+        path = p / rel
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+    sh(p, "commit", "-qm", "lose the environment")
+
+
+def test_a_declared_python_without_its_environment_gets_one(tmp_path, capsys):
+    p = cmd_new("demo", tmp_path, ["python"])
+    without(p, *PY_ENV, ".venv")
+    before = commits(p)
+    cmd_add_language("python", p)
+    assert load_config(p)["languages"] == ["python"]
+    assert set(PY_ENV) <= set(sh(p, "ls-files").splitlines()) and (p / ".venv").is_dir()
+    assert commits(p) == before + 1 and "Add Python environment" in sh(p, "log", "-1", "--format=%s")
+    assert sh(p, "status", "--porcelain") == ""
+    assert "python was already in languages; set up its missing environment: pyproject.toml, uv.lock, " \
+        ".python-version, .venv, analysis/numbers/make_numbers.py" in capsys.readouterr().out
+
+
+def test_only_the_missing_lock_is_made_and_the_projects_files_are_kept(tmp_path):
+    p = cmd_new("demo", tmp_path, ["python"])
+    write(p / "pyproject.toml", (p / "pyproject.toml").read_text() + "# the project's own line\n")
+    write(p / "analysis/numbers/make_numbers.py", "# the project's own numbers script\n")
+    sh(p, "commit", "-qam", "own edits")
+    without(p, "uv.lock")
+    cmd_add_language("python", p)
+    assert (p / "uv.lock").is_file() and "uv.lock" in sh(p, "ls-files", "uv.lock")
+    assert (p / "pyproject.toml").read_text().endswith("# the project's own line\n")
+    assert (p / "analysis/numbers/make_numbers.py").read_text() == "# the project's own numbers script\n"
+
+
+def test_a_declared_python_with_its_environment_is_refused(tmp_path):
+    p = cmd_new("demo", tmp_path, ["python"])
+    shutil.rmtree(p / ".venv")                       # git ignores it, so a fresh clone lacks it too
+    with pytest.raises(KitError, match="already in languages in .*, and its environment is there"):
+        cmd_add_language("python", p)
+
+
+def test_a_failed_setup_removes_only_what_it_made(tmp_path, monkeypatch):
+    p = cmd_new("demo", tmp_path, ["python"])
+    write(p / "analysis/numbers/make_numbers.py", "# the project's own numbers script\n")
+    sh(p, "commit", "-qam", "own script")
+    without(p, "pyproject.toml", "uv.lock", ".python-version")
+    head = sh(p, "rev-parse", "HEAD")
+    monkeypatch.setattr(scaffold, "py_init", lambda project: (_ for _ in ()).throw(KitError("uv boom")))
+    with pytest.raises(KitError, match="uv boom — rolled back add-language python"):
+        cmd_add_language("python", p)
+    assert sh(p, "rev-parse", "HEAD") == head and sh(p, "status", "--porcelain") == ""
+    assert not (p / "pyproject.toml").exists() and not (p / ".python-version").exists()
+    assert (p / "analysis/numbers/make_numbers.py").read_text() == "# the project's own numbers script\n"
+
+
+def test_a_declared_r_without_renv_gets_it(tmp_path):
+    p = cmd_new("demo", tmp_path, ["r"])
+    without(p, ".Rprofile", "renv", "renv.lock", "analysis/numbers/make_numbers.R")
+    cmd_add_language("r", p)
+    files = set(sh(p, "ls-files").splitlines())
+    assert {".Rprofile", "renv.lock", "analysis/numbers/make_numbers.R"} <= files
+    assert load_config(p)["languages"] == ["r"] and sh(p, "status", "--porcelain") == ""
+
+
+def test_a_half_made_renv_is_refused(tmp_path):
+    p = cmd_new("demo", tmp_path, ["r"])
+    without(p, ".Rprofile")
+    head = sh(p, "rev-parse", "HEAD")
+    with pytest.raises(KitError, match=r"R's environment is partly there: renv, renv.lock exist, .Rprofile is "
+                                       r"missing"):
+        cmd_add_language("r", p)
+    assert sh(p, "rev-parse", "HEAD") == head and not (p / ".Rprofile").exists()
+
+
+def test_a_declared_r_missing_only_its_numbers_script_gets_the_script(tmp_path):
+    p = cmd_new("demo", tmp_path, ["r"])
+    lock = (p / "renv.lock").read_text()
+    without(p, "analysis/numbers/make_numbers.R")
+    cmd_add_language("r", p)
+    assert (p / "analysis/numbers/make_numbers.R").is_file() and (p / "renv.lock").read_text() == lock
 
 
 def test_refuses_existing_package(tmp_path):

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Create a research-kit project (`new`), attach its Overleaf clone (`attach-paper`), add a language or package
-(`add-language`, `add-package`), add the parameter files (`add-params`), an R loader (`add-loader`) or the table
+(`add-language`, which also sets up the missing environment of a language research.yml already lists; `add-package`),
+add the parameter files (`add-params`), an R loader (`add-loader`) or the table
 writer (`add-tables`, in tables_add.py), start a talk (`new-talk`) and rewrite a project's git hooks
 (`install-hooks`). Specs: kit design §5.7, §5.8; languages and packages §3; code §6; table writer."""
 from __future__ import annotations
@@ -43,11 +44,14 @@ def render(text: str, values: dict[str, str]) -> str:
     return text
 
 
-def copy_tree(src: Path, dst: Path, values: dict[str, str]) -> None:
+def copy_tree(src: Path, dst: Path, values: dict[str, str], keep: bool = False) -> None:
+    """Copy a template folder, filling in values; with keep, a file that exists is left as it is."""
     for path in sorted(src.rglob("*")):
         out = dst / render(str(path.relative_to(src)), values)
         if path.is_dir():
             out.mkdir(parents=True, exist_ok=True)
+            continue
+        if keep and out.exists():
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(render(path.read_text(encoding="utf-8"), values), encoding="utf-8")
@@ -85,10 +89,12 @@ def set_group(root: Path, gid: int) -> None:
 
 LANG_NAMES = {"r": "R", "python": "Python"}
 # Paths each command creates. add-language/add-package refuse if any exists, and remove exactly
-# these on failure (spec §3).
+# these on failure (spec §3); for a language already listed, add-language creates only the missing ones.
 LANG_PATHS = {"r": [".Rprofile", "renv", "renv.lock", "analysis/numbers/make_numbers.R"],
               "python": ["pyproject.toml", "uv.lock", ".python-version", ".venv",
                          "analysis/numbers/make_numbers.py"]}
+RENV_FILES = [".Rprofile", "renv", "renv.lock"]   # renv's setup: all of them or none
+UNTRACKED_ENV = {".venv"}                           # git ignores it, so a fresh clone lacks it
 # The parameter files and their readers (code spec §2, §6). A file the kit wrote says research-kit in its
 # first lines; one that doesn't is the project's own, which the kit never overwrites.
 PARAM_FILES = ["analysis/params.yml", "analysis/explore/params.yml"]
@@ -465,16 +471,24 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
     langs, pkgs = list(cfg["languages"]), dict(cfg["packages"])
     need_lang = lang not in langs
     cmd = f"add-{'package' if package else 'language'} {lang}"
-    if not package and not need_lang:
-        raise KitError(f"'{lang}' is already in languages in {project / CONFIG_REL}")
+    repair = not package and not need_lang      # a declared language: set up the environment it lacks
+    missing = [rel for rel in LANG_PATHS[lang] if not (project / rel).exists()] if repair else []
+    if repair and not [rel for rel in missing if rel not in UNTRACKED_ENV]:
+        raise KitError(f"'{lang}' is already in languages in {project / CONFIG_REL}, and its environment is there")
+    renv_missing = [rel for rel in RENV_FILES if rel in missing] if repair and lang == "r" else []
+    if renv_missing and len(renv_missing) < len(RENV_FILES):
+        there = [rel for rel in RENV_FILES if rel not in renv_missing]
+        raise KitError(f"R's environment is partly there: {', '.join(there)} exist, {', '.join(renv_missing)} "
+                       f"{'is' if len(renv_missing) == 1 else 'are'} missing; restore the missing ones from git, or "
+                       "remove the rest, then rerun")
     if package and lang in pkgs:
         raise KitError(f"a {LANG_NAMES[lang]} package ({pkgs[lang]}) already exists in packages")
     require_toplevel(project)
     require_clean(project)
     refuse_hidden_tracked(project)
-    created = (LANG_PATHS[lang] if need_lang else []) + ([f"pkg/{lang}"] if package else [])
+    created = (LANG_PATHS[lang] if need_lang else missing) + ([f"pkg/{lang}"] if package else [])
     refuse_existing(project, created, cmd)
-    if need_lang and not (project / READERS[lang]).exists():
+    if (need_lang or repair) and not (project / READERS[lang]).exists():
         created.append(READERS[lang])
     pkg = package_name(lang, project.name, override, "--name NAME") if package else None
     require_flow_config(project)
@@ -483,7 +497,7 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
             raise KitError(f"uv is not on the PATH; {INSTALL_HINTS['uv']} and rerun")
     else:
         require_renv(project)
-    if lang == "r" and not need_lang:
+    if lang == "r" and not need_lang and not repair:
         r_check_synced(project)  # refuse drift before creating anything (review I3)
     own = list(dict.fromkeys([rel for rel in OWN_TRACKED if in_head(project, rel)] + created))
     refuse_ignored(project, own)
@@ -496,6 +510,10 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
             write_reader(project, lang)
             langs.append(lang)
             set_config_line(project, "languages", flow_languages(langs))
+        if repair:
+            copy_tree(TEMPLATES / "lang" / lang, project, values, keep=True)
+            if READERS[lang] in created:
+                write_reader(project, lang)
         if package:
             copy_tree(TEMPLATES / "pkg" / lang, project / "pkg" / lang, values | pkg_values(lang, pkg))
             pkgs[lang] = pkg
@@ -505,11 +523,17 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
         load_config(project)  # the edited file must still validate
         if need_lang:
             setup_language(project, lang, {lang: pkg} if package else {})
+        elif repair:
+            if lang == "python":
+                py_init(project)
+            elif renv_missing:
+                r_init(project)
+                r_sync(project, pkgs.get("r"))
         elif lang == "python":
             py_install_pkg(project)
         else:
             r_sync(project, pkg)
-        if need_lang and lang == "r":
+        if (need_lang or renv_missing) and lang == "r":
             require_renv_library_ignored(project)
         outside = [f for f in git(project, "diff", "--name-only", "HEAD").splitlines()
                    if f not in own and not any(f.startswith(rel + "/") for rel in created)]
@@ -540,6 +564,8 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
     sha = git(project, "rev-parse", "HEAD").strip()
     subject = git(project, "log", "-1", "--format=%s").strip()
     print(f"{cmd}: committed {sha[:7]} '{subject}' in {project} (not pushed)")
+    if repair:
+        print(f"{lang} was already in languages; set up its missing environment: {', '.join(created)}")
     if package and need_lang:
         print(f"also added {LANG_NAMES[lang]} to languages")
     if package and lang == "r":
@@ -891,7 +917,8 @@ def main(argv: list[str] | None = None) -> int:
     at = sub.add_parser("attach-paper")
     at.add_argument("url")
     at.add_argument("--project", type=Path, default=Path.cwd())
-    al = sub.add_parser("add-language")
+    al = sub.add_parser("add-language", help="add a language, or set up the missing environment of one "
+                                             "research.yml already lists")
     al.add_argument("lang", choices=LANGUAGES)
     al.add_argument("--project", type=Path, default=Path.cwd())
     ak = sub.add_parser("add-package")
