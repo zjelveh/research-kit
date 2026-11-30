@@ -112,6 +112,7 @@ LANG_PATHS = {"r": [".Rprofile", "renv", "renv.lock", "analysis/numbers/make_num
 EMITTERS = {"r": "analysis/numbers/numbers_emit.R", "python": "analysis/numbers/numbers_emit.py"}
 SCRIPTS_OF = {"r": "analysis/numbers/make_numbers.R", "python": "analysis/numbers/make_numbers.py"}
 INPUT_CHECKS = {"r": "analysis/check_inputs.R", "python": "analysis/check_inputs.py"}
+RUN_ALL = {"r": "analysis/run_all.R", "python": "analysis/run_all.py"}   # the starting run-all, by first language
 NUMBERS_PARAM = "numbers_tex"
 RENV_FILES = [".Rprofile", "renv", "renv.lock"]   # renv's setup: all of them or none
 UNTRACKED_ENV = {".venv"}                           # git ignores it, so a fresh clone lacks it
@@ -335,6 +336,15 @@ def add_rule(project: Path, rule: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def write_run_all(target: Path, langs: list[str]) -> None:
+    """The starting run-all (run-all rules spec §4), in the first language: the input check when the project has
+    one, an empty list of steps, and each language's numbers script last (R's block first, as numbers_build)."""
+    numbers = "\n".join(f'run("{SCRIPTS_OF[lang]}")' for lang in ("r", "python") if lang in langs)
+    rel = RUN_ALL[langs[0]]
+    text = render((TEMPLATES / "run_all" / Path(rel).name).read_text(encoding="utf-8"), {"NUMBERS": numbers})
+    (target / rel).write_text(text, encoding="utf-8")
+
+
 def cmd_new(name: str, root: Path, langs: list[str], packages: dict[str, str | None] | None = None) -> Path:
     root = Path(root).resolve()
     """Languages keep their given order, then languages implied by packages are appended; the CLI passes
@@ -375,6 +385,7 @@ def cmd_new(name: str, root: Path, langs: list[str], packages: dict[str, str | N
             write_reader(target, lang)
             write_emitter(target, lang)
         add_numbers_param(target)
+        write_run_all(target, langs)
         for lang, pkg in names.items():
             copy_tree(TEMPLATES / "pkg" / lang, target / "pkg" / lang, values | pkg_values(lang, pkg))
         if "r" in names:
@@ -397,7 +408,8 @@ def cmd_new(name: str, root: Path, langs: list[str], packages: dict[str, str | N
     print(f"Created {target} (languages: {', '.join(langs)}; packages: {pk}).\n"
           f"Next: create the Overleaf project, then run\n"
           f"  {shlex.quote(str(stable_kit()))} scaffold.py attach-paper <overleaf-git-url> "
-          f"--project {shlex.quote(str(target))}")
+          f"--project {shlex.quote(str(target))}\n"
+          f"before the first run of {RUN_ALL[langs[0]]}, whose numbers scripts write into the paper.")
     return target
 
 

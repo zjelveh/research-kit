@@ -203,6 +203,14 @@ The gate blocks a new library function that is 95% or more alike another library
 - **The code map counts a quoted parameter name as used** in a file that calls `param()` or `param_path()` with a non-literal argument, as the writer does; in such a file, a string that merely equals a parameter's name also counts.
 - **A writer added before 0.8** lacks `tex_text()`, `label_key()` and `table_label()`, and `add-tables` never overwrites the project's copy: copy the three functions from the kit's template into it.
 
+## The run-all rules (the code map's section)
+
+- **Rules 4 and 5 aren't checked:** whether a failed step fails the run, and whether a step is manual, can't be read from the text.
+- **The order is the text's:** a loop runs a list where the list is written, and a step built in code (`paste0`, `file.path` pieces, `ANALYSIS / "x.py"`, `os.listdir`) is not seen: an ordinary step then neither breaks nor meets a rule, but a check or numbers script built that way is reported missing, so write those two as whole strings. A step string that names no project file (a typo, an archived script) is ignored; the run fails on it.
+- **What counts as a step:** a script path written as a whole string (shell: a whole word); a path inside a message isn't one, but in a shell run-all a path that is a word of an `echo` is; mark such a line `# run-all-ok: <reason>`. Bare names without a suffix (a shell `pool_run fit_a fit_b`) aren't seen. A run-all that `source()`s its steps has none the map reads (a sourced file is setup), so rules 2 and 3 see only its check and numbers lines.
+- **A run-all that isn't R, Python or a `.sh` script** (a Makefile, an extensionless script) isn't checked.
+- **The starting run-all before `attach-paper`:** its numbers scripts write `paper/generated/numbers.tex`, and `attach-paper` then refuses the existing `paper/`; move it aside and attach. The run-all's header and `new` say to attach first.
+
 ## Declared inputs (`inputs.py`, `analysis/check_inputs.*`)
 
 - **R before 4.5 has no SHA-256 of its own:** the R check uses the system's `sha256sum`, `shasum` or (Windows) `certutil`; with none it stops unless run with `--sizes-only`.

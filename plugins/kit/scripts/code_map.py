@@ -213,7 +213,7 @@ def build(project: Path, near: str | None = None) -> dict:
             bodies += [(cls, b) for b in near_copy.bodies(f, text)]
         if cls == "library":
             funcs += fs
-        else:
+        elif not pipeline.is_run_all(f, cfg):   # a run-all may keep a small step-runner, as the gate allows
             names = [x.name for x in fs if x.name not in ENTRY_POINTS]
             if names:
                 outside[f] = names
@@ -273,7 +273,7 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
     out = {"run": None, "unmade": [], "paper": [], "missing": [f for f in cfg.get("run_all", [])
                                                                 if not (project / f).is_file()],
            "frozen": None if not (project / frozen.FROZEN).is_file() else 0, "frozen_problems": [],
-           "frozen_error": None, "inputs": None, "input_problems": [], "input_error": None}
+           "frozen_error": None, "inputs": None, "input_problems": [], "input_error": None, "run_all_rules": []}
     declared, found_inputs = [], []              # the declared inputs' paths, as params.yml writes them
     if (project / inputs.MANIFEST).is_file():
         try:
@@ -308,6 +308,8 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
         x.name = next((r for f, _ in x.writers if (project / (r := pipeline.resolve(project, f, x.name))).is_file()),
                       x.name)
     out["paper"] = pipeline.paper_unmade(project, cfg, texts, g)
+    out["run_all_rules"] = pipeline.run_all_rules(project, cfg, texts, starts, library,
+                                                  (project / inputs.MANIFEST).is_file())
     return out
 
 
@@ -339,7 +341,8 @@ def summary(m: dict) -> list[str]:
     parts.append("pipeline: no run-all script (run_all.R, run_all.py, or run_all: in research.yml)"
                  if pl["run"] is None else
                  f"pipeline: {_n(pl['run'], 'file')} run, {_n(len(pl['unmade']) + len(pl['paper']), 'file')} "
-                 "read but not made")
+                 "read but not made" + (f", {_n(len(pl['run_all_rules']), 'run-all rule')} broken"
+                                        if pl["run_all_rules"] else ""))
     if pl["frozen"] is not None:
         parts.append(f"frozen: {pl['frozen']} declared, {len(pl['frozen_problems'])} to check")
     if pl["inputs"] is not None:
@@ -453,6 +456,9 @@ def pipeline_section(pl: dict) -> list[str]:
         out.append("none")
     out += [f"run_all entry {f} does not exist" for f in pl["missing"]]
     out += [f"to check: {p}" for p in pl["frozen_problems"] + pl["input_problems"]]
+    if pl["run"] is not None:
+        out += ["", "## The run-all rules (/kit:code: the input check first, the numbers scripts last)"]
+        out += pl["run_all_rules"] or ["met"]
     return out
 
 

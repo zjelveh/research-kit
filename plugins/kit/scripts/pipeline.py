@@ -14,7 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from code_scan import classify, lines_of, literals, own_path, split_comment
+from code_scan import READER_FILES, classify, lines_of, literals, own_path, split_comment
 
 CODE = (".R", ".r", ".py", ".sh")
 NUMBERS = {"r": "analysis/numbers/make_numbers.R", "python": "analysis/numbers/make_numbers.py"}
@@ -401,6 +401,108 @@ def paper_unmade(project: Path, cfg: dict, texts: dict[str, str], g: Graph) -> l
         out.append(Unmade(p.relative_to(root).as_posix(), [("paper", 0)], named))
     return out
 
+
+
+# --- the run-all rules (run-all rules spec) ----------------------------------------------------------------------------
+
+CHECKS = ("check_inputs.R", "check_inputs.py")          # the input check, the kit's or a project's own, by file name
+RUN_ALL_OK = re.compile(r"(?<![\w-])run-all-ok:")
+SETUP = re.compile(r"(?<![\w.])(?:source|sys\.source)\s*\(|^\s*(?:from\s+\S+\s+)?import\s")
+SHELL_SETUP = re.compile(r"^\s*(?:source|\.)\s")
+SHELL_WORD = re.compile(r"[^\s;|&()`<>]+")
+SHELL_SUBST = re.compile(r"\$\((?:[^()]|\([^()]*\))*\)")     # $(dirname "$0"), read as one variable
+LEADING_VAR = re.compile(r"\$(?:\{\w+\}|\(\w+\)|\w+)/")
+
+
+@dataclass
+class Step:
+    run_all: str
+    line: int
+    path: str
+    role: str                  # "check", "numbers" or "step"
+
+
+def _step_paths(project: Path, reader: str, value: str, files: list[str], known: set[str]) -> list[str]:
+    """The project file a step names: resolved from the run-all's folder and each one above (after a leading
+    $VAR/, as in "$ROOT/analysis/x.py"); failing that, a path with a variable or a glob by its ending."""
+    rest = value[m.end():] if (m := LEADING_VAR.match(value)) else value.removeprefix("./")
+    if "$" not in rest and "*" not in rest:
+        found = resolve(project, reader, rest)
+        if found in known:
+            return [found]
+    return sorted(_by_path(files, value)) if "$" in value or "*" in value else []
+
+
+def run_all_steps(project: Path, texts: dict[str, str], starts: list[str], library: list[str]) -> list[Step]:
+    """What the run-alls run, in order (spec §2): each script path written as a whole string (R, Python) or word
+    (shell), at its own line, resolved from the run-all's folder; not a run-all itself, the library, tests, archived
+    code, the kit's own files or a sourced or imported setup file, and not on a line marked # run-all-ok:. A check
+    script and a numbers script count wherever they are. A run-all that isn't R, Python or shell is not read."""
+    files, known, out = sorted(texts), set(texts), []
+    numbers = set(NUMBERS.values())
+    for f in starts:
+        if not f.endswith(CODE):
+            continue
+        shell = f.endswith(".sh")
+        text = without_docstrings(texts[f]) if f.endswith(".py") else texts[f]
+        for n, line in enumerate(lines_of(text), 1):
+            c = _code(f, line)
+            if RUN_ALL_OK.search(line[len(c):]):
+                continue
+            if shell:
+                words = SHELL_WORD.findall(SHELL_SUBST.sub("$CMD", c))
+                values, setup = [w.replace("'", "").replace('"', "") for w in words], bool(SHELL_SETUP.match(c))
+            else:
+                values = [q[1:-1].replace("\\\\", "/").replace("\\", "/") for q in QUOTED.findall(c)]
+                setup = bool(SETUP.search(c))
+            for v in values:
+                if not SCRIPT.fullmatch(v):
+                    continue
+                for path in _step_paths(project, f, v, files, known):
+                    if path in starts:
+                        continue
+                    if PurePosixPath(path).name in CHECKS:
+                        role = "check"
+                    elif path in numbers:
+                        role = "numbers"
+                    elif setup or path in READER_FILES or classify(path, library) in ("library", "test", "archive"):
+                        continue
+                    else:
+                        role = "step"
+                    out.append(Step(f, n, path, role))
+    return out
+
+
+def run_all_rules(project: Path, cfg: dict, texts: dict[str, str], starts: list[str], library: list[str],
+                  declares_inputs: bool) -> list[str]:
+    """The run-all rules a project's run-alls break (spec §3): the input check first when the project declares
+    inputs, each numbers script after every step, and each numbers script able to run on its own."""
+    if any(not f.endswith(CODE) for f in starts):  # a Makefile or another runner the kit doesn't read: not checked
+        return []
+    steps = run_all_steps(project, texts, starts, library)
+    out, said = [], set()
+    if declares_inputs:
+        first = next((i for i, s in enumerate(steps) if s.role == "check"), None)
+        if first is None:
+            out.append("no run-all runs the input check (check_inputs.R or .py) first; analysis/inputs.yml declares "
+                       "the project's inputs")
+        elif (s := next((s for s in steps[:first] if s.role == "step"), None)) is not None:
+            out.append(f"{s.run_all}:{s.line} runs {s.path} before the input check")
+    for lang in ("r", "python"):
+        script = NUMBERS[lang]
+        if lang not in cfg["languages"] or script not in texts:
+            continue
+        runs = [i for i, s in enumerate(steps) if s.path == script]
+        if not runs:
+            out.append(f"no run-all runs {script}")
+        elif (s := next((s for s in steps[runs[-1] + 1:] if s.role == "step"), None)) is not None and \
+                (s.run_all, s.line, s.path) not in said:  # one step after both numbers scripts is one line
+            said.add((s.run_all, s.line, s.path))
+            out.append(f"{s.run_all}:{s.line} runs {s.path} after {script}")
+        emitter = script.replace("make_numbers", "numbers_emit")
+        if not (project / emitter).is_file():
+            out.append(f"{script} can't run on its own: no {emitter} (scaffold.py add-numbers)")
+    return out
 
 # --- for the printed fix ---------------------------------------------------------------------------------
 
