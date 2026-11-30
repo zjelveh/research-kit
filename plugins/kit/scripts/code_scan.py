@@ -25,7 +25,8 @@ R_DEF = re.compile(r"([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\\()")
 R_ASSIGN = re.compile(r"([A-Za-z.][\w.]*)\s*(?:<-|=(?!=))")
 R_STRING = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
 ENTRY_POINTS = {"main", "parse_args"}                       # a driver's own entry, not analysis logic
-READER_FILES = {"analysis/params.R", "analysis/params.py"}  # where the kit writes its param() readers
+READER_FILES = {"analysis/params.R", "analysis/params.py",   # where the kit writes its param() readers,
+                "analysis/numbers/numbers_emit.R", "analysis/numbers/numbers_emit.py"}  # and its emitters
 
 
 @dataclass
@@ -219,7 +220,7 @@ def py_functions(rel: str, tree: ast.Module) -> list[Func]:
 
 
 def kits_reader(rel: str, text: str) -> bool:
-    """The kit's own param() reader (a project's own file of that name is project code)."""
+    """The kit's own param() reader or numbers emitter (a project's own file of that name is project code)."""
     return rel in READER_FILES and "research-kit" in "".join(text.splitlines(True)[:5])
 
 

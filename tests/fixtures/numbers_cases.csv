@@ -1,0 +1,19 @@
+case,kind,value,format
+Neg,num,-1.234,%.2f
+NegZero,num,-0.004,%.1f
+NegZeroInt,num,-0.4,%.0f
+Pct,num,12.5,%.1f%%
+NegPct,num,-0.5,%.1f%%
+Sci,num,-0.00001,%g
+SciExp,num,-1e-7,%.3e
+Count,num,12345,%d
+Half,num,2.675,%.2f
+Plain,num,0.9412,%.3f
+Grouped,str,"-1{,}234",%s
+GroupedZero,str,"-0{,}000",%s
+DotNumber,str,-.5,%s
+Word,str,-a,%s
+Accent,str,café {x},%s
+Percent,str,50% off,%s
+Escaped,str,a\\%b,%s
+Quote,str,"say ""hi""",%s

@@ -23,7 +23,8 @@ def test_add_language_python(tmp_path):
     cmd_add_language("python", p)
     assert load_config(p)["languages"] == ["r", "python"]
     files = set(sh(p, "ls-files").splitlines())
-    assert {"pyproject.toml", "uv.lock", ".python-version", "analysis/numbers/make_numbers.py"} <= files
+    assert {"pyproject.toml", "uv.lock", ".python-version", "analysis/numbers/make_numbers.py",
+            "analysis/numbers/numbers_emit.py"} <= files
     assert commits(p) == 2 and "Add Python environment" in sh(p, "log", "-1", "--format=%s")
     assert sh(p, "status", "--porcelain") == ""
 
@@ -120,6 +121,22 @@ def test_a_declared_r_without_renv_gets_it(tmp_path):
     files = set(sh(p, "ls-files").splitlines())
     assert {".Rprofile", "renv.lock", "analysis/numbers/make_numbers.R"} <= files
     assert load_config(p)["languages"] == ["r"] and sh(p, "status", "--porcelain") == ""
+
+
+def test_a_language_added_to_a_project_without_parameter_files_passes_the_code_gate(tmp_path):
+    p = cmd_new("demo", tmp_path, ["python"])
+    sh(p, "rm", "-q", "analysis/params.yml", "analysis/explore/params.yml", "analysis/params.py")
+    sh(p, "commit", "-q", "--no-verify", "-m", "as a project without parameter files")
+    cmd_add_language("r", p)                         # the emitter's param_path("numbers_tex") is the kit's own read
+    assert "analysis/numbers/numbers_emit.R" in sh(p, "ls-files")
+
+
+def test_a_complete_environment_from_before_the_emitter_is_still_refused(tmp_path):
+    p = cmd_new("demo", tmp_path, ["python"])
+    without(p, "analysis/numbers/numbers_emit.py")
+    shutil.rmtree(p / ".venv")
+    with pytest.raises(KitError, match="and its environment is there"):
+        cmd_add_language("python", p)
 
 
 def test_a_half_made_renv_is_refused(tmp_path):
@@ -432,6 +449,7 @@ def test_add_params_fills_in_an_older_project(tmp_path, capsys):
     assert sh(p, "status", "--porcelain") == "?? notes/draft.md\n"
     assert "analysis/explore/out/" in (p / ".gitignore").read_text().splitlines()
     assert not (p / "analysis" / "params.py").exists()
+    assert "numbers_tex: 'paper/generated/numbers.tex'" in (p / "analysis/params.yml").read_text()  # for the emitter
     assert "lint_code.py" in (p / ".git" / "hooks" / "pre-commit").read_text()
     assert "the code gate is on" in capsys.readouterr().out
     assert cmd_add_params(p) == [] and "all there" in capsys.readouterr().out

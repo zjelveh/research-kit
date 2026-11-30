@@ -18,8 +18,10 @@ COMMON = [
     "notes/figures/.gitkeep", "notes/tables/.gitkeep", "notes/argument.md", "notes/outlines/.gitkeep",
     "analysis/params.yml", "analysis/explore/params.yml",
 ]
-R_FILES = ["analysis/numbers/make_numbers.R", ".Rprofile", "renv/activate.R", "renv.lock", "analysis/params.R"]
-PY_FILES = ["analysis/numbers/make_numbers.py", "pyproject.toml", ".python-version", "uv.lock", "analysis/params.py"]
+R_FILES = ["analysis/numbers/make_numbers.R", "analysis/numbers/numbers_emit.R", ".Rprofile", "renv/activate.R",
+           "renv.lock", "analysis/params.R"]
+PY_FILES = ["analysis/numbers/make_numbers.py", "analysis/numbers/numbers_emit.py", "pyproject.toml", ".python-version",
+            "uv.lock", "analysis/params.py"]
 R_PKG = ["pkg/r/DESCRIPTION", "pkg/r/NAMESPACE", "pkg/r/R/.gitkeep", "pkg/r/tests/testthat.R",
          "pkg/r/tests/testthat/.gitkeep"]
 
@@ -45,6 +47,9 @@ def test_r_project(tmp_path):
     assert os.access(hook, os.X_OK) and "--gate slides" in hook.read_text()
     assert ignored(p, "analysis/explore/out/result.csv")
     assert p.stat().st_gid == tmp_path.stat().st_gid
+    assert (p / "analysis/params.yml").read_text().endswith(
+        "# The paper's numbers.tex, which the make_numbers scripts write (research-kit)\n"
+        "numbers_tex: 'paper/generated/numbers.tex'\n")
 
 
 def test_python_project(tmp_path):

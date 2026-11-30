@@ -1,16 +1,14 @@
 """Computes the paper's numbers that come from Python.
 
-numbers_build.py runs this script and writes the macros and the ledger (research-kit languages
-spec §5). Running it directly stops with an error.
+Run on its own from the project root (python analysis/numbers/make_numbers.py, or uv run --locked python ...), it
+writes them to the paper's numbers.tex (the numbers_tex parameter); the kit's numbers_build.py also runs it and
+keeps the claims ledger (research-kit languages spec §5).
 Run: "{{KIT}}" numbers_build.py --project .
 """
 import importlib.util
-import os
 import sys
 
-_emit = os.environ.get("KIT_NUMBERS_EMIT")
-if not _emit:
-    raise SystemExit("run this script through numbers_build.py, which sets KIT_NUMBERS_EMIT")
+_emit = "analysis/numbers/numbers_emit.py"  # the project's copy of the kit's emitter (research-kit)
 _spec = importlib.util.spec_from_file_location("numbers_emit", _emit)
 numbers_emit = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(numbers_emit)

@@ -64,6 +64,9 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 
 - Only `%` is escaped in values: `_ # & $` in string values are not, and a `|` in a value breaks the ledger table row.
 - If the ledger's rename fails, `numbers.tex` is restored. Only if that restore also fails is `numbers.tex` left ahead of the ledger, and the error says so. This is very unlikely.
+- **A script run on its own** (without the kit) skips the builder's checks that each source is committed, and updates no ledger; in a kit project use `numbers_build.py`. It must run from the project root, as the builder runs it. Two scripts run at the same time on their own can each write their block over the other's: run them one after the other, as a run-all script does.
+- **A project's emitter that differs from the kit's** (an older kit, or edits) may format a value differently on its own than the kit's builder does; the builder notes it, and `add-numbers` takes the kit's copy once the project's is deleted.
+- **`add-numbers` recognises three ways a script loads the emitter** (the kit's template's environment variable, and a path to the kit's or the stable plugin's `numbers_emit` file); any other is left as it is, with the line to change printed.
 
 ## SessionStart hook (`session_start.py`)
 

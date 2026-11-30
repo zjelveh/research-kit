@@ -216,8 +216,9 @@ def lint_text(rel: str, text: str, cls: str, lines: set[int] | None, pipe: dict,
                 str(int(value)) if float(value).is_integer() and abs(value) < 1e15 else f"{value:g}"
             hint = f" (it is param('{hints[value]}'))" if value in hints else ""
             out.append(f"{rel}:{n}: typed {kind} {shown}{hint}")
+    kit_file = kits_reader(rel, text)               # the kit's reader or emitter reads the kit's own parameters
     for n, name in param_calls(rel, text):
-        if lines is None or n in lines:
+        if (lines is None or n in lines) and not kit_file:
             if package:
                 out.append(f"{rel}:{n}: param('{name}') in a package: a package can't read the parameter files, "
                            "so take the value as an argument and have the calling script pass param()")
@@ -227,7 +228,7 @@ def lint_text(rel: str, text: str, cls: str, lines: set[int] | None, pipe: dict,
                 out.append(f"{rel}:{n}: param('{name}') is an explore parameter; pipeline code uses "
                            f"{kit_params.PIPELINE} only")
     run_all = listed_run_all or Path(rel).stem == "run_all"   # the run-all script may keep a small step-runner
-    if cls == "pipeline" and not package and not run_all and not kits_reader(rel, text):
+    if cls == "pipeline" and not package and not run_all and not kit_file:
         out += [f"{rel}:{n}: defines {name}() in a pipeline script: the paper's code goes in the library, and the "
                 "script calls it" for n, name in top_level_definitions(rel, text)
                 if (lines is None or n in lines) and name not in ENTRY_POINTS and name not in old_defs]

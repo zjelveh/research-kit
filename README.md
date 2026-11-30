@@ -59,7 +59,7 @@ flowchart TB
 - **Session start.** Every session in a kit project begins with the rules, the project's current state (`state/CURRENT_STATE.md`) and a status block: uncommitted changes, new commits on Overleaf, hand-typed numbers in the paper and the slides, and the code review status. Outside kit projects the kit does nothing.
 - **Analysis code.** The project's library is the paper's code as it will be released: every step that produces a result in the paper is a function there, and pipeline scripts are thin drivers that call it. Before writing code, `/kit:code` has Claude read a map of the library's functions and the parameters. A quick question gets a short, dated script in `analysis/explore/` that calls the library, instead of a fresh copy of the loading and sample logic. A git hook blocks a commit that adds a function to a pipeline script.
 - **Parameters.** Every number, date and path the code uses lives in `analysis/params.yml`, with a comment saying what it is and why, and code reads it with `param("name")`. A git hook blocks a commit that types such a value on a new or edited line.
-- **Generated numbers and tables.** Each language's `make_numbers` script writes `numbers.tex`, one LaTeX macro per result, and the claims ledger records which script produced each one. The paper and the talks use the macros. A git hook blocks a commit that adds a hand-typed number to the paper or the slides, and, in the paper, a table that prints a negative number with a hyphen, uses stars without a legend, or gives a star a different threshold from the paper's other tables. See [The paper's checks](#the-papers-checks).
+- **Generated numbers and tables.** Each language's `make_numbers` script writes `numbers.tex`, one LaTeX macro per result, and the claims ledger records which script produced each one. A script also runs on its own, without the kit, so a replication package rebuilds `numbers.tex` from the code alone. The paper and the talks use the macros. A git hook blocks a commit that adds a hand-typed number to the paper or the slides, and, in the paper, a table that prints a negative number with a hyphen, uses stars without a legend, or gives a star a different threshold from the paper's other tables. See [The paper's checks](#the-papers-checks).
 - **Figures.** `/kit:figures` records each figure's data, the reader's task and the chosen idiom in a short spec, checks the design against a catalogue of 52 visualization idioms, and only then writes the plotting code, as a library function whose sizes and other numbers are parameters.
 - **Tables.** `/kit:tables` settles the paper's table conventions and variable labels once, agrees with you what each table compares and what it says (and whether a figure would say it better), picks a layout from a catalogue of table idioms with exemplars from top journals, and renders the table with the manuscript's own preamble so Claude and you can look at it.
 - **Prose.** `/kit:writing` works from the paper's argument down: a short argument file, a section outline you approve, the whole section drafted and read in context, and line edits last.
@@ -94,7 +94,7 @@ To update: `claude plugin marketplace update research-kit`, then `claude plugin 
 
 In Claude Code, run `/kit:new-project <name>`. The first time, it runs `kit setup`, which creates a small Python environment in `~/.local/share/research-kit` (this needs uv). It then asks which languages the paper uses and which folder the project goes in, creates the project and walks you through attaching the Overleaf clone.
 
-Later, `kit scaffold.py add-language r|python` adds a language to the project (or, for one the project already lists, sets up its missing environment files), `add-package r|python` gives it its own package, `add-tables r|python` adds the table writer, and `install-hooks` reinstalls the commit hooks after the project folder moves.
+Later, `kit scaffold.py add-language r|python` adds a language to the project (or, for one the project already lists, sets up its missing environment files), `add-package r|python` gives it its own package, `add-tables r|python` adds the table writer, `add-numbers` lets a project made before kit 0.9 rebuild its numbers without the kit, and `install-hooks` reinstalls the commit hooks after the project folder moves.
 
 ## A kit project
 
@@ -111,7 +111,7 @@ my-paper/
 │   └── run_all.R or .py      runs the pipeline's driver scripts in order, once the project has some
 ├── pkg/                      the project's own R or Python package, if it has one
 ├── paper/                    git clone of the Overleaf project
-│   ├── generated/            numbers.tex and notation.tex, written by the kit
+│   ├── generated/            numbers.tex (from the make_numbers scripts) and notation.tex
 │   ├── tables/, figures/     written by the analysis code, never typed
 │   └── .lint_baseline, .lint_baseline_tables   the paper checks' baselines
 ├── slides/                   Beamer talks

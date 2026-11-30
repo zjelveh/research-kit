@@ -44,7 +44,7 @@ If a slide needs a number that has no macro, add it through `/kit:numbers` first
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" notation_tex.py --project "${CLAUDE_PROJECT_DIR}"
    ```
-   Run `numbers_build.py` (see `/kit:numbers`) if `numbers.tex` (the `numbers_tex` path in `.claude/research.yml`) doesn't exist yet, or if any number is stale: a macro's `commit=` tag differs from the latest commit of its `src=` file (`git log -1 --format=%H -- <src>`).
+   Run `numbers_build.py` (see `/kit:numbers`) if `numbers.tex` (the `numbers_tex` path in `.claude/research.yml`) doesn't exist yet, or if any number is stale: the commit the claims ledger (`state/CLAIMS_LEDGER.md`) records for a macro is not the start of the latest commit of its source (`git log -1 --format=%H -- <src>`; the ledger shows the first 10 characters).
 2. Build in `slides/<talk>/` with `latexmk -pdf -interaction=nonstopmode talk.tex`. Never use `-draftmode`. If the build fails, stop and report.
 3. Show the user the PDF.
 4. Run the slides numbers check:

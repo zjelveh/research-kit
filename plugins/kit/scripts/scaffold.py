@@ -2,7 +2,7 @@
 """Create a research-kit project (`new`), attach its Overleaf clone (`attach-paper`), add a language or package
 (`add-language`, which also sets up the missing environment of a language research.yml already lists; `add-package`),
 add the parameter files (`add-params`), an R loader (`add-loader`) or the table
-writer (`add-tables`, in tables_add.py), start a talk (`new-talk`) and rewrite a project's git hooks
+writer (`add-tables`, in tables_add.py), the numbers emitter (`add-numbers`, in numbers_add.py), start a talk (`new-talk`) and rewrite a project's git hooks
 (`install-hooks`). Specs: kit design §5.7, §5.8; languages and packages §3; code §6; table writer."""
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from kitlib import (CONFIG_REL, LANGUAGES, PLUGIN_ROOT, KitError, find_project, 
                     package_name_problem, paper_folders, personal_config, personal_dir, stable_kit)
 from code_scan import library_folders  # noqa: E402
 import lint_numbers  # noqa: E402
+import kit_params  # noqa: E402
 import lint_tables  # noqa: E402
 
 TEMPLATES = PLUGIN_ROOT / "templates"
@@ -90,9 +91,13 @@ def set_group(root: Path, gid: int) -> None:
 LANG_NAMES = {"r": "R", "python": "Python"}
 # Paths each command creates. add-language/add-package refuse if any exists, and remove exactly
 # these on failure (spec §3); for a language already listed, add-language creates only the missing ones.
-LANG_PATHS = {"r": [".Rprofile", "renv", "renv.lock", "analysis/numbers/make_numbers.R"],
+LANG_PATHS = {"r": [".Rprofile", "renv", "renv.lock", "analysis/numbers/make_numbers.R",
+                    "analysis/numbers/numbers_emit.R"],
               "python": ["pyproject.toml", "uv.lock", ".python-version", ".venv",
-                         "analysis/numbers/make_numbers.py"]}
+                         "analysis/numbers/make_numbers.py", "analysis/numbers/numbers_emit.py"]}
+EMITTERS = {"r": "analysis/numbers/numbers_emit.R", "python": "analysis/numbers/numbers_emit.py"}
+SCRIPTS_OF = {"r": "analysis/numbers/make_numbers.R", "python": "analysis/numbers/make_numbers.py"}
+NUMBERS_PARAM = "numbers_tex"
 RENV_FILES = [".Rprofile", "renv", "renv.lock"]   # renv's setup: all of them or none
 UNTRACKED_ENV = {".venv"}                           # git ignores it, so a fresh clone lacks it
 # The parameter files and their readers (code spec §2, §6). A file the kit wrote says research-kit in its
@@ -104,6 +109,29 @@ EXPLORE_OUT = "analysis/explore/out/"
 
 def kits_file(path: Path) -> bool:
     return "research-kit" in "".join(path.read_text(encoding="utf-8", errors="replace").splitlines(True)[:5])
+
+
+def write_emitter(project: Path, lang: str) -> str | None:
+    """Copy the kit's numbers emitter beside make_numbers unless the project has one (numbers without the kit
+    spec §4); the path written, or None."""
+    rel = EMITTERS[lang]
+    if (project / rel).exists():
+        return None
+    (project / rel).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).resolve().parent / Path(rel).name, project / rel)
+    return rel
+
+
+def add_numbers_param(project: Path) -> bool:
+    """Give a kit-written analysis/params.yml the numbers_tex parameter, from research.yml, when it lacks one;
+    True when written."""
+    from numbers_add import param_text
+    params = project / kit_params.PIPELINE
+    if not params.is_file() or NUMBERS_PARAM in kit_params.load(project)[0] or kit_params.foreign(project):
+        return False
+    params.write_bytes(param_text(params.read_bytes().decode("utf-8"),
+                                  load_config(project)["numbers_tex"]).encode("utf-8"))
+    return True
 
 
 def write_reader(project: Path, lang: str) -> str | None:
@@ -330,6 +358,8 @@ def cmd_new(name: str, root: Path, langs: list[str], packages: dict[str, str | N
         for lang in langs:
             copy_tree(TEMPLATES / "lang" / lang, target, values)
             write_reader(target, lang)
+            write_emitter(target, lang)
+        add_numbers_param(target)
         for lang, pkg in names.items():
             copy_tree(TEMPLATES / "pkg" / lang, target / "pkg" / lang, values | pkg_values(lang, pkg))
         if "r" in names:
@@ -472,7 +502,10 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
     need_lang = lang not in langs
     cmd = f"add-{'package' if package else 'language'} {lang}"
     repair = not package and not need_lang      # a declared language: set up the environment it lacks
-    missing = [rel for rel in LANG_PATHS[lang] if not (project / rel).exists()] if repair else []
+    missing = [rel for rel in LANG_PATHS[lang] if not (project / rel).exists() and rel != EMITTERS[lang]] \
+        if repair else []                           # the emitter belongs to add-numbers, unless the script is new
+    if repair and SCRIPTS_OF[lang] in missing and not (project / EMITTERS[lang]).exists():
+        missing.append(EMITTERS[lang])
     if repair and not [rel for rel in missing if rel not in UNTRACKED_ENV]:
         raise KitError(f"'{lang}' is already in languages in {project / CONFIG_REL}, and its environment is there")
     renv_missing = [rel for rel in RENV_FILES if rel in missing] if repair and lang == "r" else []
@@ -508,12 +541,17 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
         if need_lang:
             copy_tree(TEMPLATES / "lang" / lang, project, values)
             write_reader(project, lang)
+            write_emitter(project, lang)
             langs.append(lang)
             set_config_line(project, "languages", flow_languages(langs))
         if repair:
             copy_tree(TEMPLATES / "lang" / lang, project, values, keep=True)
+            if EMITTERS[lang] in created:
+                write_emitter(project, lang)
             if READERS[lang] in created:
                 write_reader(project, lang)
+        if (need_lang or repair) and add_numbers_param(project):
+            own.append(str(kit_params.PIPELINE))
         if package:
             copy_tree(TEMPLATES / "pkg" / lang, project / "pkg" / lang, values | pkg_values(lang, pkg))
             pkgs[lang] = pkg
@@ -620,6 +658,9 @@ def cmd_add_params(project: Path) -> list[str]:
     for rel in created:
         (project / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(wanted[rel], project / rel)
+    if str(kit_params.PIPELINE) in created and any((project / rel).exists() for rel in EMITTERS.values()) and \
+            add_numbers_param(project):     # the project's emitter reads numbers_tex (numbers without the kit)
+        print(f"add-params: added {NUMBERS_PARAM} to {kit_params.PIPELINE}, for the project's numbers emitter")
     ignore = project / ".gitignore"
     probe = subprocess.run(["git", "-C", str(project), "check-ignore", "-q", "--no-index", EXPLORE_OUT + "x"])
     if probe.returncode != 0:
@@ -939,6 +980,9 @@ def main(argv: list[str] | None = None) -> int:
     stars.add_argument("--stars", help="the star rule as marker:threshold pairs, e.g. '*:0.1,**:0.05,***:0.01'")
     stars.add_argument("--no-stars", action="store_true", help="tables carry no significance stars")
     tb.add_argument("--project", type=Path, default=Path.cwd())
+    an = sub.add_parser("add-numbers", help="copy the numbers emitter into the project, so make_numbers also runs "
+                                            "without the kit")
+    an.add_argument("--project", type=Path, default=Path.cwd())
     lo = sub.add_parser("add-loader")
     lo.add_argument("folder", help="an R library folder named in research.yml's library key")
     lo.add_argument("--project", type=Path, default=Path.cwd())
@@ -962,6 +1006,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "add-tables":
             from tables_add import cmd_add_tables
             cmd_add_tables(a.lang, a.project, a.into, a.stars, a.no_stars)
+        elif a.cmd == "add-numbers":
+            from numbers_add import cmd_add_numbers
+            cmd_add_numbers(a.project)
         else:
             cmd_add_package(a.lang, a.project, a.name)
     except KitError as e:
