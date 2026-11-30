@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frozen  # noqa: E402
+import inputs  # noqa: E402
 import kit_params  # noqa: E402
 import lint_code  # noqa: E402
 import near_copy  # noqa: E402
@@ -265,14 +266,25 @@ def build(project: Path, near: str | None = None) -> dict:
 
 
 def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[str, str]) -> dict:
-    """What the pipeline runs, the files it reads but doesn't make, and the frozen entries to check."""
+    """What the pipeline runs, the files it reads but doesn't make, and the frozen and input entries to check."""
     names = [f for f in git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
              if (project / f).is_file()]
     files = pipeline.code_files(names, cfg)
     out = {"run": None, "unmade": [], "paper": [], "missing": [f for f in cfg.get("run_all", [])
                                                                 if not (project / f).is_file()],
            "frozen": None if not (project / frozen.FROZEN).is_file() else 0, "frozen_problems": [],
-           "frozen_error": None}
+           "frozen_error": None, "inputs": None, "input_problems": [], "input_error": None}
+    declared, found_inputs = [], []              # the declared inputs' paths, as params.yml writes them
+    if (project / inputs.MANIFEST).is_file():
+        try:
+            found_inputs = found = inputs.load(project)[0]
+            out["inputs"] = len(found)
+            pipe = {n: (v, 0, "") for n, v in params.items()}
+            out["input_problems"] = [f"{p} (analysis/inputs.yml)" for p in
+                                     inputs.problems(found, inputs.path_of(project, pipe), hashes=False)]
+            declared = [(e["param"], params[e["param"]]) for e in found if e["param"] in params]
+        except KitError as e:
+            out["input_error"] = str(e)
     try:
         entries = frozen.load(project)
         out["frozen_problems"] = frozen.problems(project, entries)
@@ -280,14 +292,18 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
             out["frozen"] = len(entries)
     except KitError as e:
         entries, out["frozen_error"] = [], str(e)
+    texts = {f: (project / f).read_text(encoding="utf-8", errors="replace") for f in files}
+    if found_inputs:                             # inputs flow one way: code reads them; only their maker writes them
+        own = {f: t for f, t in texts.items() if classify(f, library) not in ("test", "archive", "explore")}
+        out["input_problems"] += [f"{f}:{n} writes {param}'s file, a declared input" for f, n, param in
+                                  inputs.input_writes(project, own, found_inputs, params)]
     starts = pipeline.run_alls(cfg, files, library)
     if starts is None:
         return out
-    texts = {f: (project / f).read_text(encoding="utf-8", errors="replace") for f in files}
     g = pipeline.graph(texts, starts, library, params, [pipeline.NUMBERS[lang] for lang in cfg["languages"]],
                        str(project.resolve()))
     out["run"] = len(g.run)
-    out["unmade"] = pipeline.unmade(g, [e["path"] for e in entries])
+    out["unmade"] = pipeline.unmade(g, [e["path"] for e in entries] + [value for _, value in declared])
     for x in out["unmade"]:                      # show the file as a path from the project root, when it exists
         x.name = next((r for f, _ in x.writers if (project / (r := pipeline.resolve(project, f, x.name))).is_file()),
                       x.name)
@@ -326,6 +342,8 @@ def summary(m: dict) -> list[str]:
                  "read but not made")
     if pl["frozen"] is not None:
         parts.append(f"frozen: {pl['frozen']} declared, {len(pl['frozen_problems'])} to check")
+    if pl["inputs"] is not None:
+        parts.append(f"inputs: {pl['inputs']} declared, {len(pl['input_problems'])} to check")
     lines = [f"code map: {', '.join(parts)}; library: {', '.join(m['library']) or 'none'}"]
     if m["ignored"]:
         lines.append(f"warning: git ignores {_n(len(m['ignored']), 'library code file')}: "
@@ -334,6 +352,8 @@ def summary(m: dict) -> list[str]:
     lines += [f"warning: run_all entry {f} does not exist" for f in m["pipeline"]["missing"]]
     if m["pipeline"]["frozen_error"]:
         lines.append(f"warning: {m['pipeline']['frozen_error']}")
+    if m["pipeline"]["input_error"]:
+        lines.append(f"warning: {m['pipeline']['input_error']}")
     if m["unparsed"]:
         lines.append(f"note: {_n(len(m['unparsed']), 'Python file')} could not be parsed: "
                      f"{', '.join(m['unparsed'][:5])}{' ...' if len(m['unparsed']) > 5 else ''}")
@@ -419,7 +439,8 @@ def report(m: dict, mode: str = "map", only: set[str] | None = None, typed: list
 
 
 def pipeline_section(pl: dict) -> list[str]:
-    out = ["", "## Files the pipeline reads but doesn't make (declare a result kept on purpose with frozen.py add)"]
+    out = ["", "## Files the pipeline reads but doesn't make (declare a result kept on purpose with frozen.py add, "
+                "or data git can't hold with inputs.py add)"]
     if pl["run"] is None:
         out.append("no run-all script: name the scripts that run the pipeline in research.yml's run_all key")
     at = lambda ws: ", ".join("the paper" if f == "paper" else f"{f}:{n}" for f, n in ws)  # noqa: E731
@@ -431,7 +452,7 @@ def pipeline_section(pl: dict) -> list[str]:
     if pl["run"] is not None and not pl["unmade"] and not pl["paper"]:
         out.append("none")
     out += [f"run_all entry {f} does not exist" for f in pl["missing"]]
-    out += [f"to check: {p}" for p in pl["frozen_problems"]]
+    out += [f"to check: {p}" for p in pl["frozen_problems"] + pl["input_problems"]]
     return out
 
 

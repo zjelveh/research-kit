@@ -203,6 +203,14 @@ The gate blocks a new library function that is 95% or more alike another library
 - **The code map counts a quoted parameter name as used** in a file that calls `param()` or `param_path()` with a non-literal argument, as the writer does; in such a file, a string that merely equals a parameter's name also counts.
 - **A writer added before 0.8** lacks `tex_text()`, `label_key()` and `table_label()`, and `add-tables` never overwrites the project's copy: copy the three functions from the kit's template into it.
 
+## Declared inputs (`inputs.py`, `analysis/check_inputs.*`)
+
+- **R before 4.5 has no SHA-256 of its own:** the R check uses the system's `sha256sum`, `shasum` or (Windows) `certutil`; with none it stops unless run with `--sizes-only`.
+- **The code map checks sizes only** (it hashes nothing); the check script and `inputs.py check` compare SHA-256.
+- **The one-way check reads each write's target by text:** an input's path counts when `param_path("<param>")`, a variable assigned from a path expression of it, or a literal equal to its path is what a write call writes (wrapped only in path builders such as `file.path` or `Path`), or a path object written to (`.write_text`, `open(..., "w")`). A path a helper function returns, one built in another file, or a variable assigned with `->`, `<<-`, `:=` or in a tuple isn't seen; a variable stops holding an input's path when reassigned or when a function starts. A write that really must touch an input (its maker under another name, say) ends its line with `# input-ok: <reason>`. The full scan, when the manifest itself is staged, reads every code file (about 3 s on a large project).
+- **`inputs.py add` keeps a check script the project has**, even an unedited one from an older kit; delete it and rerun `add` to take the kit's current copy.
+- **A file both frozen and declared as an input** is taken as both; declare a tracked result frozen and an untracked input declared, not both.
+
 ## Tables skill (`/kit:tables`, `tables.py`)
 
 - **Nothing validates a table's record or the paper's table conventions**; the skill writes them and reads them back.

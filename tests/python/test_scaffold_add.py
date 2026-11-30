@@ -139,6 +139,16 @@ def test_a_complete_environment_from_before_the_emitter_is_still_refused(tmp_pat
         cmd_add_language("python", p)
 
 
+def test_a_project_with_declared_inputs_gets_the_check_in_a_new_language(tmp_path):
+    p = cmd_new("demo", tmp_path, ["python"])
+    write(p / "analysis" / "inputs.yml", "# The files the paper starts from (research-kit).\n")
+    write(p / "analysis" / "check_inputs.py", (scaffold.Path(scaffold.__file__).parent / "check_inputs.py").read_text())
+    sh(p, "add", "analysis/inputs.yml", "analysis/check_inputs.py")
+    sh(p, "commit", "-q", "-m", "declared inputs")
+    cmd_add_language("r", p)
+    assert "analysis/check_inputs.R" in sh(p, "ls-files")
+
+
 def test_a_half_made_renv_is_refused(tmp_path):
     p = cmd_new("demo", tmp_path, ["r"])
     without(p, ".Rprofile")

@@ -40,6 +40,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frozen  # noqa: E402
+import inputs  # noqa: E402
 import kit_params  # noqa: E402
 import near_copy  # noqa: E402
 import pipeline  # noqa: E402
@@ -487,7 +488,8 @@ def precommit(project: Path) -> list[str]:
                            library_texts(project, cfg, library_then(project, "HEAD", library), "HEAD")
                            if head else None)
     params = {n: v for n, (v, *_) in {**pipe, **expl}.items() if isinstance(v, str)}
-    return out + _staged_renvignores(project, cfg) + _leaving(project, cfg, library, params)
+    return out + _staged_renvignores(project, cfg) + _leaving(project, cfg, library, params) + \
+        _inputs_written(project, cfg, library, params, staged)
 
 
 def _index_texts(project: Path, wanted: set[str]) -> dict[str, str]:
@@ -536,6 +538,44 @@ def _leaving_scripts(project: Path, cfg: dict, library: list[str]) -> dict[str, 
     return out
 
 
+def _declared_inputs(project: Path, params: dict[str, str]) -> list[tuple[str, str]]:
+    """(param, path as params.yml writes it) for each input the staged analysis/inputs.yml declares."""
+    rel = inputs.MANIFEST.as_posix()
+    text = _index_texts(project, {rel}).get(rel)
+    if text is None:
+        return []
+    try:
+        entries = inputs.parse(text)
+    except inputs.InputsError:
+        return []                                # the manifest's own check reports it
+    root, out = project.resolve(), []
+    for e in entries:
+        value = params.get(e["param"])
+        if isinstance(value, str):                   # as a path from the project root when inside it: ./data/x.csv
+            p = Path(value).expanduser()             # and data/x.csv are one file
+            p = (p if p.is_absolute() else root / p).resolve()
+            out.append((e["param"], p.relative_to(root).as_posix() if root in p.parents else value))
+    return out
+
+
+def _inputs_written(project: Path, cfg: dict, library: list[str], params: dict[str, str], staged: dict) -> list[str]:
+    """A staged code file that writes a declared input (declared inputs spec §5), its maker aside; every code file
+    when the commit stages the manifest itself. No pipeline graph: the staged files are read alone."""
+    rel = inputs.MANIFEST.as_posix()
+    text = _index_texts(project, {rel}).get(rel)
+    if text is None:
+        return []
+    try:
+        entries = inputs.parse(text)
+    except inputs.InputsError as e:
+        return [f"{rel}:1: {e}"]
+    whole = rel in git_names(project, "diff", "--cached", "--name-only", "-z")
+    files = pipeline.code_files(git_names(project, "ls-files", "-z"), cfg) if whole else list(staged)
+    files = [f for f in files if in_scope(f, cfg) and classify(f, library) not in ("test", "archive", "explore")]
+    return [f"{f}:{n}: writes {param}'s file, a declared input ({rel}): the paper reads inputs, never makes them"
+            for f, n, param in inputs.input_writes(project, _index_texts(project, set(files)), entries, params)]
+
+
 def _leaving(project: Path, cfg: dict, library: list[str], params: dict[str, str]) -> list[str]:
     """A script the commit deletes or archives may not leave while the pipeline still reads a file it writes
     that nothing left in the pipeline writes and frozen.yml doesn't declare (frozen results spec)."""
@@ -551,6 +591,7 @@ def _leaving(project: Path, cfg: dict, library: list[str], params: dict[str, str
         frozen_paths = [e["path"] for e in frozen.parse(frozen_text)]
     except KitError as e:
         return [f"{frozen.FROZEN}:1: {e}"]
+    frozen_paths += [value for _, value in _declared_inputs(project, params)]   # made elsewhere, as frozen ones
     root = str(project.resolve())
     texts = _index_texts(project, set(files) - set(leaving))
     g = pipeline.graph(texts, starts, library, params, [pipeline.NUMBERS[lang] for lang in cfg["languages"]],

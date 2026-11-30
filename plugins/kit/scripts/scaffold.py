@@ -109,6 +109,7 @@ LANG_PATHS = {"r": [".Rprofile", "renv", "renv.lock", "analysis/numbers/make_num
                          "analysis/numbers/make_numbers.py", "analysis/numbers/numbers_emit.py"]}
 EMITTERS = {"r": "analysis/numbers/numbers_emit.R", "python": "analysis/numbers/numbers_emit.py"}
 SCRIPTS_OF = {"r": "analysis/numbers/make_numbers.R", "python": "analysis/numbers/make_numbers.py"}
+INPUT_CHECKS = {"r": "analysis/check_inputs.R", "python": "analysis/check_inputs.py"}
 NUMBERS_PARAM = "numbers_tex"
 RENV_FILES = [".Rprofile", "renv", "renv.lock"]   # renv's setup: all of them or none
 UNTRACKED_ENV = {".venv"}                           # git ignores it, so a fresh clone lacks it
@@ -533,6 +534,9 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
     refuse_hidden_tracked(project)
     created = (LANG_PATHS[lang] if need_lang else missing) + ([f"pkg/{lang}"] if package else [])
     refuse_existing(project, created, cmd)
+    check = INPUT_CHECKS[lang]                     # a project with declared inputs checks them in every language
+    if (need_lang or repair) and (project / "analysis" / "inputs.yml").is_file() and not (project / check).exists():
+        created.append(check)
     if (need_lang or repair) and not (project / READERS[lang]).exists():
         created.append(READERS[lang])
     pkg = package_name(lang, project.name, override, "--name NAME") if package else None
@@ -562,6 +566,8 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
                 write_emitter(project, lang)
             if READERS[lang] in created:
                 write_reader(project, lang)
+        if check in created:
+            shutil.copyfile(Path(__file__).resolve().parent / Path(check).name, project / check)
         if (need_lang or repair) and add_numbers_param(project):
             own.append(str(kit_params.PIPELINE))
         if package:
