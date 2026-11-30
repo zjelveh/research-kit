@@ -28,6 +28,23 @@ STEP_ERRORS = (KitError, OSError, UnicodeDecodeError)
 LINE_CAP = 300
 
 
+def merge_hook_line(repos: list[Path]) -> str | None:
+    """A line when a repo has the kit's pre-commit hook but not its pre-merge-commit (installed before kit 0.9.1),
+    so a merge that commits on its own skips the kit's checks there."""
+    stale = []
+    for repo in repos:
+        common = Path(git(repo, "rev-parse", "--git-common-dir").strip())
+        hooks = (common if common.is_absolute() else repo / common).resolve() / "hooks"
+        pre = hooks / "pre-commit"
+        if pre.is_file() and "research-kit" in pre.read_text(encoding="utf-8", errors="replace") and \
+                not (hooks / "pre-merge-commit").is_file():
+            stale.append(repo.name)
+    if not stale:
+        return None
+    return (f"hooks: a merge that commits on its own skips the kit's checks in {', '.join(stale)}; run "
+            "scaffold.py install-hooks")
+
+
 def repo_status(name: str, repo: Path) -> str:
     out = git(repo, "status", "--porcelain", "-uall", env=read_env())
     paths = [line[3:] for line in out.splitlines()]
@@ -199,6 +216,12 @@ def build_context(cwd: Path, hook_input: dict, limits: dict, rules: str | None, 
             status.append(repo_status("code", project))
         except STEP_ERRORS as e:
             status.append(f"ERROR code repo: {e}")
+        try:
+            line = merge_hook_line([project] + ([paper] if (paper / ".git").exists() else []))
+            if line:
+                status.append(line)
+        except STEP_ERRORS as e:
+            status.append(f"ERROR hooks: {e}")
         try:
             line = codex_review.review_status(project)
             if line:

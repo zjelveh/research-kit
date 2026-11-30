@@ -145,3 +145,41 @@ def test_install_hooks_notes_missing_parameter_files(tmp_path, capsys):
     subprocess.run(["git", "-C", str(p), "commit", "-q", "-m", "no parameters"], check=True)
     cmd_install_hooks(p)
     assert "note: the code gate is on, but analysis/params.yml is missing" in capsys.readouterr().out
+
+
+# A merge that commits on its own runs pre-merge-commit, not pre-commit (to-do: clean merges skip every kit check).
+def test_a_merge_that_commits_on_its_own_runs_the_kits_checks(tmp_path):
+    p = cmd_new("demo", tmp_path, ["r"])
+    assert "pre-commit" in (p / ".git/hooks/pre-merge-commit").read_text()
+    git = lambda *a: subprocess.run(["git", "-C", str(p), *a], capture_output=True, text=True)  # noqa: E731
+    git("checkout", "-q", "-b", "side")
+    (p / "analysis" / "run.R").write_text('x <- subset(d, year > 2019)\n')
+    git("add", "analysis/run.R")
+    assert git("commit", "-q", "--no-verify", "-m", "typed, past the hook").returncode == 0
+    git("checkout", "-q", "main")
+    (p / "notes" / "memo.md").write_text("main moved on\n")
+    git("add", "notes/memo.md")
+    git("commit", "-q", "-m", "main moves")
+    merge = git("merge", "--no-edit", "side")
+    assert merge.returncode != 0 and "analysis/run.R:1: typed number 2019" in merge.stdout + merge.stderr
+    assert git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0      # stopped before committing
+
+
+def test_install_hooks_writes_the_merge_hook_and_leaves_a_foreign_one(tmp_path, capsys):
+    p = cmd_new("demo", tmp_path, ["r"])
+    (p / ".git/hooks/pre-merge-commit").unlink()
+    cmd_install_hooks(p)
+    assert (p / ".git/hooks/pre-merge-commit").stat().st_mode & 0o111
+    (p / ".git/hooks/pre-merge-commit").write_text("#!/bin/sh\necho mine\n")
+    cmd_install_hooks(p)
+    assert "mine" in (p / ".git/hooks/pre-merge-commit").read_text()
+    assert "is not the kit's, so a merge that commits on its own skips the kit's checks" in capsys.readouterr().out
+
+
+def test_session_start_names_a_repo_whose_hooks_predate_the_merge_hook(tmp_path):
+    import session_start
+    p = cmd_new("demo", tmp_path, ["r"])
+    assert session_start.merge_hook_line([p]) is None
+    (p / ".git/hooks/pre-merge-commit").unlink()
+    assert session_start.merge_hook_line([p]) == ("hooks: a merge that commits on its own skips the kit's checks in "
+                                                 "demo; run scaffold.py install-hooks")

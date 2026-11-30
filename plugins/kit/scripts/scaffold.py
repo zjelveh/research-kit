@@ -68,8 +68,13 @@ def hooks_dir(repo: Path) -> Path:
     return (common if common.is_absolute() else Path(repo) / common).resolve() / "hooks"
 
 
+MERGE_HOOK = "pre-merge-commit"
+
+
 def install_hook(repo: Path, project_dir: Path, gate: str) -> None:
-    """The code repo's hook (gate slides) runs the code gate first; the paper clone's runs the paper gate."""
+    """The code repo's hook (gate slides) runs the code gate first; the paper clone's runs the paper gate. A merge
+    that commits on its own runs pre-merge-commit instead, so that hook runs pre-commit; one the kit didn't write
+    is left alone, with a note."""
     code_gate = (f'"{stable_kit()}" lint_code.py --project "{project_dir}" --precommit || exit $?\n'
                  if gate == "slides" else "")
     text = render((TEMPLATES / "hooks" / "pre-commit").read_text(encoding="utf-8"),
@@ -79,6 +84,13 @@ def install_hook(repo: Path, project_dir: Path, gate: str) -> None:
     hook = d / "pre-commit"
     hook.write_text(text, encoding="utf-8")
     hook.chmod(0o755)
+    merge = d / MERGE_HOOK
+    if merge.exists() and "research-kit" not in merge.read_text(encoding="utf-8", errors="replace"):
+        print(f"note: {merge} is not the kit's, so a merge that commits on its own skips the kit's checks; make it run "
+              f"{hook} too")
+        return
+    merge.write_text((TEMPLATES / "hooks" / MERGE_HOOK).read_text(encoding="utf-8"), encoding="utf-8")
+    merge.chmod(0o755)
 
 
 def set_group(root: Path, gid: int) -> None:

@@ -58,7 +58,7 @@ Tables are written with the kit's table writer, which passes these checks by con
 
 ## When a commit is blocked
 
-In the code repo, the hook runs the code check first: a block that starts `code gate: N findings` is about the code (typed values, functions in pipeline scripts, near copies, parameters, or archived R code without its `.renvignore`), and `/kit:code` says what to do. The numbers check follows. The pre-commit hook in each repo (paper: `paper/.lint_baseline`; code: `.lint_baseline_slides`) prints:
+A merge that commits on its own runs the same checks (the kit's `pre-merge-commit` hook runs `pre-commit`); when session start says a repo's hooks predate it, run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" scaffold.py install-hooks` from the project's main checkout. In the code repo, the hook runs the code check first: a block that starts `code gate: N findings` is about the code (typed values, functions in pipeline scripts, near copies, parameters, or archived R code without its `.renvignore`), and `/kit:code` says what to do. The numbers check follows. The pre-commit hook in each repo (paper: `paper/.lint_baseline`; code: `.lint_baseline_slides`) prints:
 
 ```
 paper [index]: count=N baseline=B REGRESSION

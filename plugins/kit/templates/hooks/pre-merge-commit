@@ -1,0 +1,4 @@
+#!/bin/sh
+# research-kit gates for a merge that commits on its own: git runs this hook, not pre-commit, so it runs the kit's
+# pre-commit (the code gate, then the numbers and table checks). Installed by scaffold.py; do not edit.
+exec "$(dirname "$0")/pre-commit" "$@"
