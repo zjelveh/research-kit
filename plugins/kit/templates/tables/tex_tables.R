@@ -185,7 +185,7 @@ star_legend <- function(style) {
   paste0(paste0("$^{", style$star_markers[o], "}p<", shown, "$", collapse = ", "), ".")
 }
 
-#' A p-value, never printed as zero or on the other side of a star threshold; below the floor, less than the floor.
+#' A p-value, never printed as zero or on the other side of a star threshold (one still across a threshold at the most decimals is printed as less than the threshold); below the floor, less than the floor.
 #' @export
 p_cell <- function(p, style) {
   .tex_tables_scalar(p, "p")
@@ -196,6 +196,10 @@ p_cell <- function(p, style) {
   while (d < .tex_tables_max && (.tex_tables_zero(.tex_tables_fixed(v, d)) || .tex_tables_crosses(v, d, style))) {
     d <- d + 1L
   }
+  # Still across a threshold at the most decimals: printed as $<$ and the threshold.
+  thresholds <- as.numeric(unlist(style$star_thresholds))
+  crossed <- thresholds[v < thresholds & thresholds <= as.numeric(.tex_tables_fixed(v, d))]
+  if (length(crossed)) return(paste0("$<$", .tex_tables_lead(.tex_tables_exact(min(crossed)), style)))
   .tex_tables_lead(.tex_tables_fixed(v, d), style)
 }
 

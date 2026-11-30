@@ -203,11 +203,15 @@ def test_p_values_never_cross_a_threshold_or_print_zero():
     assert r["p_0499"] == "0.0499" and r["p_05"] == "0.050" and r["p_0501"] == "0.050"
     assert r["p_0996"] == "0.0996" and r["p_096"] == "0.096" and r["p_01"] == "0.100" and r["p_near1"] == "1.000"
     assert r["p_009999"] == "0.009999" and r["p_missing"] == "---"
+    # still across a threshold at six decimals: below it, printed like the floor
+    assert (r["p_0499999"], r["p_00999999"]) == ("$<$0.05", "$<$0.01")
     assert (r["p_negative"], r["p_above_one"], r["s_negative"]) == ("ERROR", "ERROR", "ERROR")
     assert (r["p_one"], r["p_zero"]) == ("1.000", "$<$0.001")
     a = results("apa")                                   # two decimals, no leading zero
     assert a["p_widen_zero"] == ".004" and a["p_096"] == ".096" and a["p_half"] == ".50" and a["p_floor"] == "$<$.001"
+    assert (a["p_0499999"], a["p_00999999"]) == ("$<$.05", "$<$.01")
     assert results("none")["p_floor"] == "0.0004"         # floor 0.0001
+    assert results("none")["p_0499999"] == "0.050"        # no thresholds, nothing to cross
 
 
 # --- the style ------------------------------------------------------------------------------------------------------

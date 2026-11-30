@@ -226,8 +226,9 @@ def star_legend(style):
 
 
 def p_cell(p, style):
-    """A p-value: never printed as zero or on the other side of a star threshold (it gets more decimals instead);
-    below the floor, $<$ and the floor."""
+    """A p-value: never printed as zero or on the other side of a star threshold (it gets more decimals instead;
+    one still across a threshold at the most decimals is printed as $<$ and the threshold); below the floor, $<$
+    and the floor."""
     if _missing(p):
         return style.missing
     v = _probability(p)
@@ -236,6 +237,9 @@ def p_cell(p, style):
     d = style.p_decimals
     while d < MAX_DECIMALS and (_zero(_fixed(v, d)) or _crosses(v, d, style)):
         d += 1
+    crossed = [t for t in style.star_thresholds if v < t <= float(_fixed(v, d))]
+    if crossed:
+        return "$<$" + _lead(_exact(min(crossed)), style)
     return _lead(_fixed(v, d), style)
 
 
