@@ -95,7 +95,7 @@ To update: `claude plugin marketplace update research-kit`, then `claude plugin 
 
 In Claude Code, run `/kit:new-project <name>`. The first time, it runs `kit setup`, which creates a small Python environment in `~/.local/share/research-kit` (this needs uv). It then asks which languages the paper uses and which folder the project goes in, creates the project and walks you through attaching the Overleaf clone.
 
-Later, `kit scaffold.py add-language r|python` adds a language to the project (or, for one the project already lists, sets up its missing environment files), `add-package r|python` gives it its own package, `add-tables r|python` adds the table writer, `add-numbers` lets a project made before kit 0.9 rebuild its numbers without the kit, and `install-hooks` reinstalls the commit hooks after the project folder moves (or, for a project made before kit 0.9.1, adds the hook that gives merge commits the same checks).
+Later, `kit scaffold.py add-language r|python` adds a language to the project (or, for one the project already lists, sets up its missing environment files), `add-package r|python` gives it its own package, `add-tables r|python` adds the table writer, `add-numbers` lets a project made before kit 0.9 rebuild its numbers without the kit, and `install-hooks` reinstalls the commit hooks after the project folder moves, or when session start says a repo's merge hook is missing or out of date (it keeps the code gate off in a project without the kit's `analysis/params.yml`).
 
 ## A kit project
 

@@ -181,5 +181,117 @@ def test_session_start_names_a_repo_whose_hooks_predate_the_merge_hook(tmp_path)
     p = cmd_new("demo", tmp_path, ["r"])
     assert session_start.merge_hook_line([p]) is None
     (p / ".git/hooks/pre-merge-commit").unlink()
-    assert session_start.merge_hook_line([p]) == ("hooks: a merge that commits on its own skips the kit's checks in "
-                                                 "demo; run scaffold.py install-hooks")
+    assert session_start.merge_hook_line([p]) == ("hooks: the kit's merge hook is missing or out of date in demo; "
+                                                 "run scaffold.py install-hooks")
+
+
+# A project that hasn't adopted the parameter files keeps a hook without the code gate (clinical trials, 0.9.1).
+def test_install_hooks_keeps_the_code_gate_off_without_the_parameter_files(tmp_path, capsys):
+    p = cmd_new("demo", tmp_path, ["r"])
+    subprocess.run(["git", "-C", str(p), "rm", "-q", "analysis/params.yml"], check=True)
+    subprocess.run(["git", "-C", str(p), "commit", "-q", "-m", "no parameters"], check=True)
+    (p / ".git/hooks/pre-commit").write_text("#!/bin/sh\n# research-kit numbers gate (old)\n")
+    (p / ".git/hooks/pre-merge-commit").unlink()
+    cmd_install_hooks(p)
+    hook = (p / ".git/hooks/pre-commit").read_text()
+    assert "lint_code.py" not in hook and "--gate slides" in hook
+    assert (p / ".git/hooks/pre-merge-commit").is_file()
+    assert "note: the code gate stays off: no kit analysis/params.yml here; scaffold.py add-params turns it on" in \
+        capsys.readouterr().out
+    (p / "analysis" / "run.R").write_text('x <- subset(d, year > 2019)\n')
+    subprocess.run(["git", "-C", str(p), "add", "analysis/run.R"], check=True)
+    proc = subprocess.run(["git", "-C", str(p), "commit", "-q", "-m", "typed"], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_install_hooks_turns_the_code_gate_on_once_the_parameter_files_exist(tmp_path):
+    p = cmd_new("demo", tmp_path, ["r"])
+    (p / ".git/hooks/pre-commit").write_text("#!/bin/sh\n# research-kit numbers gate (old)\n")
+    cmd_install_hooks(p)
+    assert "lint_code.py" in (p / ".git/hooks/pre-commit").read_text()
+
+
+# An Overleaf pull that makes a merge commit and brings a bare number goes ahead with a warning;
+# the paper gate counts the whole paper, so the next commit is blocked until it is fixed.
+def test_a_paper_clone_merge_warns_and_commits_and_the_next_commit_is_blocked(tmp_path):
+    import session_start
+    bare = bare_overleaf(tmp_path, {"main.tex": MAIN})
+    p = cmd_new("demo", tmp_path, ["r"])
+    cmd_attach(str(bare), p)
+    paper = p / "paper"
+    assert "KIT_PAPER_MERGE=1" in (paper / ".git/hooks/pre-merge-commit").read_text()
+    assert "KIT_PAPER_MERGE" not in (p / ".git/hooks/pre-merge-commit").read_text()
+    assert session_start.merge_hook_line([p, paper]) is None
+    coauthor = tmp_path / "coauthor"
+    subprocess.run(["git", "clone", "-q", str(bare), str(coauthor)], check=True)
+    (coauthor / "main.tex").write_text(MAIN.replace("Hello.", "Hello. The effect was 0.37."))
+    subprocess.run(["git", "-C", str(coauthor), "commit", "-qam", "coauthor edit"], check=True)
+    subprocess.run(["git", "-C", str(coauthor), "push", "-q"], check=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(paper), *a], capture_output=True, text=True)  # noqa: E731
+    (paper / "notes.tex").write_text("Local work.\n")
+    git("add", "notes.tex")
+    assert git("commit", "-q", "-m", "local").returncode == 0
+    pull = git("pull", "-q", "--no-rebase", "--no-edit")
+    assert pull.returncode == 0, pull.stdout + pull.stderr
+    assert "the merge went ahead anyway" in pull.stderr
+    assert git("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode != 0          # committed
+    (paper / "notes.tex").write_text("Local work, more.\n")
+    git("add", "notes.tex")
+    assert git("commit", "-q", "-m", "next").returncode != 0                         # blocked until fixed
+
+
+def test_session_start_names_a_paper_clone_with_the_stopping_merge_hook(tmp_path):
+    import session_start
+    bare = bare_overleaf(tmp_path, {"main.tex": MAIN})
+    p = cmd_new("demo", tmp_path, ["r"])
+    cmd_attach(str(bare), p)
+    hook = p / "paper/.git/hooks/pre-merge-commit"
+    hook.write_text((p / ".git/hooks/pre-merge-commit").read_text())                 # 0.9.1's, which stops
+    assert session_start.merge_hook_line([p, p / "paper"]) == (
+        "hooks: the kit's merge hook is missing or out of date in paper; run scaffold.py install-hooks")
+    cmd_install_hooks(p)
+    assert session_start.merge_hook_line([p, p / "paper"]) is None
+
+
+def test_install_hooks_keeps_a_code_gate_the_hook_already_runs(tmp_path):
+    p = cmd_new("demo", tmp_path, ["r"])
+    subprocess.run(["git", "-C", str(p), "rm", "-q", "analysis/params.yml"], check=True)
+    subprocess.run(["git", "-C", str(p), "commit", "-q", "-m", "no parameters"], check=True)
+    cmd_install_hooks(p)
+    assert "lint_code.py" in (p / ".git/hooks/pre-commit").read_text()
+
+
+def test_a_conflicted_paper_pull_is_committed_with_the_warning_too(tmp_path):
+    bare = bare_overleaf(tmp_path, {"main.tex": MAIN})
+    p = cmd_new("demo", tmp_path, ["r"])
+    cmd_attach(str(bare), p)
+    paper = p / "paper"
+    coauthor = tmp_path / "coauthor"
+    subprocess.run(["git", "clone", "-q", str(bare), str(coauthor)], check=True)
+    (coauthor / "main.tex").write_text(MAIN.replace("Hello.", "Hello. The effect was 0.37."))
+    subprocess.run(["git", "-C", str(coauthor), "commit", "-qam", "coauthor edit"], check=True)
+    subprocess.run(["git", "-C", str(coauthor), "push", "-q"], check=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(paper), *a], capture_output=True, text=True)  # noqa: E731
+    (paper / "main.tex").write_text(MAIN.replace("Hello.", "Hello there."))
+    assert git("commit", "-qam", "local").returncode == 0
+    assert git("pull", "-q", "--no-rebase", "--no-edit").returncode != 0          # conflict
+    (paper / "main.tex").write_text(MAIN.replace("Hello.", "Hello there. The effect was 0.37."))
+    git("add", "main.tex")
+    done = git("commit", "-q", "--no-edit")
+    assert done.returncode == 0 and "the merge went ahead anyway" in done.stderr, done.stdout + done.stderr
+    (paper / "notes.tex").write_text("Local work.\n")
+    git("add", "notes.tex")
+    assert git("commit", "-q", "-m", "next").returncode != 0                         # blocked until fixed
+
+
+def test_an_error_still_stops_a_paper_merge(tmp_path):
+    bare = bare_overleaf(tmp_path, {"main.tex": MAIN})
+    p = cmd_new("demo", tmp_path, ["r"])
+    cmd_attach(str(bare), p)
+    paper = p / "paper"
+    git = lambda *a: subprocess.run(["git", "-C", str(paper), *a], capture_output=True, text=True)  # noqa: E731
+    (paper / ".lint_baseline").write_text("not a number\n")
+    git("add", ".lint_baseline")
+    env = {**os.environ, "KIT_PAPER_MERGE": "1"}
+    hook = subprocess.run([str(paper / ".git/hooks/pre-commit")], cwd=paper, capture_output=True, text=True, env=env)
+    assert hook.returncode == 2 and "the merge went ahead anyway" not in hook.stderr

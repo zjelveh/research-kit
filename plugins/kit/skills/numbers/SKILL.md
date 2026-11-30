@@ -58,7 +58,7 @@ Tables are written with the kit's table writer, which passes these checks by con
 
 ## When a commit is blocked
 
-A merge that commits on its own runs the same checks (the kit's `pre-merge-commit` hook runs `pre-commit`); when session start says a repo's hooks predate it, run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" scaffold.py install-hooks` from the project's main checkout. In the code repo, the hook runs the code check first: a block that starts `code gate: N findings` is about the code (typed values, functions in pipeline scripts, near copies, parameters, or archived R code without its `.renvignore`), and `/kit:code` says what to do. The numbers check follows. The pre-commit hook in each repo (paper: `paper/.lint_baseline`; code: `.lint_baseline_slides`) prints:
+A merge that commits on its own runs the same checks (the kit's `pre-merge-commit` hook runs `pre-commit`). In the code repo a finding stops the merge. In the paper clone a merge (an Overleaf pull, or committing one that stopped on a conflict) goes ahead and prints `research-kit: the merge went ahead anyway` after the findings, which are usually a coauthor's; an error still stops it: fix them as below before the next commit, which they block. When session start says a repo's merge hook is missing or out of date, run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" scaffold.py install-hooks` from the project's main checkout. In the code repo, the hook runs the code check first: a block that starts `code gate: N findings` is about the code (typed values, functions in pipeline scripts, near copies, parameters, or archived R code without its `.renvignore`), and `/kit:code` says what to do. The numbers check follows. The pre-commit hook in each repo (paper: `paper/.lint_baseline`; code: `.lint_baseline_slides`) prints:
 
 ```
 paper [index]: count=N baseline=B REGRESSION
@@ -67,7 +67,7 @@ paper [index]: count=N baseline=B REGRESSION
 Commit blocked: replace the new numbers with macros, or end the line with %num-ok if the number is not a result.
 ```
 
-- The list shows **every** bare number in the linted files, old and new. The commit added `N - B` of them; find those in `git diff --cached`.
+- The list shows **every** bare number in the linted files, old and new. The commit added `N - B` of them; find those in `git diff --cached` (after a merge that went ahead, `git diff HEAD^1 HEAD` shows what it brought).
 - Each new one becomes a macro if it is a result, or gets `%num-ok` with approval if it isn't.
 - **The ratchet:** a commit that raises the count is blocked, and a commit that lowers it lowers the baseline and stages that file in the same commit. Never edit a baseline by hand, and never commit with `--no-verify`.
 

@@ -1,0 +1,8 @@
+#!/bin/sh
+# research-kit gates for a merge in the paper clone (an Overleaf pull that makes a merge commit): git runs this hook,
+# not pre-commit. It runs the kit's pre-commit as a merge, which reports bare numbers and table problems but lets the
+# merge commit, so a coauthor's edit never stops a pull halfway; the next commit is blocked until they are fixed. An
+# error still stops it. Installed by scaffold.py; do not edit.
+KIT_PAPER_MERGE=1
+export KIT_PAPER_MERGE
+exec "$(dirname "$0")/pre-commit" "$@"

@@ -45,7 +45,7 @@ The kit ships the venue `undecided`; `"${CLAUDE_PLUGIN_ROOT}/bin/kit" customize 
 
 ## 5. The levels
 
-Before any level, pull from Overleaf: `git -C "${CLAUDE_PROJECT_DIR}/paper" pull`. If it fails or conflicts, stop and ask. Then read `notes/argument.md` if it exists: the voice's magnitude rule finds a claim's home there.
+Before any level, pull from Overleaf: `git -C "${CLAUDE_PROJECT_DIR}/paper" pull`. If it fails or conflicts, stop and ask. If it prints `research-kit: the merge went ahead anyway`, the pull brought bare numbers or table problems (usually a coauthor's): fix them as `/kit:numbers` says before the next commit. Then read `notes/argument.md` if it exists: the voice's magnitude rule finds a claim's home there.
 
 ### 5.1 Argument: `notes/argument.md`
 Read it in full. It holds the argument in four to eight sentences, each section's job and claims (with IDs C1, C2, …), and the redundancy map, which gives each repeated claim, number or definition one home.

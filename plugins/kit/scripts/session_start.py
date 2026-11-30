@@ -20,6 +20,7 @@ from kitlib import (GitTimeout, KitError, atomic_write, find_project, git, git_d
                     link_stable, load_config, load_limits, read_env)
 
 KIT_SCRIPTS = Path(__file__).resolve().parent
+MERGE_HOOKS = KIT_SCRIPTS.parent / "templates" / "hooks"   # the kit's merge hooks, to spot an outdated copy
 HEADER = "=== research-kit session context ==="
 LOG_NOTE = " (full text: state/.hook.log)"
 
@@ -29,19 +30,27 @@ LINE_CAP = 300
 
 
 def merge_hook_line(repos: list[Path]) -> str | None:
-    """A line when a repo has the kit's pre-commit hook but not its pre-merge-commit (installed before kit 0.9.1),
-    so a merge that commits on its own skips the kit's checks there."""
+    """A line when a repo has the kit's pre-commit hook but its pre-merge-commit is missing (installed before kit
+    0.9.1, so a merge that commits on its own skips the kit's checks there) or is an older kit one (0.9.1's
+    stopped Overleaf pulls in the paper clone)."""
     stale = []
     for repo in repos:
         common = Path(git(repo, "rev-parse", "--git-common-dir").strip())
         hooks = (common if common.is_absolute() else repo / common).resolve() / "hooks"
-        pre = hooks / "pre-commit"
-        if pre.is_file() and "research-kit" in pre.read_text(encoding="utf-8", errors="replace") and \
-                not (hooks / "pre-merge-commit").is_file():
+        pre, merge = hooks / "pre-commit", hooks / "pre-merge-commit"
+        pre_text = pre.read_text(encoding="utf-8", errors="replace") if pre.is_file() else ""
+        if "research-kit" not in pre_text:
+            continue
+        if not merge.is_file():
+            stale.append(repo.name)
+            continue
+        text = merge.read_text(encoding="utf-8", errors="replace")
+        want = MERGE_HOOKS / ("pre-merge-commit-paper" if "--gate paper" in pre_text else "pre-merge-commit")
+        if "research-kit" in text and text != want.read_text(encoding="utf-8"):
             stale.append(repo.name)
     if not stale:
         return None
-    return (f"hooks: a merge that commits on its own skips the kit's checks in {', '.join(stale)}; run "
+    return (f"hooks: the kit's merge hook is missing or out of date in {', '.join(stale)}; run "
             "scaffold.py install-hooks")
 
 

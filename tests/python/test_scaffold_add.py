@@ -7,7 +7,7 @@ import pytest
 import scaffold
 from build_fixture import write
 from kitlib import KitError, load_config
-from scaffold import R_PKG_RULE, cmd_add_language, cmd_add_package, cmd_add_params, cmd_new, main
+from scaffold import R_PKG_RULE, cmd_add_language, cmd_add_package, cmd_add_params, cmd_install_hooks, cmd_new, main
 
 
 def sh(p, *args):
@@ -496,7 +496,12 @@ def test_add_params_in_a_linked_worktree_leaves_the_hook_alone(tmp_path, capsys)
     old_hook = (p / ".git" / "hooks" / "pre-commit").read_text()
     assert "analysis/params.yml" in cmd_add_params(wt)
     assert (p / ".git" / "hooks" / "pre-commit").read_text() == old_hook
-    assert f"run scaffold.py install-hooks there ({p})" in capsys.readouterr().out
+    assert f"once this branch is merged there, run scaffold.py install-hooks there ({p})" in capsys.readouterr().out
+    cmd_install_hooks(p)                          # before the merge: the main checkout has no params.yml yet
+    assert "lint_code.py" not in (p / ".git" / "hooks" / "pre-commit").read_text()
+    sh(p, "merge", "-q", "params")
+    cmd_install_hooks(p)
+    assert "lint_code.py" in (p / ".git" / "hooks" / "pre-commit").read_text()
 
 
 def test_add_params_respects_an_existing_ignore_rule_and_pending_edits(tmp_path, capsys):

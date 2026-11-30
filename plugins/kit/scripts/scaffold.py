@@ -69,14 +69,16 @@ def hooks_dir(repo: Path) -> Path:
 
 
 MERGE_HOOK = "pre-merge-commit"
+MERGE_TEMPLATES = {"slides": "pre-merge-commit", "paper": "pre-merge-commit-paper"}   # by gate: stop, or warn
 
 
-def install_hook(repo: Path, project_dir: Path, gate: str) -> None:
-    """The code repo's hook (gate slides) runs the code gate first; the paper clone's runs the paper gate. A merge
-    that commits on its own runs pre-merge-commit instead, so that hook runs pre-commit; one the kit didn't write
-    is left alone, with a note."""
+def install_hook(repo: Path, project_dir: Path, gate: str, code_gate: bool = True) -> None:
+    """The code repo's hook (gate slides) runs the code gate first, unless code_gate is False; the paper clone's
+    runs the paper gate. A merge that commits on its own runs pre-merge-commit instead, so that hook runs
+    pre-commit: in the code repo it stops the merge; in the paper clone (an Overleaf pull) it warns and lets the
+    merge commit, as the next commit is blocked anyway. One the kit didn't write is left alone, with a note."""
     code_gate = (f'"{stable_kit()}" lint_code.py --project "{project_dir}" --precommit || exit $?\n'
-                 if gate == "slides" else "")
+                 if gate == "slides" and code_gate else "")
     text = render((TEMPLATES / "hooks" / "pre-commit").read_text(encoding="utf-8"),
                   {"KIT": str(stable_kit()), "PROJECT_DIR": str(project_dir), "GATE": gate, "CODE_GATE": code_gate})
     d = hooks_dir(repo)
@@ -89,7 +91,7 @@ def install_hook(repo: Path, project_dir: Path, gate: str) -> None:
         print(f"note: {merge} is not the kit's, so a merge that commits on its own skips the kit's checks; make it run "
               f"{hook} too")
         return
-    merge.write_text((TEMPLATES / "hooks" / MERGE_HOOK).read_text(encoding="utf-8"), encoding="utf-8")
+    merge.write_text((TEMPLATES / "hooks" / MERGE_TEMPLATES[gate]).read_text(encoding="utf-8"), encoding="utf-8")
     merge.chmod(0o755)
 
 
@@ -698,8 +700,8 @@ def cmd_add_params(project: Path) -> list[str]:
     try:                                  # the files are committed; the hook is a further step that may not apply
         main_checkout = main_checkout_if_linked(project)
         if main_checkout is not None:
-            print(f"add-params: this is a linked worktree, whose hook is its main checkout's; run scaffold.py "
-                  f"install-hooks there ({main_checkout}) to turn the code gate on")
+            print(f"add-params: this is a linked worktree, whose hook is its main checkout's; once this branch is "
+                  f"merged there, run scaffold.py install-hooks there ({main_checkout}) to turn the code gate on")
         elif kit_hook(project) is not None:
             install_hook(project, project, "slides")
             print(f"add-params: the code gate is on in {hooks_dir(project) / 'pre-commit'}")
@@ -932,12 +934,18 @@ def main_checkout_if_linked(repo: Path) -> Path | None:
 
 def cmd_install_hooks(project: Path) -> list[Path]:
     """Rewrite the kit's git hooks to call the stable launcher: the code repo's (slides gate) and, once the
-    paper is attached, the clone's (paper gate). Run it on a project's main checkout, not a worktree."""
+    paper is attached, the clone's (paper gate). The code gate is on when the checkout has the kit's
+    analysis/params.yml or the hook already ran it; otherwise a refresh leaves it off. Run it on a
+    project's main checkout, not a worktree."""
     project = find_project(Path(os.path.abspath(project)))
     if (main_checkout := main_checkout_if_linked(project)) is not None:
         raise KitError(f"{project} is a linked worktree; its hooks are its main checkout's, so run "
                        f"install-hooks there ({main_checkout})")
     cfg = load_config(project)
+    old_hook = kit_hook(project)
+    has_params = (project / PARAM_FILES[0]).is_file() and kits_file(project / PARAM_FILES[0])
+    code_gate = has_params or (old_hook is not None and
+                                "lint_code.py" in old_hook.read_text(encoding="utf-8", errors="replace"))
     targets = [(project, "slides")]
     paper = project / cfg["paper_dir"]
     if (paper / ".git").exists():
@@ -953,8 +961,12 @@ def cmd_install_hooks(project: Path) -> list[Path]:
             continue
         todo.append((repo, gate, hook))
     for repo, gate, hook in todo:
-        install_hook(repo, project, gate)
+        install_hook(repo, project, gate, code_gate)
         print(f"installed {hook}")
+    if not code_gate:
+        print(f"note: the code gate stays off: no kit {PARAM_FILES[0]} here; scaffold.py add-params turns it on (if "
+              "a branch already has the parameter files, merge it, then run install-hooks again)")
+        return [hook for _, _, hook in todo]
     missing = [rel for rel in [*PARAM_FILES, *(READERS[lang] for lang in cfg["languages"])]
                if not (project / rel).exists()]
     if missing:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import os
 import re
 import subprocess
 import sys
@@ -964,11 +965,24 @@ def run_gate(project: Path, cfg: dict, gate: str, source: str) -> tuple[int, int
 
 BLOCKED = ("Commit blocked: replace the new numbers with macros, "
            "or end the line with %num-ok if the number is not a result.")
+MERGE_ENV = "KIT_PAPER_MERGE"    # set by the paper clone's pre-merge-commit hook, which runs before MERGE_HEAD exists
+GOES_AHEAD = ("research-kit: the merge went ahead anyway: in the paper clone a merge (an Overleaf pull) is never "
+              "stopped by findings, usually a coauthor's; the ones above block the next commit until they are fixed "
+              "(/kit:numbers; git diff HEAD^1 HEAD shows what the merge brought)")
+
+
+def merging(repo: Path) -> bool:
+    """A commit that makes a merge: one that commits on its own (the hook sets MERGE_ENV), or one that concludes a
+    merge that stopped (conflicts, --no-commit), when MERGE_HEAD exists."""
+    return os.environ.get(MERGE_ENV) == "1" or bool(
+        git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip())
 
 
 def paper_precommit(project: Path, cfg: dict) -> int:
     """The paper repo's hook: this lint and the table check (lint_tables.py) on the index. Both run and print, the
-    exit code is the higher of the two, and a baseline is written or staged only when both pass."""
+    exit code is the higher of the two, and a baseline is written or staged only when both pass. In a merge,
+    findings don't stop it (exit 0, with GOES_AHEAD): both checks count the whole paper, so the next commit is
+    blocked until they are fixed. An error still stops it."""
     import lint_tables
     repo, _, base_rel = gate_paths(project, cfg, "paper")
     lower = None
@@ -987,6 +1001,9 @@ def paper_precommit(project: Path, cfg: dict) -> int:
         code = 2
     tables = lint_tables.gate(project, cfg)
     print("\n".join(tables.lines), file=sys.stderr if tables.code == 2 else sys.stdout)
+    if max(code, tables.code) == 1 and merging(repo):
+        print(GOES_AHEAD, file=sys.stderr)
+        return 0
     if max(code, tables.code) != 0:
         return max(code, tables.code)
     if lower is not None:
