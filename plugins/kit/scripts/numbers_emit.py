@@ -100,7 +100,10 @@ def blocks(text: str) -> dict[str, list[str]]:
     """The blocks of a numbers.tex in this layout, by script; any other line is refused."""
     out: dict[str, list[str]] = {}
     current = None
-    for n, line in enumerate(text.split("\n")[1:-1], start=2):
+    lines = text.split("\n")[1:]
+    if lines and lines[-1] == "":                 # the final newline; a file without one keeps its last line
+        lines.pop()
+    for n, line in enumerate(lines, start=2):
         if line.startswith(BLOCK) and line[len(BLOCK):] in ORDER and line[len(BLOCK):] not in out:
             current = line[len(BLOCK):]
             out[current] = []
