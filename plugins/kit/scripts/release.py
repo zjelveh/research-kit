@@ -640,10 +640,20 @@ def data(ctx: Ctx, out: Audit, said: set) -> None:
 # --- 5: the package's contents ------------------------------------------------------------------------------------
 
 def contents(ctx: Ctx, out: Audit) -> None:
-    for glob in ctx.cfg.get("release_exclude", []):
-        if not release_excluded(ctx.project, [glob]):
+    globs = ctx.cfg.get("release_exclude", [])
+    before: set = set()
+    for i, glob in enumerate(globs):
+        now = release_excluded(ctx.project, globs[:i + 1])   # what the lines so far leave out, as git reads them
+        if glob.startswith("!"):
+            if not glob.endswith("/") and not before - now:   # '!dir/**/' reopens folders for later lines
+                out.lines[CONTENTS].append(
+                    f"release_exclude: '{glob}' brings back nothing an earlier line leaves out: check its spelling "
+                    "(and, for a non-ASCII name, its Unicode form); a file in a folder an earlier line leaves out "
+                    "can't be brought back, so leave out the folder's contents (folder/**) instead")
+        elif not release_excluded(ctx.project, [glob]):
             out.lines[CONTENTS].append(f"release_exclude: '{glob}' matches no file in the last commit, so it leaves "
                                        "nothing out: check its spelling (and, for a non-ASCII name, its Unicode form)")
+        before = now
     for f in ctx.run:
         if f in ctx.head and (rule := left_out(f, ctx)):
             out.lines[CONTENTS].append(f"{f}: run by the pipeline, but the package leaves it out ({rule}): move "

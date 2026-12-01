@@ -502,6 +502,21 @@ def test_a_release_exclude_glob_that_matches_nothing_is_a_line(tmp_path):
     assert any(f"'private/{nfc}' matches no file" in line for line in found)       # an NFD name, an NFC glob
 
 
+
+def test_a_negation_in_release_exclude_is_judged_by_what_it_brings_back(tmp_path):
+    # Reported by a project: every '!' line was called "matches no file" although it brought files back.
+    code = {"vendor/a.py": "x = 1\n", "vendor/keep.py": "y = 2\n", "notes_dir/keep.md": "z\n",
+            "notes_dir/other.md": "w\n"}
+    good = "release_exclude: ['vendor/*', '!vendor/keep.py', '/notes_dir/**', '!/notes_dir/**/', '!notes_dir/keep.md']\n"
+    p = project(tmp_path, code=code, config=PY_CONFIG + good)
+    assert not any("release_exclude:" in line for line in lines(audit(p)[0], release.CONTENTS))
+    bad = "release_exclude: ['vendor/*', '!vendor/nope.py', 'notes_dir/', '!notes_dir/keep.md']\n"
+    p = project(tmp_path / "b", code=code, config=PY_CONFIG + bad)
+    found = [line for line in lines(audit(p)[0], release.CONTENTS) if "release_exclude:" in line]
+    assert any("'!vendor/nope.py' brings back nothing" in line for line in found)
+    assert any("'!notes_dir/keep.md' brings back nothing" in line and "folder/**" in line for line in found)
+    assert not any("matches no file" in line for line in found)
+
 def test_a_run_all_args_key_that_is_no_run_all_is_named_without_its_arguments(tmp_path):
     p = project(tmp_path, config=PY_CONFIG + "run_all_args:\n  analysis/old_run.py: '--db-password Hunter2x'\n")
     found = lines(audit(p)[0], release.RUN_ALL)
