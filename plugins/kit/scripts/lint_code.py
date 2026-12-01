@@ -538,16 +538,22 @@ def _leaving_scripts(project: Path, cfg: dict, library: list[str]) -> dict[str, 
     return out
 
 
-def _declared_inputs(project: Path, params: dict[str, str]) -> list[tuple[str, str]]:
-    """(param, path as params.yml writes it) for each input the staged analysis/inputs.yml declares."""
+def _manifest_entries(project: Path) -> list[dict]:
+    """The staged analysis/inputs.yml's entries; none when it is missing or can't be read (its own check reports
+    that)."""
     rel = inputs.MANIFEST.as_posix()
     text = _index_texts(project, {rel}).get(rel)
     if text is None:
         return []
     try:
-        entries = inputs.parse(text)
+        return inputs.parse(text)
     except inputs.InputsError:
-        return []                                # the manifest's own check reports it
+        return []
+
+
+def _declared_inputs(project: Path, params: dict[str, str]) -> list[tuple[str, str]]:
+    """(param, path as params.yml writes it) for each input the staged analysis/inputs.yml declares."""
+    entries = _manifest_entries(project)
     root, out = project.resolve(), []
     for e in entries:
         value = params.get(e["param"])
@@ -596,6 +602,7 @@ def _leaving(project: Path, cfg: dict, library: list[str], params: dict[str, str
     texts = _index_texts(project, set(files) - set(leaving))
     g = pipeline.graph(texts, starts, library, params, [pipeline.NUMBERS[lang] for lang in cfg["languages"]],
                        root, only_run=True)
+    frozen_paths += sorted(inputs.declared_by_folders(project, g, _manifest_entries(project), params))
     readers = pipeline.readers_of(g)
     out = []
     for script, now in sorted(leaving.items()):

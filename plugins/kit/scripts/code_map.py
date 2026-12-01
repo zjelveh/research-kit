@@ -281,7 +281,12 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
             out["inputs"] = len(found)
             pipe = {n: (v, 0, "") for n, v in params.items()}
             out["input_problems"] = [f"{p} (analysis/inputs.yml)" for p in
-                                     inputs.problems(found, inputs.path_of(project, pipe), hashes=False)]
+                                     inputs.problems(found, inputs.path_of(project, pipe), hashes=False,
+                                                     listings=project / inputs.LISTING_DIR)]
+            tracked = set(git_names(project, "ls-files", "-z", "--", inputs.LISTING_DIR.as_posix()))
+            out["input_problems"] += [f"{e['param']}: its listing {inputs.LISTING_DIR.as_posix()}/{e['param']}.sha256 "
+                                      "isn't committed (analysis/inputs.yml)" for e in found if "files" in e
+                                      and f"{inputs.LISTING_DIR.as_posix()}/{e['param']}.sha256" not in tracked]
             declared = [(e["param"], params[e["param"]]) for e in found if e["param"] in params]
         except KitError as e:
             out["input_error"] = str(e)
@@ -303,7 +308,8 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
     g = pipeline.graph(texts, starts, library, params, [pipeline.NUMBERS[lang] for lang in cfg["languages"]],
                        str(project.resolve()))
     out["run"] = len(g.run)
-    out["unmade"] = pipeline.unmade(g, [e["path"] for e in entries] + [value for _, value in declared])
+    in_folders = sorted(inputs.declared_by_folders(project, g, found_inputs, params))  # reads a folder entry declares
+    out["unmade"] = pipeline.unmade(g, [e["path"] for e in entries] + [value for _, value in declared] + in_folders)
     for x in out["unmade"]:                      # show the file as a path from the project root, when it exists
         x.name = next((r for f, _ in x.writers if (project / (r := pipeline.resolve(project, f, x.name))).is_file()),
                       x.name)

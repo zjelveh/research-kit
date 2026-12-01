@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_bib  # noqa: E402
+import check_inputs  # noqa: E402
 import frozen  # noqa: E402
 import inputs  # noqa: E402
 import kit_params  # noqa: E402
@@ -67,7 +68,7 @@ BASE_R = {"base", "stats", "utils", "methods", "graphics", "grDevices", "dataset
 PY_IMPORT = re.compile(r"^\s*(?:from\s+([A-Za-z_]\w*)[\w.]*\s+import\b|import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*))")
 GIT_CALL = re.compile(r"""system2?\s*\(\s*["']git\b|["']git["']\s*[,\])]|(?:^|[;&|(`]\s*)git\s+[a-z]""")
 ENV_FILES = ("renv.lock", ".Rprofile", "pyproject.toml", "uv.lock", ".python-version", ".gitignore", ".renvignore",
-             ".Rbuildignore", "DESCRIPTION", "NAMESPACE")
+             ".Rbuildignore", "DESCRIPTION", "NAMESPACE", ".gitattributes")
 KIT_DATA = ("analysis/params.yml", "analysis/inputs.yml", "analysis/frozen.yml")  # literal: the kit's own files
 MAX_SCAN = 20 * 1024 * 1024                  # literal: bytes; a bigger file isn't scanned for leaks
 
@@ -288,6 +289,11 @@ def tree(ctx: Ctx, out: Audit) -> None:
     if changed:
         out.lines[TREE].append(f"uncommitted changes to {len(changed)} file{'s' if len(changed) > 1 else ''} the "
                                f"package would hold (it is HEAD): {shown(changed)}: commit them or set them aside")
+    for e in ctx.inputs:
+        listing = f"{inputs.LISTING_DIR.as_posix()}/{e['param']}.sha256"
+        if "files" in e and listing not in ctx.head:
+            out.lines[TREE].append(f"{listing}, the folder input {e['param']}'s listing, isn't committed: commit it "
+                                   "(the check needs it)")
     untracked = [f for f in ctx.run if f not in ctx.head]
     if untracked:
         out.lines[TREE].append(f"{len(untracked)} file{'s' if len(untracked) > 1 else ''} the pipeline runs "
@@ -337,17 +343,69 @@ def _is_absolute(s: str) -> bool:
     return bool(ABSOLUTE.match(s)) and not s.startswith(SYSTEM)
 
 
-def path_fix(v: str, where: str, param: str | None = None) -> str:
+def _declared_inside(ctx: Ctx, v: str) -> list[str]:
+    """The declared file inputs whose files lie inside this folder."""
+    q = Path(v).expanduser()
+    folder = (q if q.is_absolute() else ctx.project / q).resolve()
+    out = []
+    for e in ctx.inputs:
+        value = ctx.params.get(e["param"])
+        if "files" in e or not isinstance(value, str):
+            continue
+        f = Path(value).expanduser()
+        if folder in (f if f.is_absolute() else ctx.project / f).resolve().parents:
+            out.append(e["param"])
+    return out
+
+
+def path_fix(v: str, where: str, param: str | None = None, ctx: Ctx | None = None) -> str:
     """The fix for a path on this machine only, by what it names (where: how release-ok is given there)."""
     if v.endswith(("/", "\\")) or Path(v).expanduser().is_dir():
-        return ("a folder: folders can't be declared as inputs yet (the kit will add them), so track its files or "
-                "wait")
+        if param and ctx is not None and (inside := _declared_inside(ctx, v)):
+            return (f"a folder holding declared inputs ({', '.join(inside)}): if the paper reads nothing else from "
+                    f"it, clear this line with release-ok: <reason> {where}; otherwise declare what else it reads")
+        if param:
+            return (f"a folder: declare the files in it the paper reads: inputs.py add {param} --files '<pattern>' "
+                    "(folder inputs: /kit:code)")
+        return ("a folder: move the path into analysis/params.yml, then declare the files in it the paper reads "
+                "(inputs.py add <param> --files '<pattern>')")
     if pipeline.DATA.search(v):
         return (f"declare it (inputs.py add {param})" if param else
                 "move the path into analysis/params.yml and declare the file (inputs.py add <param>)") + \
             ", or make it a path inside the project"
     return (f"a program or file on this machine only: make the code find it (on the PATH, or from the project), "
             f"or clear it with release-ok: <reason> {where}")
+
+
+def folder_groups(ctx: Ctx, templates: dict[str, list]) -> dict[str, list]:
+    """Template reads by the folder parameter their statements name (through variables too): param ->
+    [(name, [(file, line)])]. A folder parameter is one whose value is a folder add would take (not '' or '.',
+    not one holding the project or analysis/); of several, the one whose files on disk the read names."""
+    root = ctx.project.resolve()
+    fdirs: dict[str, tuple] = {}
+    for n, v in ctx.params.items():
+        if v.strip() in ("", ".", "./"):
+            continue
+        q = Path(v).expanduser()
+        d = (q if q.is_absolute() else ctx.project / q)
+        if not d.is_dir():
+            continue
+        real = d.resolve()
+        if real == root or real in root.parents or real == root / "analysis" or (root / "analysis") in real.parents:
+            continue
+        fdirs[n] = (n, v.removeprefix("./").rstrip("/"), check_inputs.walk(d)[0], [])
+    by_line: dict[str, dict] = {}
+    out: dict[str, list] = defaultdict(list)
+    for name, at in templates.items():
+        named = set()
+        for f, n in at:
+            if f not in by_line:
+                by_line[f] = inputs._folder_params_by_line(ctx.g.stmts.get(f, []), set(fdirs))
+            named |= by_line[f].get(n, set())
+        if named:
+            on_disk = sorted(p for p in named if inputs.read_hits(fdirs[p], name))
+            out[(on_disk or sorted(named))[0]].append((name, at))
+    return out
 
 
 def data(ctx: Ctx, out: Audit, said: set) -> None:
@@ -357,10 +415,14 @@ def data(ctx: Ctx, out: Audit, said: set) -> None:
     paper_pref = PurePosixPath(ctx.cfg["paper_dir"]).as_posix().rstrip("/") + "/"
     loose = {m for f in ctx.g.run if ctx.g.cls.get(f) != "archive" and f in ctx.g.uses for m in ctx.g.uses[f].loose}
     run = set(ctx.run)
+    folders = inputs.folder_entries(ctx.project, ctx.inputs, ctx.params)
+    in_folders = inputs.declared_by_folders(ctx.project, ctx.g, ctx.inputs, ctx.params)
 
     def held(name: str, reader: str) -> bool:
         if any(pipeline.same(name, m) for m in loose) or any(pipeline.same(name, z) for z in ctx.frozen_paths):
             return True
+        if name in in_folders or (folders and inputs.declares(folders, name)):
+            return True                                 # in a declared folder (folder inputs spec §3)
         if any(pipeline.same(name, v.removeprefix("./")) for v in declared_values if not _is_absolute(v)):
             return True
         if "*" in name:
@@ -394,14 +456,43 @@ def data(ctx: Ctx, out: Audit, said: set) -> None:
             n = text.count("\n", 0, m.start()) + 1
             if not ctx.cleared(f, n) and not any(pipeline.same(name, k) for k in found):
                 found[name] = [(f, n)]
+    groups = folder_groups(ctx, {name: at for name, at in found.items() if "*" in name})
+    grouped = {name for items in groups.values() for name, _ in items}
+    for param, items in sorted(groups.items()):        # templates in one folder: one line, one command
+        base = ctx.params[param].removeprefix("./").rstrip("/")
+        at = sorted(a for _, ats in items for a in ats)
+        more = f" and {len(at) - 1} more" if len(at) > 1 else ""
+        where = f"{base}/: read by {at[0][0]}:{at[0][1]}{more} through filename templates"
+        entry = next((e for e in ctx.inputs if e["param"] == param and "files" in e), None)
+        if entry is not None:                           # declared already: say what keeps the reads out
+            fe = next((x for x in folders if x[0] == param), None)
+            stray = sorted({s for name, _ in items for s in inputs.strays(fe, name)}) if fe else []
+            if fe is None:
+                why = (f"the folder input {param} is declared, but its folder isn't on this machine, so the kit "
+                       "can't tell whether its patterns cover these reads")
+            elif stray:
+                one = len(stray) == 1
+                why = (f"{len(stray)} file{'' if one else 's'} there {'matches' if one else 'match'} the reads but "
+                       f"not {param}'s patterns ('{entry['files']}'): {shown(stray)}: remove "
+                       f"{'it' if one else 'them'}, or widen the patterns (inputs.py add {param} --files '...')")
+            else:
+                why = f"no file there matches {', '.join(n for n, _ in items)}: widen {param}'s patterns, or check the folder"
+            out.lines[DATA].append(f"{where}; {why}")
+            continue
+        pats = [name[len(base) + 1:] if name.startswith(base + "/") else name for name, _ in items]
+        pats = list(dict.fromkeys(re.sub(r"\*+", "*", x) for x in sorted(pats)))   # %s%d gives **: one *
+        out.lines[DATA].append(f"{where}; the package won't have the files: declare the folder: inputs.py add "
+                               f"{param} --files '{' | '.join(pats)}'")
     for name, at in sorted(found.items()):
+        if name in grouped:
+            continue
         f, n = at[0]
         ps = params_of(name)
         how = (f"declare it (inputs.py add {ps[0]}) or track it" if ps else
                "move its path into analysis/params.yml, then declare it (inputs.py add <param>), or track it")
         if "*" in name:
-            how = ("a filename template: folder and template inputs can't be declared yet (the kit will add "
-                   "them), so track the files or wait")
+            how = ("a filename template: move its folder into analysis/params.yml, then declare the folder "
+                   "(inputs.py add <param> --files '<pattern>'), or track the files")
         more = f" and {len(at) - 1} more" if len(at) > 1 else ""
         out.lines[DATA].append(f"{name}: read by {f}:{n}{more}; the package won't have it: {how}")
     # absolute paths: in pipeline code, and in params.yml
@@ -441,7 +532,7 @@ def data(ctx: Ctx, out: Audit, said: set) -> None:
         if secrets(rows[n - 1] if 0 < n <= len(rows) else v) or secrets(f'{p} = "{v}"'):
             continue                                    # a credential: Leaks names it, by place only
         out.lines[DATA].append(f"{params_rel}:{n}: {p} = {v} is on this machine only: "
-                               + path_fix(v, "in its comment line", p))
+                               + path_fix(v, "in its comment line", p, ctx))
         said.add((params_rel, n))
 
 
@@ -630,7 +721,8 @@ def notes(ctx: Ctx, out: Audit) -> None:
     lib = tuple(x.rstrip("/") + "/" for x in ctx.library)
     unused = defaultdict(int)
     for f in sorted(ctx.head):
-        if f in used or left_out(f, ctx) or f in KIT_DATA or f.startswith(lib) or f.startswith(("renv/", "pkg/")):
+        if f in used or left_out(f, ctx) or f in KIT_DATA or f.startswith(lib) or \
+                f.startswith(("renv/", "pkg/", inputs.LISTING_DIR.as_posix() + "/")):
             continue
         name = PurePosixPath(f).name
         if name in ENV_FILES or name.upper().startswith(("LICENSE", "LICENCE")) or \

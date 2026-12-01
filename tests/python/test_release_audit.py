@@ -409,7 +409,7 @@ def test_parameters_are_cleared_in_their_comment_and_fixed_by_kind(tmp_path):
     found = lines(audit(project(tmp_path, params=params))[0], release.DATA)
     assert not any("shared" in line for line in found)
     side = next(line for line in found if "side_dir" in line)
-    assert "a folder: folders can't be declared as inputs yet" in side
+    assert "a folder: declare the files in it the paper reads: inputs.py add side_dir --files '<pattern>'" in side
     interp = next(line for line in found if "python_bin" in line)
     assert "a program or file on this machine only" in interp and "in its comment line" in interp
     raw = next(line for line in found if " raw = " in line)

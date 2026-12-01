@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Declared external inputs: the files the paper starts from that git doesn't hold (declared inputs spec §3).
 
-  inputs.py add <param> --made-by <text> --why <text> --access <text> [--project P]
+  inputs.py add <param> [--files '<pattern> | ...'] --made-by <text> --why <text> --access <text> [--project P]
       add or replace <param>'s entry in analysis/inputs.yml, with its file's SHA-256, size and today's date, and
-      copy the check script for each of the project's languages into analysis/; commits nothing
+      copy the check script for each of the project's languages into analysis/; commits nothing. With --files,
+      <param> names a folder: every file the patterns match is listed with its SHA-256 in
+      analysis/inputs/<param>.sha256 (folder inputs spec)
   inputs.py accept (<param>... | --changed) [--project P]
       record the files' current SHA-256, size and date, after the user has agreed to take the new versions
   inputs.py check [--project P]
@@ -27,11 +29,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frozen  # noqa: E402
 import kit_params  # noqa: E402
 import pipeline  # noqa: E402
-from check_inputs import HEADER, KEYS, TEXT, InputsError, parse, problems, sha256  # noqa: E402
+from check_inputs import HEADER, KEYS, LISTINGS, MARKER, TEXT, InputsError, parse, problems, sha256  # noqa: E402
 from check_inputs import lines as check_lines  # noqa: E402
+from check_inputs import listing_sha256, listing_text, matching, parse_listing, patterns  # noqa: E402
 from kitlib import KitError, find_project, git, load_config  # noqa: E402
 
 MANIFEST = Path("analysis") / "inputs.yml"
+LISTING_DIR = Path("analysis") / LISTINGS                  # the folder entries' listings
+ATTRIBUTES = "analysis/inputs/*.sha256 text eol=lf"        # literal: so sha256sum -c works on a Windows checkout
 CHECKS = {"r": "analysis/check_inputs.R", "python": "analysis/check_inputs.py"}
 KIT = Path(__file__).resolve().parent
 
@@ -81,10 +86,12 @@ def dump(entries: list[dict], head: str) -> str:
     lines = [head.rstrip("\n")]
     for e in entries:
         was, block = e.get(RAW, (None, None))
-        if was is not None and all(was[k] == e[k] for k in KEYS):
+        if was is not None and all(was[k] == e[k] for k in KEYS) and was.get("files") == e.get("files"):
             lines.append(block)                  # unchanged: as it was written
             continue
         lines.append(f"- param: {e['param']}")
+        if e.get("files"):
+            lines.append(f"  files: {quote(e['files'])}")   # always quoted: a plain *.csv is a YAML alias
         lines += [f"  {k}: {quote(e[k])}" for k in TEXT]
         lines += [f"  sha256: {e['sha256']}", f"  bytes: {e['bytes']}", f"  accepted: {quote(e['accepted'])}"]
     return "\n".join(lines) + "\n"
@@ -192,6 +199,65 @@ def _target(c: str, cb: str, start: int, end: int) -> bool:
     return False
 
 
+OP_PIECE = re.compile(r"\s*/\s*([\"'])((?:(?!\1)[^\\\n])*)\1")   # / "piece" after a path object
+
+
+def _args(cb: str, open_at: int, close: int) -> list[tuple[int, int]]:
+    """The spans of the call's top-level arguments (cb: the statement with strings blanked)."""
+    out, depth, s = [], 0, open_at + 1
+    for j in range(open_at + 1, close - 1):
+        depth += (cb[j] in "([{") - (cb[j] in ")]}")
+        if cb[j] == "," and depth == 0:
+            out.append((s, j))
+            s = j + 1
+    out.append((s, close - 1))
+    return out
+
+
+def written_name(c: str, cb: str, start: int, end: int) -> str | None:
+    """The name inside a folder input's folder that a write builds from its path at c[start:end], when literals
+    spell it out: the path builder's later arguments around it, or / "piece" after it (Path(x) / "a.csv"); None
+    when it can't be known (a template, a variable, or the folder's path itself)."""
+    def pieces(j: int) -> tuple[list[str], int]:
+        out = []
+        while (m := OP_PIECE.match(c, j)):
+            out.append(m.group(2))
+            j = m.end()
+        return out, j
+
+    def done(parts: list[str], j: int) -> str | None:
+        return None if not parts or re.match(r"\s*/", c[j:]) else "/".join(parts)
+
+    parts, j = pieces(end)
+    if parts:
+        return done(parts, j)
+    depth = 0
+    for k in range(start - 1, -1, -1):
+        ch = cb[k]
+        if ch in ")]}":
+            depth += 1
+            continue
+        if ch not in "([{":
+            continue
+        if depth:
+            depth -= 1
+            continue
+        if ch != "(":
+            return None
+        name = (m.group(1) if (m := re.search(r"([\w.$:]+)\s*$", cb[:k])) else "")
+        if name not in PATH_CALLS and name.rsplit(".", 1)[-1] not in PATH_CALLS:
+            return None
+        close = _call_end(cb, k)
+        spans = _args(cb, k, close)
+        at = next((i for i, (s, e) in enumerate(spans) if s <= start < e), None)
+        rest = [c[s:e].strip() for s, e in spans[at + 1:]] if at is not None else []
+        if any(not pipeline.QUOTED.fullmatch(r) for r in rest):
+            return None
+        more, j = pieces(close)
+        return done([r[1:-1] for r in rest] + more, j)
+    return None
+
+
 def input_writes(project: Path, texts: dict[str, str], entries: list[dict], params: dict[str, str]) -> list[tuple]:
     """(file, line, param) where a code file writes a declared input (declared inputs spec §5): the input's path,
     as param_path("<param>"), a variable assigned from a path expression of it (until it is reassigned or a function
@@ -207,6 +273,14 @@ def input_writes(project: Path, texts: dict[str, str], entries: list[dict], para
     names = {q.name for q in by_path}            # a literal is resolved only when its file name is an input's
     declared = {e["param"] for e in entries}
     made_by = {e["param"]: posixpath.normpath(e["made_by"]) for e in entries}
+    from check_inputs import pattern_regex
+    folder_rx = {}                               # a folder entry: a write counts when its name matches or is unknown
+    for e in entries:
+        if e.get("files"):
+            try:
+                folder_rx[e["param"]] = [pattern_regex(x) for x in patterns(e["files"])]
+            except InputsError:
+                folder_rx[e["param"]] = []
     out = []
     for f, text in sorted(texts.items()):
         if not f.endswith((".R", ".r", ".py")):
@@ -244,6 +318,9 @@ def input_writes(project: Path, texts: dict[str, str], entries: list[dict], para
                 continue
             for start, end, param in spots:
                 if _target(c, cb, start, end) and made_by[param] != f:
+                    if param in folder_rx and (name := written_name(c, cb, start, end)) is not None \
+                            and not any(r.fullmatch(name) for r in folder_rx[param]):
+                        continue                 # a file the folder input's patterns don't take
                     out.append((f, n, param))
     return sorted(set(out))
 
@@ -260,41 +337,167 @@ def today() -> str:
     return dt.date.today().isoformat()
 
 
-def add(project: Path, param: str, made_by: str, why: str, access: str) -> tuple[dict, list[str]]:
+def _texts_ok(made_by: str, why: str, access: str) -> None:
     say = {"--made-by": "what writes the file", "--why": "what the paper uses it for",
            "--access": "how a replicator gets it, or restricted: <reason>"}
     for flag, text in (("--made-by", made_by), ("--why", why), ("--access", access)):
         t = " ".join(text.split())
         if not t or (t.startswith("<") and t.endswith(">")):
             raise KitError(f"{flag} is empty or the placeholder; say {say[flag]}")
+
+
+def _git_set(project: Path, *args: str) -> set[str]:
+    out = subprocess.run(["git", "-C", str(project), *args], capture_output=True)
+    text = out.stdout.decode("utf-8", "surrogateescape")   # a name that isn't UTF-8 comes back as os.listdir gives it
+    return {x for x in text.split("\0") if x} if out.returncode == 0 else set()
+
+
+def _folder_files(project: Path, param: str, folder: Path, pats: list[str]) -> list[str]:
+    """The files a new folder entry lists (folder inputs spec §1, §2): every pattern matches one, no dangling link,
+    no name the listing can't hold; inside the project, each one git ignores and doesn't track."""
+    from check_inputs import pattern_regex
+    files, dangling = matching(folder, pats)
+    for pat in pats:
+        rx = pattern_regex(pat)
+        if not any(rx.fullmatch(f) for f in files + dangling):
+            raise KitError(f"--files: {pat!r} matches no file in {folder}")
+    names_ok(folder, files, dangling)
+    root = project.resolve()
+    real = folder.resolve()
+    if root in real.parents:                          # inside the project: git must never take them in
+        rel = real.relative_to(root).as_posix()
+        tracked = _git_set(project, "ls-files", "-z", "--", f":(literal){rel}")
+        ignored_ = _git_set(project, "ls-files", "-z", "-o", "-i", "--exclude-per-directory=.gitignore", "--",
+                            f":(literal){rel}")
+        frozen_ = {e["path"] for e in frozen.load(project)}
+        for f in files:
+            frel = f"{rel}/{f}"
+            if frel in tracked:
+                raise KitError(f"git tracks {frel}; a declared input is data git doesn't hold")
+            if frel in frozen_:
+                raise KitError(f"{frel} is declared frozen in {frozen.FROZEN}; a file is frozen or an input, not both")
+            if frel not in ignored_:
+                raise KitError(f"the project's .gitignore doesn't ignore {frel}, so a commit (or a coauthor's) could "
+                               "take in data it must not hold; add its folder to .gitignore first")
+    return files
+
+
+def names_ok(folder: Path, files: list[str], dangling: list[str]) -> None:
+    """Refuse what a listing can't hold: a matching link that points nowhere, a name with a newline or CR, a name
+    that is exactly -, a name that isn't UTF-8."""
+    if dangling:
+        raise KitError(f"a link that points nowhere matches: {dangling[0]!r} in {folder}; fix it or narrow the pattern")
+    for f in files:
+        try:
+            f.encode("utf-8")
+        except UnicodeEncodeError:
+            raise KitError(f"{f.encode('utf-8', 'surrogateescape')!r} in {folder}: a name that isn't UTF-8, which the "
+                           "listing can't hold; rename it") from None
+        if "\n" in f or "\r" in f or f == "-":
+            raise KitError(f"{f!r} in {folder}: a name the listing can't hold (a newline, or exactly -); rename it")
+
+
+def _checks_predate(project: Path, languages: list[str]) -> list[str]:
+    """The project's check scripts that can't read a folder entry (an older kit's copy, without the marker line)."""
+    return [CHECKS[lang] for lang in languages if (project / CHECKS[lang]).is_file()
+            and MARKER not in (project / CHECKS[lang]).read_text(encoding="utf-8", errors="replace").splitlines()]
+
+
+def write_listing(project: Path, param: str, folder: Path, files: list[str],
+                  hashes: dict[str, str] | None = None) -> tuple[str, int]:
+    """Write analysis/inputs/<param>.sha256 for these files (hashing them unless given); its SHA-256 and the files'
+    total size."""
+    hashes = hashes if hashes is not None else {f: sha256(folder / f) for f in files}
+    text = listing_text(hashes)
+    out = project / LISTING_DIR / f"{param}.sha256"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(text.encode("utf-8"))
+    return listing_sha256(text), sum((folder / f).stat().st_size for f in hashes)
+
+
+def _attributes(project: Path) -> bool:
+    """The .gitattributes line that keeps the listings LF on any checkout; True when it was added."""
+    path = project / ".gitattributes"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if ATTRIBUTES in text.splitlines():
+        return False
+    path.write_text(text + ("" if not text or text.endswith("\n") else "\n") + ATTRIBUTES + "\n", encoding="utf-8")
+    return True
+
+
+def add(project: Path, param: str, made_by: str, why: str, access: str,
+        files: str | None = None) -> tuple[dict, list[str]]:
+    """Add or replace param's entry; the entry, and the other files written (the folder listing, .gitattributes,
+    the check scripts copied)."""
+    _texts_ok(made_by, why, access)
     pipe = pipeline_params(project)
     try:
         path = path_of(project, pipe)(param)
     except (KeyError, TypeError) as e:
         raise KitError(e.args[0]) from None
-    if not path.is_file():
-        raise KitError(f"{param} names {path}, which isn't a file; a declared input is a file the pipeline reads")
-    root = project.resolve()
-    if root in path.resolve().parents:            # inside the project: git must never take it in
-        rel = path.resolve().relative_to(root).as_posix()
-        if git(project, "ls-files", "-z", "--", f":(literal){rel}").strip("\0"):
-            raise KitError(f"git tracks {rel}; a result the repo holds is declared frozen (frozen.py add), not an "
-                           "input")
-        if any(e["path"] == rel for e in frozen.load(project)):
-            raise KitError(f"{rel} is declared frozen in {frozen.FROZEN}; a file is frozen or an input, not both")
-        if not ignored(project, rel):
-            raise KitError(f"the project's .gitignore doesn't ignore {rel}, so a commit (or a coauthor's) could take "
-                           "in data it must not hold; add it, or its folder, to .gitignore first")
+    cfg = load_config(project)
+    written: list[str] = []
     entries, head = load(project)
     entry = {"param": param, "made_by": " ".join(made_by.split()), "why": " ".join(why.split()),
-             "access": " ".join(access.split()), "sha256": sha256(path), "bytes": path.stat().st_size,
-             "accepted": today()}
+             "access": " ".join(access.split())}
+    if files is not None:
+        try:
+            pats = patterns(files)
+        except InputsError as e:
+            raise KitError(f"--files: {e}") from None
+        if not path.is_dir():
+            raise KitError(f"{param} names {path}, which isn't a folder; --files is for a folder of inputs")
+        root, real = project.resolve(), path.resolve()
+        if real == root or real in root.parents or real == root / "analysis" or (root / "analysis") in real.parents:
+            raise KitError(f"{param} names {path}, which holds the project or its analysis/ folder; a folder input "
+                           "is a folder of data")
+        old = _checks_predate(project, cfg["languages"])
+        if old:
+            raise KitError(f"{', '.join(old)} can't read a folder entry (an older kit's copy): delete it and rerun "
+                           "inputs.py add (if the project edited it, merge this kit's copy into it)")
+        listed = _folder_files(project, param, path, pats)
+        sha, size = write_listing(project, param, path, listed)
+        written.append((LISTING_DIR / f"{param}.sha256").as_posix())
+        if _attributes(project):
+            written.append(".gitattributes")
+        was = next((e for e in entries if e["param"] == param), None)
+        if was is not None and was.get("files") and was["files"] != " | ".join(pats):
+            print(f"inputs: {param}'s files were {was['files']!r}; now {' | '.join(pats)!r}")
+        entry = {"param": param, "files": " | ".join(pats)} | entry | {"sha256": sha, "bytes": size}
+    else:
+        if path.is_dir():
+            raise KitError(f"{param} names {path}, a folder: declare it with --files '<pattern>', the files in it the "
+                           "paper reads")
+        if not path.is_file():
+            raise KitError(f"{param} names {path}, which isn't a file; a declared input is a file the pipeline reads")
+        root = project.resolve()
+        if root in path.resolve().parents:            # inside the project: git must never take it in
+            rel = path.resolve().relative_to(root).as_posix()
+            if git(project, "ls-files", "-z", "--", f":(literal){rel}").strip("\0"):
+                raise KitError(f"git tracks {rel}; a result the repo holds is declared frozen (frozen.py add), not an "
+                               "input")
+            if any(e["path"] == rel for e in frozen.load(project)):
+                raise KitError(f"{rel} is declared frozen in {frozen.FROZEN}; a file is frozen or an input, not both")
+            if not ignored(project, rel):
+                raise KitError(f"the project's .gitignore doesn't ignore {rel}, so a commit (or a coauthor's) could "
+                               "take in data it must not hold; add it, or its folder, to .gitignore first")
+        entry |= {"sha256": sha256(path), "bytes": path.stat().st_size}
+    entry["accepted"] = today()
     if any(e["param"] == param for e in entries):
         entries = [entry if e["param"] == param else e for e in entries]
     else:
         entries.append(entry)
     write(project, entries, head)
-    return entry, copy_checks(project, load_config(project)["languages"])
+    return entry, written + copy_checks(project, cfg["languages"])
+
+
+def _listed(project: Path, param: str) -> tuple[dict, str | None]:
+    """A folder entry's listing as {path: sha256}, and its text (None when it is missing or unreadable)."""
+    try:
+        text = (project / LISTING_DIR / f"{param}.sha256").read_text(encoding="utf-8")
+        return parse_listing(text, f"{LISTING_DIR.as_posix()}/{param}.sha256"), text
+    except (OSError, InputsError):
+        return {}, None
 
 
 def accept(project: Path, params: list[str], changed: bool) -> tuple[list[str], list[str]]:
@@ -306,11 +509,50 @@ def accept(project: Path, params: list[str], changed: bool) -> tuple[list[str], 
     unknown = sorted(set(params) - names)
     if unknown:
         raise KitError(f"not in {MANIFEST}: {', '.join(unknown)}")
-    skipped = []
+    skipped: list[str] = []
+    hashed: dict[str, dict] = {}                   # a folder's files, hashed once for --changed
     if changed:                                    # a missing file or a gone param has no new version: named, skipped
-        found = {e["param"]: problems([e], resolve) for e in entries}
-        params = [n for n, p in found.items() if p and ": missing (" not in p[0] and "no path parameter" not in p[0]]
-        skipped = [p[0] for n, p in found.items() if p and n not in params]
+        params = []
+        for e in entries:
+            if "files" not in e:
+                p = problems([e], resolve)
+                if p and ": missing (" not in p[0] and "no path parameter" not in p[0]:
+                    params.append(e["param"])
+                elif p:
+                    skipped.append(p[0])
+                continue
+            try:
+                folder = resolve(e["param"])
+            except (KeyError, TypeError) as err:
+                skipped.append(f"{e['param']}: no path parameter of that name ({err.args[0]})")
+                continue
+            if not folder.is_dir():
+                skipped.append(f"{e['param']}: missing ({folder})")
+                continue
+            listed, text = _listed(project, e["param"])
+            if text is None:
+                skipped.append(f"{e['param']}: its listing {LISTING_DIR.as_posix()}/{e['param']}.sha256 is missing or "
+                               f"unreadable; to write it afresh, accept it by name: inputs.py accept {e['param']}")
+                continue
+            now, dangling = matching(folder, patterns(e["files"]))
+            try:
+                names_ok(folder, now, dangling)
+            except KitError as err:
+                skipped.append(f"{e['param']}: {err}")
+                continue
+            if not now:
+                skipped.append(f"{e['param']}: nothing in {folder} matches {e['files']!r}")
+                continue
+            gone = sorted(set(listed) - set(now))
+            if gone:
+                skipped.append(f"{e['param']}: {gone[0]} missing ({folder})"
+                               + (f", and {len(gone) - 1} more" if len(gone) > 1 else "")
+                               + f"; to drop it, accept it by name: inputs.py accept {e['param']}")
+                continue
+            hashes = {f: sha256(folder / f) for f in now}
+            if hashes != listed or listing_sha256(text) != e["sha256"]:
+                params.append(e["param"])
+                hashed[e["param"]] = hashes
     done = []
     for e in entries:
         if e["param"] not in params:
@@ -319,18 +561,116 @@ def accept(project: Path, params: list[str], changed: bool) -> tuple[list[str], 
             path = resolve(e["param"])
         except (KeyError, TypeError) as err:
             raise KitError(err.args[0]) from None
-        if not path.is_file():
-            raise KitError(f"{e['param']}: {path} is missing, so there is no new version to accept")
-        e.update(sha256=sha256(path), bytes=path.stat().st_size, accepted=today())
+        if "files" in e:
+            if not path.is_dir():
+                raise KitError(f"{e['param']}: {path} is missing, so there is no new version to accept")
+            hashes = hashed.get(e["param"])
+            if hashes is not None:
+                files = list(hashes)
+            else:
+                files, dangling = matching(path, patterns(e["files"]))
+                names_ok(path, files, dangling)
+            if not files:
+                raise KitError(f"{e['param']}: nothing in {path} matches {e['files']!r}")
+            sha, size = write_listing(project, e["param"], path, files, hashes)
+            e.update(sha256=sha, bytes=size, accepted=today())
+        else:
+            if not path.is_file():
+                raise KitError(f"{e['param']}: {path} is missing, so there is no new version to accept")
+            e.update(sha256=sha256(path), bytes=path.stat().st_size, accepted=today())
         done.append(e["param"])
     if done:
         write(project, entries, head)
     return done, skipped
 
 
+# --- which reads a folder entry declares (folder inputs spec §3) -----------------------------------------------------
+
+def _folder_params_by_line(stmts: list, folder_params: set[str]) -> dict[int, set[str]]:
+    """For each statement (by its first line), the folder params it names: in param()/param_path() directly, or
+    through a variable assigned, earlier in the file, from an expression naming one (a function body sees the
+    file's variables, so nothing is dropped there: generous, since the files on disk decide)."""
+    held: dict[str, set[str]] = {}
+    out: dict[int, set[str]] = {}
+    for n, c in stmts:
+        names = {m for m in pipeline.PARAM.findall(c) if m in folder_params}
+        for var, ps in held.items():
+            if re.search(r"(?<![\w.$])" + re.escape(var) + r"(?![\w.])", c):
+                names |= ps
+        out[n] = names
+        if (m := pipeline.ASSIGN.match(c)):
+            if names:
+                held[m.group(1)] = set(names)
+            else:
+                held.pop(m.group(1), None)
+    return out
+
+
+def folder_entries(project: Path, entries: list[dict], params: dict) -> list[tuple]:
+    """(param, the folder as params.yml names it, every file under it, the patterns' regexes) for each folder entry
+    whose folder is on this machine."""
+    from check_inputs import pattern_regex, walk
+    out, root = [], project.resolve()
+    for e in entries:
+        value = params.get(e["param"])
+        if "files" not in e or not isinstance(value, str):
+            continue
+        q = Path(value).expanduser()
+        folder = q if q.is_absolute() else root / q
+        if not folder.is_dir():
+            continue
+        try:
+            rx = [pattern_regex(p) for p in patterns(e["files"])]
+        except InputsError:
+            continue
+        out.append((e["param"], value.removeprefix("./").rstrip("/"), walk(folder)[0], rx))
+    return out
+
+
+def declared_by_folders(project: Path, g: pipeline.Graph, entries: list[dict], params: dict) -> set[str]:
+    """The data names the pipeline reads that a folder entry declares: the files on disk in the folder that the read
+    names all match the entry's patterns, and at least one does. A read's folder is the folder param its statement
+    names (through variables too); when it names none, any folder entry may declare it."""
+    folders = folder_entries(project, entries, params)
+    if not folders:
+        return set()
+    fparams = {x[0] for x in folders}
+    readers = pipeline.readers_of(g)
+    by_line = {f: _folder_params_by_line(g.stmts.get(f, []), fparams)
+               for f in {f for ats in readers.values() for f, _ in ats}}
+    return {name for name, ats in readers.items()
+            if declares(folders, name, set().union(*(by_line[f].get(n, set()) for f, n in ats)))}
+
+
+def read_hits(folder: tuple, name: str) -> list[str]:
+    """The files in a folder entry's folder (from folder_entries) that a read names: a name from the project root
+    in that folder, or a name in the folder (a bare name or template at its top); * and ? within one name."""
+    _, base, files, _ = folder
+    rel = name.removeprefix("./")
+    rel = rel[len(base) + 1:] if rel.startswith(base + "/") else rel
+    read = re.compile("".join("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch) for ch in rel))
+    return [f for f in files if read.fullmatch(f)]
+
+
+def strays(folder: tuple, name: str) -> list[str]:
+    """The files a read names in a folder entry's folder that its patterns don't match."""
+    return [f for f in read_hits(folder, name) if not any(r.fullmatch(f) for r in folder[3])]
+
+
+def declares(folders: list[tuple], name: str, named: set[str] = frozenset()) -> str | None:
+    """The folder entry's param that declares a data name (folders from folder_entries; named: the folder params
+    the reading statement names, which narrow the candidates), or None: the files the read names there all match
+    the entry's patterns, and at least one does."""
+    for x in [x for x in folders if x[0] in named] or folders:
+        hits = read_hits(x, name)
+        if hits and all(any(r.fullmatch(f) for r in x[3]) for f in hits):
+            return x[0]
+    return None
+
+
 def check(project: Path) -> list[str]:
     entries, _ = load(project)
-    return problems(entries, path_of(project, pipeline_params(project)))
+    return problems(entries, path_of(project, pipeline_params(project)), listings=project / LISTING_DIR)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -338,6 +678,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     a_ = sub.add_parser("add")
     a_.add_argument("param")
+    a_.add_argument("--files", help="for a folder: the files in it the paper reads, as patterns separated by ' | '")
     a_.add_argument("--made-by", required=True)
     a_.add_argument("--why", required=True)
     a_.add_argument("--access", required=True)
@@ -351,10 +692,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         project = find_project(a.project)
         if a.cmd == "add":
-            e, copied = add(project, a.param, a.made_by, a.why, a.access)
-            print(f"inputs: {a.param} recorded in {MANIFEST} (sha256 {e['sha256'][:12]}, {e['bytes']} bytes, accepted "
-                  f"{e['accepted']}). Commit {MANIFEST}{''.join(', ' + c for c in copied)}; the run-all script runs "
-                  f"{' or '.join(CHECKS[lang] for lang in load_config(project)['languages'])} first.")
+            e, copied = add(project, a.param, a.made_by, a.why, a.access, a.files)
+            what = (f"{len(parse_listing((project / LISTING_DIR / (a.param + '.sha256')).read_text(encoding='utf-8'), a.param))} "
+                    f"files listed in {LISTING_DIR.as_posix()}/{a.param}.sha256, " if a.files is not None else "")
+            print(f"inputs: {a.param} recorded in {MANIFEST} ({what}sha256 {e['sha256'][:12]}, {e['bytes']} bytes, "
+                  f"accepted {e['accepted']}). Commit {MANIFEST}{''.join(', ' + c for c in copied)}; the run-all "
+                  f"script runs {' or '.join(CHECKS[lang] for lang in load_config(project)['languages'])} first.")
         elif a.cmd == "accept":
             if bool(a.params) == a.changed:
                 raise KitError("name the inputs to accept, or give --changed")
@@ -362,8 +705,10 @@ def main(argv: list[str] | None = None) -> int:
             for line in skipped:
                 print(f"inputs: not accepted: {line}")
             if done:
-                print(f"inputs: accepted {', '.join(done)} in {MANIFEST}; commit it, saying why the new versions were "
-                      "taken")
+                listings = [f"{LISTING_DIR.as_posix()}/{p}.sha256" for p in done
+                            if (project / LISTING_DIR / f"{p}.sha256").is_file()]
+                print(f"inputs: accepted {', '.join(done)} in {MANIFEST}; commit it{''.join(', ' + x for x in listings)}, "
+                      "saying why the new versions were taken")
             elif not skipped:
                 print("inputs: nothing to accept: every input matches")
         else:
