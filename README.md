@@ -18,7 +18,7 @@ flowchart TB
     subgraph session["Each Claude Code session in a kit project"]
         direction LR
         start["Session start: rules, current state, status checks"]
-        skills["/kit:notes, /kit:lit, /kit:numbers, /kit:figures, /kit:code, /kit:tables, /kit:writing, /kit:slides"]
+        skills["/kit:notes, /kit:lit, /kit:numbers, /kit:figures, /kit:code, /kit:tables, /kit:writing, /kit:slides, /kit:release"]
         review["/kit:review: Codex reviews the code change; Claude checks each finding"]
         learn["/kit:learn: saves a correction"]
         checkpoint["/kit:checkpoint: updates the current state"]
@@ -64,6 +64,7 @@ flowchart TB
 - **Figures.** `/kit:figures` records each figure's data, the reader's task and the chosen idiom in a short spec, checks the design against a catalogue of 52 visualization idioms, and only then writes the plotting code, as a library function whose sizes and other numbers are parameters.
 - **Tables.** `/kit:tables` settles the paper's table conventions and variable labels once, agrees with you what each table compares and what it says (and whether a figure would say it better), picks a layout from a catalogue of table idioms with exemplars from top journals, and renders the table with the manuscript's own preamble so Claude and you can look at it.
 - **Prose.** `/kit:writing` works from the paper's argument down: a short argument file, a section outline you approve, the whole section drafted and read in context, and line edits last.
+- **Release.** `/kit:release` lists everything that stands in the way of a replication package, one line each with its fix: uncommitted work, the run-all's rules, the paper's tables and figures that no pipeline script writes, data the package wouldn't hold, paths that exist only on this machine, an environment the lockfiles don't describe, and private material such as a credential, a home folder path or an email address (`kit release.py audit`). Building the package and rerunning it from a clean copy come next.
 - **Checkpoints.** `/kit:checkpoint` updates `CURRENT_STATE.md` before a session ends, so the next session starts where this one stopped.
 - **Code review.** With the Codex CLI installed, `/kit:review` has Codex review a code change. Claude then checks each finding against the code and proposes fixes for your approval.
 - **Lessons.** When you correct Claude and want the correction kept, `/kit:learn` saves it in one place: your rules, your voice or writing patterns, your slide or figure style, a venue file or the project's `CLAUDE.md`.
@@ -132,6 +133,7 @@ my-paper/
 | `/kit:numbers` | Generated number macros, and the number and table checks | Adding a number, or a commit blocked by the numbers or table check |
 | `/kit:figures` | Designs a figure from its data and the reader's task with Munzner's idioms, or critiques an existing one | Making or reviewing a figure |
 | `/kit:tables` | Settles the paper's table conventions and labels, records what each table compares and says, picks a layout from the table idioms, writes it with the table writer and renders it to check; also critiques one table or reviews them all | Making or reviewing a table, or adding the table writer |
+| `/kit:release` | Lists what stands in the way of a replication package (the release audit), each with its fix, and helps fix them with your approval | Before a submission, or to see how far a project is from a release |
 | `/kit:code` | Reads the project's code map first, keeps definitions in the project's library and every number, date and path in its parameter files, and answers quick questions with dated explore scripts; a pre-commit check blocks typed values and functions in pipeline scripts | Writing or changing analysis code, or a commit blocked by the code gate |
 | `/kit:writing` | Works from the paper's argument to a section outline, a whole-section draft and line edits, with the voice, writing patterns and venue rules | Drafting or editing manuscript prose |
 | `/kit:slides` | Beamer talks from the kit's template, slide by slide | Creating or revising a talk |
@@ -188,6 +190,21 @@ The paper's clone gets its own pre-commit hook, which runs two checks on what th
 A negative zero printed with a real minus (`$-$0.0`) and a table input the check can't find are warnings, not blocks; a negative zero printed with a hyphen (`-0.0`) blocks, as a hyphen. A line that has to keep a form ends with `%table-ok: <reason>`, and a table whose legend is given elsewhere carries `%legend-ok: <reason>`. `kit lint_tables.py --project . --report` lists where the paper mixes two forms of one thing, such as p-values with and without a leading zero, or captions with and without a final period. Which form to use is the project's choice; the report only shows the mix.
 
 **The ratchet.** Each check counts its findings in the whole paper and keeps the count in a baseline file: `.lint_baseline` for numbers, `.lint_baseline_tables` for tables. A commit that raises a count is blocked; a commit that lowers it lowers the baseline in the same commit (the table baseline holds while a table input is unresolved or a file can't be read). So an existing paper keeps committing from the day it's attached, and the counts only go down. `kit lint_numbers.py --project . --gate paper -v` and `kit lint_tables.py --project . -v` list the findings without committing.
+
+## Replication package
+
+`kit release.py audit` (or `/kit:release`) reads the project's text and git, runs nothing, and lists every reason it can't be released yet, under a heading per kind, each line with its fix:
+
+- **The tree:** uncommitted changes to files the package would hold, pipeline files the last commit lacks, results not committed in the paper clone.
+- **The run-all:** a run-all rule broken.
+- **The results:** the manuscript is followed through `\input`, `\include`, `\subfile` and `\includegraphics` (with `\graphicspath`), wherever its files sit; each table and figure it includes must be written by a pipeline script (by the table writer's header, a quoted name, or the parameter holding its path), and `numbers.tex` must come from the standalone emitter.
+- **The data:** files the pipeline reads that the package wouldn't hold (not tracked, made, frozen or declared), and paths that exist only on this machine.
+- **The package's contents:** pipeline files the package would leave out.
+- **The environment:** R packages missing from `renv.lock` or from a source a replicator can't reach, and Python modules no lockfile records.
+- **The parameter reader:** an older copy of the kit's reader.
+- **Leaks:** credentials (named by file and line, never by value), home folder paths and email addresses.
+
+Notes follow: git calls, files no pipeline script uses, and tracked files the pipeline makes. The package leaves out `.claude/`, `slides/`, the lint baselines, `docs/`, `notes/`, `state/`, explore and archive folders, `CLAUDE.md`, `AGENTS.md`, `*.env` and `*.bak` files, the project's `README.md`, and whatever `release_exclude:` in `.claude/research.yml` lists (globs, as in `.gitignore`). A false line is cleared, with your approval, by ending its code line with `# release-ok: <reason>` (for a parameter, `release-ok: <reason>` goes in its comment line), or for a file by `release_ok:` in `.claude/research.yml` (a path and the reason); a credential can't be cleared. Building the package with its README, and rerunning it from a clean copy against the paper's results, come in the next kit versions.
 
 ## Changing the defaults
 

@@ -203,6 +203,19 @@ The gate blocks a new library function that is 95% or more alike another library
 - **The code map counts a quoted parameter name as used** in a file that calls `param()` or `param_path()` with a non-literal argument, as the writer does; in such a file, a string that merely equals a parameter's name also counts.
 - **A writer added before 0.8** lacks `tex_text()`, `label_key()` and `table_label()`, and `add-tables` never overwrites the project's copy: copy the three functions from the kit's template into it.
 
+## Release audit (`release.py audit`)
+
+- **The manuscript is followed by text:** `\input`, `\include`, `\subfile` and `\includegraphics`, with plain path macros and `\graphicspath`; an include inside a macro with arguments (`\newcommand{\fig}[1]{\includegraphics{figures/#1}}`) is listed as one the kit can't follow, and an include in a branch that never compiles is followed anyway. Files in archive folders (`archive/`, `_archive/`, `legacy/`, `retired/`) are never main files, and their includes aren't followed.
+- **A result's writer is found by text:** the table writer's header, a pipeline file naming the file in a quoted string (its name or stem, not a script's name), or a pipeline file using the parameter that holds its path. Naming counts generously (a script that only mentions the file counts as its writer); the clean rerun will show what isn't remade.
+- **Data:** a read is a read call or the use of a parameter whose value is a file on this machine; a read of a file not on this machine is skipped, taken to be made at run time (so a missing input isn't named until the rerun). A folder parameter isn't checked, only filename templates read through it; neither can be declared yet.
+- **A writer's header names only the script's file name.** A table whose header names a script with a custom `made_by` that no pipeline file has gets no fallback to the other ways of finding a writer: it is a line.
+- **A contents line about a file the pipeline reads can't be cleared** with `release-ok`; move the file or change `release_exclude:`.
+- **The leak scan reads the working tree, not the last commit:** an uncommitted edit that removes a leak clears its line before the commit does (the tree line names the edit).
+- **Speed:** the audit reads every file the package would hold; a project with large tracked data or logs takes tens of seconds.
+- **Paths on this machine only:** string literals starting `/<folder>/`, `~/` or a drive letter, outside comments and docstrings, in the files the pipeline runs and in `analysis/params.yml`; `/dev/` and the folders of interpreters and system programs (`/usr/bin/`, `/bin/`, `/usr/lib/`, `/opt/homebrew/bin/` and the like) are fine, while `/tmp/` and `/var/` count. A path built in code isn't seen. A line that also holds a credential is left to Leaks, which names it by place only.
+- **Leaks:** a credential's shape (a name with `api_key`, `access_key`, `secret`, `token`, `password` or `auth` (not `author`), then `(`, `=`, `:` or `<-`, then a quoted value of 16 or more key characters that isn't a path with a file extension; a vendor prefix; a private key block), a home folder path, and an email address outside `renv.lock`, `DESCRIPTION`, `pyproject.toml` and `README.md`. Binary files and files over 20 MB aren't scanned; a note names the big ones. A credential in a shape not listed isn't found.
+- **Environment:** R packages from `library()`, `require()` and `pkg::`; Python modules from top-level imports, judged third-party when they are neither in the standard library nor a name among the project's files; `uv.lock` is only checked for locking something besides the project.
+
 ## The run-all rules (the code map's section)
 
 - **Rules 4 and 5 aren't checked:** whether a failed step fails the run, and whether a step is manual, can't be read from the text.

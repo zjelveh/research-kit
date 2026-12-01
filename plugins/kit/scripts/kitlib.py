@@ -136,6 +136,18 @@ def load_config(project: Path) -> dict:
         if any(f.startswith("/") or ".." in PurePosixPath(f).parts for f in norm):
             raise KitError(f"{path}: 'run_all' entries are paths inside the project, from its root, got {ra!r}")
         data["run_all"] = norm
+    if "release_exclude" in data:                 # release spec §2.5: globs as .gitignore reads them
+        ex = data["release_exclude"]
+        if not isinstance(ex, list) or not all(isinstance(g, str) and g.strip() for g in ex):
+            raise KitError(f"{path}: 'release_exclude' must be a list of globs from the project root (strings), "
+                           f"got {ex!r}")
+    if "release_ok" in data:                      # release spec §2: a file's audit line cleared, with the reason
+        ok = data["release_ok"]
+        if not isinstance(ok, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+                                               for k, v in ok.items()):
+            raise KitError(f"{path}: 'release_ok' must map a file's path from the project root to the reason its "
+                           f"audit line doesn't apply (both strings), got {ok!r}")
+        data["release_ok"] = {PurePosixPath(k.strip()).as_posix().removeprefix("./"): v for k, v in ok.items()}
     _check_languages(path, data)
     return data
 

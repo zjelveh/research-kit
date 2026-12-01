@@ -29,6 +29,10 @@ INPUT_RE = re.compile(r"\\(?:input|include|subfile)\s*\{([^}]+)\}|\\input\s+([^\
 # made by scaffold.py new-talk
 DEF_RE = re.compile(r"\\(?:(?:re)?newcommand|providecommand)\*?\s*\{?\\([A-Za-z]+)\}?\s*\{([^{}\\]*)\}")
 BIBRES_RE = re.compile(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\{([^}]+)\}")
+GRAPHICS_RE = re.compile(r"\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]+)\}")
+GRAPHICSPATH_RE = re.compile(r"\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}")
+GRAPHIC_EXTS = ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".ps", ".mps", ".svg", ".PDF", ".PNG", ".JPG", ".JPEG")
+GPATH = "@graphicspath"        # where a root folder's \graphicspath is kept among its macros (no macro has an @)
 
 
 class Manuscript(NamedTuple):
@@ -36,6 +40,10 @@ class Manuscript(NamedTuple):
     bibs: set[Path]         # .bib files the files name
     missing_bibs: list[str]  # named .bib files that exist nowhere
     unresolved: list[str]   # \input names that resolve to no file
+    graphics: list = []     # files \includegraphics names, each once
+    included_at: dict = {}  # a reached file or graphic -> [(the file that includes it, line)]
+    unresolved_graphics: list = []  # \includegraphics names that resolve to no file
+    unresolved_at: list = []  # (name, the file naming it, line) for every include that resolves to no file
 
 
 def strip_comments(text: str) -> str:
@@ -73,23 +81,32 @@ def kpsewhich(name: str) -> str | None:
     return proc.stdout.strip() or None
 
 
-def manuscript(repo: Path, globs: list[str]) -> Manuscript:
+def manuscript(repo: Path, globs: list[str], skip_dirs: frozenset = frozenset()) -> Manuscript:
     """The glob-matched files and every file they \\input or \\include, recursively, with the .bib files
     they name. LaTeX resolves an \\input from the folder of the file being compiled, so each chain is
     resolved from its root file's folder first; a file reached from two roots is read from both.
     Plain path macros (\\papertables) are expanded in \\input names. The walk repeats until the macros
-    known for each root folder stop changing, so a macro defined in a file read later still counts."""
-    roots = sorted({p.resolve() for g in globs for p in repo.glob(g) if p.is_file()})
+    known for each root folder stop changing, so a macro defined in a file read later still counts.
+    skip_dirs: folder names (archive folders) whose files are never roots and whose includes aren't followed."""
+    roots = sorted({p.resolve() for g in globs for p in repo.glob(g) if p.is_file()
+                    and not in_dirs(p.relative_to(repo), skip_dirs)})
     defs: dict[Path, dict[str, str]] = {}  # root folder -> plain macros defined along its chains
     while True:
         before = {k: dict(v) for k, v in defs.items()}
-        doc = walk(repo, roots, defs)
+        doc = walk(repo, roots, defs, skip_dirs)
         if defs == before:
             return doc
 
 
-def walk(repo: Path, roots: list[Path], defs: dict[Path, dict[str, str]]) -> Manuscript:
+def in_dirs(rel: Path, names: frozenset) -> bool:
+    return any(d.lower() in names for d in rel.parts[:-1])
+
+
+def walk(repo: Path, roots: list[Path], defs: dict[Path, dict[str, str]],
+         skip_dirs: frozenset = frozenset()) -> Manuscript:
     files, seen, bibs, missing, unresolved = {}, set(), set(), [], []
+    graphics, at, bad_graphics, bad_at = {}, {}, [], []
+    real = repo.resolve()
     stack = [(r, r.parent) for r in reversed(roots)]
     while stack:
         f, root_dir = stack.pop()
@@ -97,19 +114,42 @@ def walk(repo: Path, roots: list[Path], defs: dict[Path, dict[str, str]]) -> Man
             continue
         seen.add((f, root_dir))
         files[f] = None
+        if skip_dirs and real in f.parents and in_dirs(f.relative_to(real), skip_dirs):
+            continue                                   # an archived file: reached, but its includes aren't followed
         text = read(f)
         known = defs.setdefault(root_dir, {})
         known.update(DEF_RE.findall(text))
+        for m in GRAPHICSPATH_RE.finditer(text):
+            known[GPATH] = "\n".join(re.findall(r"\{([^{}]*)\}", m.group(1)))
         dirs = [root_dir, f.parent, repo]
         where = os.path.relpath(f, repo)
+
+        def line_of(m) -> int:
+            return text.count("\n", 0, m.start()) + 1
+
+        def expand(name: str) -> str:
+            return re.sub(r"\\([A-Za-z]+)", lambda d: known.get(d.group(1), d.group(0)), name)
+
         for m in INPUT_RE.finditer(text):
             name = (m.group(1) or m.group(2)).strip()
-            expanded = re.sub(r"\\([A-Za-z]+)", lambda d: known.get(d.group(1), d.group(0)), name)
-            target = resolve(expanded, dirs, ".tex")
+            target = resolve(expand(name), dirs, ".tex")
             if target:
                 stack.append((target, root_dir))
+                at.setdefault(target, []).append((f, line_of(m)))
             else:
                 unresolved.append(f"{name} (in {where})")
+                bad_at.append((name, f, line_of(m)))
+        gdirs = [root_dir / g for g in known.get(GPATH, "").split("\n") if g] + dirs
+        for m in GRAPHICS_RE.finditer(text):
+            name = m.group(1).strip()
+            target = next((c.resolve() for d in gdirs for e in GRAPHIC_EXTS if (c := d / (expand(name) + e)).is_file()),
+                          None)
+            if target:
+                graphics[target] = None
+                at.setdefault(target, []).append((f, line_of(m)))
+            else:
+                bad_graphics.append(f"{name} (in {where})")
+                bad_at.append((name, f, line_of(m)))
         for m in BIBRES_RE.finditer(text):
             for name in (n.strip() for n in m.group(1).split(",")):
                 if not name or "://" in name:  # remote resources are not checked
@@ -120,7 +160,7 @@ def walk(repo: Path, roots: list[Path], defs: dict[Path, dict[str, str]]) -> Man
                     bibs.add(bib or Path(system))
                 else:
                     missing.append(f"{name} (named in {where})")
-    return Manuscript(list(files), bibs, missing, unresolved)
+    return Manuscript(list(files), bibs, missing, unresolved, list(graphics), at, bad_graphics, bad_at)
 
 
 def cited_keys(files: list[Path]) -> set[str]:

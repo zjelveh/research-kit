@@ -242,3 +242,14 @@ def test_a_paper_table_written_through_a_path_parameter_is_made_by_the_pipeline(
     g = pipeline.graph(files, ["run_all.py"], [], {"balance_tex": "paper/tables/balance.tex"})
     found = {x.name for x in pipeline.paper_unmade(p, pipeline_cfg(), files, g)}
     assert found == {"paper/tables/other.tex"}
+
+
+def test_an_import_matching_several_modules_prefers_the_one_beside_the_importer_then_the_librarys():
+    files = {"analysis/numbers/make_numbers.py": "from bootstrap import ci\n", "analysis/numbers/bootstrap.py": "",
+             "vendored/repo/bootstrap.py": "", "analysis/lib/helpers.py": "", "other/helpers.py": "",
+             "analysis/run.py": "import helpers\n"}
+    assert follow(files, ["analysis/numbers/make_numbers.py"]) == {"analysis/numbers/make_numbers.py",
+                                                                  "analysis/numbers/bootstrap.py"}
+    assert follow(files, ["analysis/run.py"], library=["analysis/lib"]) >= {"analysis/run.py", "analysis/lib/helpers.py"}
+    assert "other/helpers.py" not in follow(files, ["analysis/run.py"], library=["analysis/lib"])
+    assert follow({"a/x.py": "import m\n", "b/m.py": "", "c/m.py": ""}, ["a/x.py"]) == {"a/x.py", "b/m.py", "c/m.py"}

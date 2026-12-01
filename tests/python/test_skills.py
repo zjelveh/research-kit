@@ -9,7 +9,7 @@ KIT = Path(__file__).resolve().parents[2]
 SKILLS = KIT / "plugins" / "kit" / "skills"
 SCRIPTS = KIT / "plugins" / "kit" / "scripts"
 EXPECTED = {"writing", "slides", "checkpoint", "learn", "notes", "lit", "numbers", "new-project", "review", "figures",
-            "code", "tables"}
+            "code", "tables", "release"}
 PRIVATE = ("/" + "projects/", "/" + "home/", "(user" + ", 20")  # built from parts: this file is scanned by the leak check
 
 

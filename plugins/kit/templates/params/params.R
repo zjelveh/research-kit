@@ -35,12 +35,12 @@ local({
       break
     }
   }
-  analysis <- if (!is.null(here)) dirname(normalizePath(here)) else {
-    marker <- file.path(".claude", "research.yml")                       # literal: the kit's project marker
+  analysis <- if (!is.null(here)) dirname(normalizePath(here)) else {   # else the nearest analysis/params.yml up
+    marker <- file.path("analysis", "params.yml")                        # literal: the pipeline's parameter file
     d <- normalizePath(getwd())
     while (!file.exists(file.path(d, marker)) && dirname(d) != d) d <- dirname(d)
     if (!file.exists(file.path(d, marker))) {
-      stop("params.R: no kit project (.claude/research.yml) in or above ", getwd(), call. = FALSE)
+      stop("params.R: no analysis/params.yml in or above ", getwd(), "; run scaffold.py add-params", call. = FALSE)
     }
     file.path(d, "analysis")
   }

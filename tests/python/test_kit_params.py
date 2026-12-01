@@ -172,9 +172,14 @@ def test_the_r_reader_works_from_any_folder_and_needs_its_file(tmp_path):
         assert run.returncode == 0, run.stderr
         tol, path = run.stdout.split()
         assert tol == "1e-09" and Path(path).resolve() == (p / "data" / "analysis.parquet").resolve()
+    shutil.rmtree(p / ".claude")         # a replication package has no .claude/: found by analysis/params.yml
+    run = subprocess.run(["Rscript", "--vanilla", "-e", evaluated], cwd=p / "paper", capture_output=True, text=True)
+    assert run.returncode == 0 and run.stdout.split()[0] == "1e-09", run.stderr
     (p / "analysis" / "params.yml").unlink()
     run = subprocess.run(["Rscript", "--vanilla", "-e", sourced], cwd=p / "paper", capture_output=True, text=True)
     assert run.returncode != 0 and "analysis/params.yml is missing" in run.stderr
+    run = subprocess.run(["Rscript", "--vanilla", "-e", evaluated], cwd=p / "paper", capture_output=True, text=True)
+    assert run.returncode != 0 and "no analysis/params.yml in or above" in run.stderr and "add-params" in run.stderr
 
 
 @pytest.mark.skipif(shutil.which("Rscript") is None, reason="R is not installed")

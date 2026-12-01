@@ -147,9 +147,15 @@ def follow(texts: dict[str, str], starts: list[str], library: list[str], numbers
             if f.endswith(".py") and (m := IMPORT.match(c)):
                 wanted = [m.group(1)] + [f"{m.group(1)}.{n.strip()}" for n in m.group(2).split(",") if n.strip()] \
                     if m.group(1) else [n.strip() for n in m.group(3).split(",")]
+                here = PurePosixPath(f).parent.as_posix()
                 for name in wanted:
                     dotted = name.replace(".", "/")
-                    out |= {g for mod, g in modules.items() if mod == dotted or mod.endswith("/" + dotted)}
+                    found = {g for mod, g in modules.items() if mod == dotted or mod.endswith("/" + dotted)}
+                    if len(found) > 1:   # several by that name: the one beside the importer, then the library's
+                        beside = {g for g in found if g.removesuffix(".py").removesuffix("/__init__") ==
+                                  (dotted if here == "." else f"{here}/{dotted}")}
+                        found = beside or {g for g in found if cls[g] == "library"} or found
+                    out |= found
         return out - {f}
 
     lib = [f for f in files if cls[f] == "library"]
@@ -254,6 +260,7 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
                 names |= held[v]
         return names
 
+    written = set()                              # templates a write statement names (resume files read back)
     for n, c in stmts:
         target = (m.group(1) if (m := ASSIGN.match(c)) else None)
         names = names_in(c, target)
@@ -270,6 +277,8 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
             for name in names - read:
                 if "*" not in name:              # a template can't be a strict write of one file
                     u.writes[name].append(n)
+                else:
+                    written.add(name)
                 u.loose[name].append(n)
         elif not read and not target:            # an assignment only holds its names
             for m in CALL.finditer(c):
@@ -282,7 +291,7 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
                 if s in params and (name := data_name(params[s], root)):
                     u.loose[name].append(n)
     for name in list(u.loose):                   # a file doesn't make what it reads, unless it writes it
-        if name not in u.writes and any(same(name, r) for r in u.reads):
+        if name not in u.writes and name not in written and any(same(name, r) for r in u.reads):
             del u.loose[name]
     return u
 

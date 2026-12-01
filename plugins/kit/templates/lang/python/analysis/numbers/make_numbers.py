@@ -3,7 +3,7 @@
 Run on its own from the project root (python analysis/numbers/make_numbers.py, or uv run --locked python ...), it
 writes them to the paper's numbers.tex (the numbers_tex parameter); the kit's numbers_build.py also runs it and
 keeps the claims ledger (research-kit languages spec §5).
-Run: "{{KIT}}" numbers_build.py --project .
+With the kit: kit numbers_build.py --project .
 """
 import importlib.util
 import sys
