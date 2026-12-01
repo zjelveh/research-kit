@@ -242,9 +242,9 @@ def checks(ctx: release.Ctx) -> list[str]:
 
 
 def run_switches(ctx: release.Ctx) -> list[str]:
-    """The environment variables the run-alls read (not the standard ones, nor a shell run-all's own)."""
+    """The environment variables the pipeline's files read (not the standard ones, nor a shell file's own)."""
     out = set()
-    for ra in ctx.starts or []:
+    for ra in dict.fromkeys([*(ctx.starts or []), *ctx.run]):
         text = ctx.texts.get(ra) or ""
         out |= set(ENV_READ.findall(text))
         if not ra.endswith((".R", ".r", ".py")):
@@ -738,9 +738,10 @@ def kit_version() -> str:
         return "unknown"
 
 
-def release_json(ctx: release.Ctx, a: release.Audit) -> dict:
+def release_json(ctx: release.Ctx, a: release.Audit, draft: bool = False) -> dict:
     return {
         "format": 1,
+        "draft": draft,
         "kit": kit_version(),
         "built_from": {"code": commit_of(ctx.project), "paper": commit_of(ctx.paper)},
         "paper_dir": PurePosixPath(ctx.cfg["paper_dir"]).as_posix(),
@@ -856,7 +857,7 @@ def _build(project: Path, out: Path, draft: bool) -> int:
     scan_plan(plan, found)                             # nothing is written until the scan has passed
     numbers_rel = PurePosixPath(ctx.cfg["numbers_tex"]).as_posix().removeprefix("./")
     numbers_text = plan.text(numbers_rel)
-    generated = {"release.json": json.dumps(release_json(ctx, a), indent=2) + "\n"}
+    generated = {"release.json": json.dumps(release_json(ctx, a, draft), indent=2) + "\n"}
     if numbers_text is not None:
         generated["numbers_sources.md"] = numbers_sources(numbers_text)
     todo = (lines + readme_lines + link_lines + places(found) + unscanned_line(found)) if draft else []

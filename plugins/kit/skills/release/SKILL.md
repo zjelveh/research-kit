@@ -5,7 +5,7 @@ description: Use when preparing a replication package for a research-kit project
 
 # Release
 
-A replication package is the project's code at its last commit, without the working material, plus the paper's tables, figures and `numbers.tex` as the results a rerun must reproduce, with a README a replicator follows. A release is the user's decision, and the kit never uploads or deposits anything. There are two steps here: the audit, everything that stands in the way of a package, one line each with its fix; and the build, which writes the package once the audit is clean. Rerunning the package from a clean copy comes in a later kit version.
+A replication package is the project's code at its last commit, without the working material, plus the paper's tables, figures and `numbers.tex` as the results a rerun must reproduce, with a README a replicator follows. A release is the user's decision, and the kit never uploads or deposits anything. There are three steps: the audit, everything that stands in the way of a package, one line each with its fix; the build, which writes the package once the audit is clean; and the check, which reruns the package from a clean copy and compares what it makes with the paper's.
 
 ## The audit
 
@@ -58,16 +58,36 @@ The package holds:
 
 It prints what it left out by rule and the package's size, and lists the kept files no pipeline file uses (candidates for `release_exclude:`) in `<out>.unused.txt`, beside the package. A run-all that takes arguments gets them from `run_all_args:` in `.claude/research.yml` (the run-all's path, then its arguments as one string), for the README's instructions and the rerun. Read the README with the user before anything leaves the machine; depositing the package is theirs to do.
 
+## The check
+
+```
+"${CLAUDE_PLUGIN_ROOT}/bin/kit" release.py check <package> --project "${CLAUDE_PROJECT_DIR}" [--work <new folder outside any git repo>] [--link-inputs]
+```
+
+Run it with the user's agreement, when the inputs are on the machine and there is time: it runs the whole pipeline (hours for some projects) and restores the locked packages, which needs the network. Run it in the background (the Bash tool stops a foreground command after 10 minutes), or ask the user to run it in a terminal they keep open, such as tmux; Ctrl-C, or closing that terminal, stops the run's processes and leaves a partial report marked interrupted. It first checks every declared input, from the package's own `params.yml` and `inputs.yml`: each must be where the project (or, for an absolute path, the machine) has it, none may leave the project (`../`) or be in the package, and there must be room for the copy; any of these stops the check before anything is made. It then copies the package into `--work` (by default a new folder beside the package, which must not be inside a git repo, since a package has no history, nor have a `:` in its path), deletes the results the build recorded (but those kept by `release_ok:`) and the tracked files the pipeline makes, so nothing is reused, and copies in each declared input that lives inside the project: a folder input becomes a real folder holding only the files its listing names, so a stale or undeclared file beside them is never seen, and a run that clears the folder can't touch the project's files. A copied file that isn't the version the package declares is noted. For inputs too big to copy, `--link-inputs` links them file by file instead: a write through a link then reaches the project's real file, and the check fails if a declared input's checksum changed. An absolute input is read where it is (its checksum is checked before and after too). The environment is clean: no repo above the copy, no git prompts, no user site or library paths, no inherited `UV_*` or `RENV_*` settings, fresh renv and uv caches, no `GITHUB_PAT` or `GH_TOKEN` for the restore (a replicator lacks them), and none of the run switches the pipeline reads. Then `renv::restore()` and `uv sync --locked`, and each run-all with its `run_all_args:`, logged to `<work>/release_check.log`. At the end it says how big `<work>` is; its `package/` and `.cache/` can be deleted once the report is read.
+
+The report, `<work>/release_check.md`, compares with the package's results: `numbers.tex` byte for byte, naming each macro whose value differs or that only one side has; each table same (or same but for `%` comment lines and line endings, which counts as a match), differs or not made; each figure made or not (an empty file is not made; figures differ in their metadata, so they are not compared). It also lists what changed in the project while it ran (`git status` of the code repo and the paper clone, each changed file's content hashed before and after) as a note: by the run, or by the user's own work meanwhile. Its verdict starts "Not a clean rerun" for a draft package or a skipped restore. Exit 0 when the run succeeded, `numbers.tex` and every table match and no declared input changed; 1 otherwise; 2 when it couldn't start or was interrupted.
+
+Reading it with the user:
+
+- **A table that differs** is stale in the paper (the code now makes something else; rerun its script and commit the new table, with the user's agreement) or the code isn't deterministic (a seed, a thread count, a date; find what varies).
+- **A number that differs** is the same: a stale `numbers.tex` (rerun the numbers scripts) or a result that moved. Never edit `numbers.tex` by hand.
+- **Not made**: the pipeline no longer makes a result the paper uses. Rule 1 of the run-all rules (`/kit:code`).
+- **The run failed**: the log names the step. A missing package, a path that only exists on this machine, or a step that needs something the package doesn't hold is a release problem to fix in the project, then rebuild.
+- **Declared inputs the run changed**: the run wrote through a linked or absolute input. Stop and ask; the pipeline should read inputs, never write them.
+- **Changed in the project while the check ran**: a note. If the user didn't make the change, the run wrote into the project (an absolute path into it): stop and ask.
+
 ## Done when
 
 - [ ] The audit ran and the user saw its list.
 - [ ] Each fix made was one the user chose; each `release-ok` or `release_ok:` was approved.
 - [ ] A credential the audit named was reported to the user by file and line only.
 - [ ] For a build: `REPLICATION.md`'s sections were written with the user, and the user read the built README.
+- [ ] For a check: the user agreed to run it, and read its report; each difference was explained or fixed, and the package rebuilt after a fix.
 
 ## Stop and ask
 
 - Before declaring an input, tracking data, moving a script, or clearing a line.
 - When a fix would change what the pipeline makes, or a result the paper reports.
 - Before writing a licence, a rights statement, a data citation, a runtime or a hardware description into `REPLICATION.md`.
-- When the audit or the build stops with an error.
+- When the audit, the build or the check stops with an error, or the check names a change in the project.

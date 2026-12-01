@@ -228,6 +228,17 @@ The gate blocks a new library function that is 95% or more alike another library
 - **Run switches** (`release.json`) are the variables a run-all reads by name (`Sys.getenv`, `os.environ`, `$VAR` in a shell run-all other than its own); one read in a step, or through a variable name, isn't listed.
 - **A draft takes a result HEAD of the paper clone lacks from the working copy**, and says so; a release build refuses it first (the audit's tree line).
 
+## Release check (`release.py check`)
+
+- **Figures are compared by presence only:** a remade PDF or PNG differs in its metadata (dates, producer), so the report says made or not made; a wrong figure isn't caught.
+- **It trusts the package's `release.json`:** a package built by an older kit (without it, or in another format) is refused; rebuild it.
+- **`--link-inputs` links the live files:** a declared input inside the project is copied by default; with `--link-inputs` (for inputs too big to copy) each listed file is linked, so a write through a link reaches the project's real file. The checksum check after the run names any change and fails the check, but doesn't undo it. Deleting a linked file removes only the link. An absolute input is always read where it is, so a run that writes to it changes it too.
+- **The restore needs the network and time:** `renv::restore()` and `uv sync --locked` start from empty caches under `--work`, as a replicator's machine would; a package from a source that's gone (a removed GitHub repo) fails there.
+- **The environment is cleaned, not isolated:** system libraries, the R and Python versions on the machine, and anything the code reads outside the package and its inputs (a path the audit didn't see) are the machine's own. A conda environment isn't restored. R's site library can stay on the search path: Debian's `Renviron.site` sets `R_LIBS_SITE` itself, so the check's empty site library doesn't hold there; renv's activation (the package's `.Rprofile`) is what isolates an R run, which is why an `Rscript --vanilla` step is an audit line.
+- **One run, no retries:** a run-all that fails stops the rest; the report names it and the log holds its output.
+- **Changes in the project are notes:** the check can't tell a change the run made in the project (an absolute path into it) from your own work while it ran; it lists both, and fails only on a declared input's checksum.
+- **A path with `:` can't be the work folder**, as it breaks R's and Python's search paths there; give `--work` another.
+
 ## The run-all rules (the code map's section)
 
 - **Rules 4 and 5 aren't checked:** whether a failed step fails the run, and whether a step is manual, can't be read from the text.

@@ -6,6 +6,10 @@
   release.py build --out DIR [--project P] [--draft]
                                    the replication package (release spec §3, §4; release_build.py): refused while
                                    the audit or REPLICATION.md has anything to fix, unless --draft
+  release.py check PACKAGE [--project P] [--work DIR] [--link-inputs]
+                                   the clean rerun (release spec §5; release_check.py): the package copied outside
+                                   any repo, its results deleted, the packages restored, each run-all run, and
+                                   numbers.tex and the tables compared with the paper's
 
 Everything is read from text and git, nothing is run. A line about a credential names its file, line and kind,
 never its value. A false line is cleared, with the user's approval, by ending its code line with
@@ -43,6 +47,7 @@ TREE, RUN_ALL, RESULTS, DATA, CONTENTS, ENV, READER, LEAKS = (
     "The tree", "The run-all", "The results", "The data", "The package's contents", "The environment",
     "The parameter reader", "Leaks")
 HEADINGS = (TREE, RUN_ALL, RESULTS, DATA, CONTENTS, ENV, READER, LEAKS)
+VANILLA = re.compile(r"--vanilla\b")
 SHOWN = 8                                  # names listed in a grouped line before "and N more"
 WORKING_TOP = (".claude", "slides")        # the kit's working material, at the top (release spec §3), any case
 WORKING_ANY = ("docs", "notes", "state")   # and at any depth
@@ -432,6 +437,14 @@ def run_all(ctx: Ctx, out: Audit) -> None:
         if old_numbers and "can't run on its own" in line:
             continue                                    # the results' numbers.tex line has the same fix
         out.lines[RUN_ALL].append(line)
+    if (ctx.project / "renv.lock").is_file():          # --vanilla skips .Rprofile, so renv never activates
+        for rel in sorted(set(ctx.run) | set(ctx.starts)):
+            for n, line in enumerate(ctx.lines(rel), 1):
+                if VANILLA.search(pipeline._code(rel, line)) and not ctx.cleared(rel, n):
+                    out.lines[RUN_ALL].append(
+                        f"{rel}:{n}: Rscript --vanilla skips renv's activation (the project's .Rprofile), so this "
+                        "step would fail in a clean environment (release.py check): drop --vanilla, or clear the "
+                        "line with # release-ok: <reason>")
 
 
 # --- 4: the data ------------------------------------------------------------------------------------------------
@@ -1065,12 +1078,21 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--out", type=Path, required=True, help="a new folder outside the project")
     b.add_argument("--project", type=Path, default=Path.cwd())
     b.add_argument("--draft", action="store_true", help="build anyway, listing what to fix at the README's top")
+    c = sub.add_parser("check", help="rerun the package in a clean copy and compare its results with the paper's")
+    c.add_argument("package", type=Path, help="a package written by release.py build")
+    c.add_argument("--project", type=Path, default=Path.cwd(), help="the project it was built from")
+    c.add_argument("--work", type=Path, help="a new folder outside any git repo (default: beside the package)")
+    c.add_argument("--link-inputs", action="store_true",
+                   help="link the declared inputs file by file instead of copying them (for inputs too big to copy)")
     args = ap.parse_args(argv)
     try:
         project = find_project(Path(os.path.abspath(args.project)))
         if args.cmd == "build":
             import release_build
             return release_build.build(project, args.out, args.draft)
+        if args.cmd == "check":
+            import release_check
+            return release_check.check(args.package, project, args.work, args.link_inputs)
         if args.write_readme:
             import release_build
             print(release_build.write_readme(project))

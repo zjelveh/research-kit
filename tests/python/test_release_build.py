@@ -207,7 +207,7 @@ def test_numbers_sources_and_release_json(tmp_path, capsys):
                                     "command": ["uv", "run", "--locked", "python", "analysis/check_inputs.py"]}]
     head = subprocess.run(["git", "-C", str(p), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     assert rec["built_from"]["code"] == head and len(rec["built_from"]["paper"]) == 40
-    assert rec["kit"] and rec["run_switches"] == []
+    assert rec["kit"] and rec["run_switches"] == [] and rec["draft"] is False
 
 
 def test_a_folder_input_row(tmp_path, capsys):

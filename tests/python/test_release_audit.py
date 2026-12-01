@@ -522,3 +522,19 @@ def test_a_run_all_args_key_that_is_no_run_all_is_named_without_its_arguments(tm
     found = lines(audit(p)[0], release.RUN_ALL)
     assert any("analysis/old_run.py is no run-all" in line for line in found)
     assert not any("Hunter2x" in line for line in found)
+
+
+# An R step run with --vanilla skips .Rprofile, so in an renv project it never activates renv (release check).
+def test_vanilla_in_an_renv_project_is_a_run_all_line_and_release_ok_clears_it(tmp_path):
+    lock = '{"R": {"Version": "4.4.1"}, "Packages": {}}\n'
+    run_all = RUN_ALL.replace("for step in", 'subprocess.run(["Rscript", "--vanilla", "analysis/fit.R"], check=True)\n'
+                                             "for step in")
+    a, _ = audit(project(tmp_path, code={"renv.lock": lock, "analysis/run_all.py": run_all, "analysis/fit.R": "1\n"}))
+    hits = [line for line in lines(a, release.RUN_ALL) if "--vanilla" in line]
+    assert len(hits) == 1 and hits[0].startswith("analysis/run_all.py:5: Rscript --vanilla skips renv's activation")
+    assert "would fail in a clean environment" in hits[0]
+    cleared = run_all.replace('check=True)\nfor', 'check=True)  # release-ok: renv is activated in fit.R\nfor')
+    a, _ = audit(project(tmp_path / "b", code={"renv.lock": lock, "analysis/run_all.py": cleared,
+                                               "analysis/fit.R": "1\n"}))
+    assert not [line for line in lines(a, release.RUN_ALL) if "--vanilla" in line]
+
