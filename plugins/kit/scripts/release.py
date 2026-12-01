@@ -118,6 +118,21 @@ class Ctx:
         return 0 < n <= len(ls) and bool(OK_LINE.search(ls[n - 1]))
 
 
+def is_dir(p: Path) -> bool:
+    """Path.is_dir(), False for a name the system can't take (a parameter holding prose, too long for a path)."""
+    try:
+        return p.is_dir()
+    except OSError:
+        return False
+
+
+def is_file(p: Path) -> bool:
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
 def secrets(text: str) -> list:
     """The credential matches in a text: a secret's shape whose value isn't a path (data/x.csv), or a vendor key."""
     return [m for m in SECRET.finditer(text) if not PATHLIKE.search(m.group(1))] + [*VENDOR.finditer(text)]
@@ -360,7 +375,7 @@ def _declared_inside(ctx: Ctx, v: str) -> list[str]:
 
 def path_fix(v: str, where: str, param: str | None = None, ctx: Ctx | None = None) -> str:
     """The fix for a path on this machine only, by what it names (where: how release-ok is given there)."""
-    if v.endswith(("/", "\\")) or Path(v).expanduser().is_dir():
+    if v.endswith(("/", "\\")) or is_dir(Path(v).expanduser()):
         if param and ctx is not None and (inside := _declared_inside(ctx, v)):
             return (f"a folder holding declared inputs ({', '.join(inside)}): if the paper reads nothing else from "
                     f"it, clear this line with release-ok: <reason> {where}; otherwise declare what else it reads")
@@ -388,7 +403,7 @@ def folder_groups(ctx: Ctx, templates: dict[str, list]) -> dict[str, list]:
             continue
         q = Path(v).expanduser()
         d = (q if q.is_absolute() else ctx.project / q)
-        if not d.is_dir():
+        if not is_dir(d):
             continue
         real = d.resolve()
         if real == root or real in root.parents or real == root / "analysis" or (root / "analysis") in real.parents:
@@ -448,7 +463,7 @@ def data(ctx: Ctx, out: Audit, said: set) -> None:
                     or OK_COMMENT.search(ctx.pipe[p][2] or ""):
                 continue
             name = pipeline.data_name(v, str(root))
-            if not name or "*" in name or not (ctx.project / v).is_file() or held(name, f):
+            if not name or "*" in name or not is_file(ctx.project / v) or held(name, f):
                 continue
             m = re.search(r"[\"']" + re.escape(p) + r"[\"']", text)
             if not m:

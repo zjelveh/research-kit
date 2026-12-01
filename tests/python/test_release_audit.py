@@ -464,3 +464,11 @@ def test_a_renv_lock_of_the_wrong_shape_exits_2_with_a_message(tmp_path, capsys)
     p = project(tmp_path, code=code, config=PY_CONFIG.replace("languages: [python]", "languages: [python, r]"))
     assert release.main(["audit", "--project", str(p)]) == 2
     assert "renv.lock isn't what renv writes" in capsys.readouterr().err
+
+
+def test_a_parameter_holding_prose_longer_than_a_path_doesnt_stop_the_audit(tmp_path):
+    note = "Sample consists of cases " + "with a long table note " * 20     # over 255 characters, no folder
+    p = project(tmp_path, params=PARAMS + f"# The main table's note\ntable_note: '{note}'\n",
+                code={"analysis/make_table.py": MAKE_TABLE + 'print(param("table_note"))\n'})
+    a, text = audit(p)
+    assert text.startswith("release: ready"), text
