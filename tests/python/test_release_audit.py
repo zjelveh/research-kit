@@ -27,6 +27,7 @@ MAKE_TABLE = ('from pathlib import Path\n\nfrom params import param_path\n\n'
 MAKE_FIG = 'import matplotlib\n\nplt.savefig("paper/figures/fig.pdf")\n'
 MAIN = ("\\documentclass{article}\n\\begin{document}\n\\input{generated/numbers}\n\\input{tables/main}\n"
         "\\includegraphics{figures/fig}\n\\end{document}\n")
+TABLE = "\\begin{tabular}{l}\nx \\\\\n\\end{tabular}\n"     # a table, as the writer's would be
 FAKE_KEY = "ABCDEFGHIJKLMNOPQRSTUVWX0123456789fake"          # fake, of a credential's shape
 HOME = "/" + "home/someone"          # built from parts: this file is scanned by the leak check
 UV_LOCK = ('version = 1\n\n[[package]]\nname = "demo-analysis"\nversion = "0.1.0"\nsource = { virtual = "." }\n\n'
@@ -46,7 +47,7 @@ def project(tmp_path, code=None, paper=None, config=PY_CONFIG, params=PARAMS, ig
     for rel, text in {**files, **(code or {})}.items():
         if text is not None:
             write(p / rel, text)
-    pfiles = {"main.tex": MAIN, "generated/numbers.tex": NUMBERS_HEADER + "\n", "tables/main.tex": "x\n",
+    pfiles = {"main.tex": MAIN, "generated/numbers.tex": NUMBERS_HEADER + "\n", "tables/main.tex": TABLE,
               "figures/fig.pdf": "%PDF\n", ".lint_baseline": "0\n"}
     for rel, text in {**pfiles, **(paper or {})}.items():
         if text is not None:
@@ -89,7 +90,7 @@ def test_an_untracked_pipeline_file_and_an_uncommitted_result(tmp_path):
     write(p / "analysis" / "run_all.py", RUN_ALL.replace('"analysis/make_fig.py", ', '"analysis/make_fig.py", '
                                                         '"analysis/make_new.py", '))
     subprocess.run(["git", "-C", str(p), "commit", "-qam", "run it"], check=True)
-    write(p / "paper" / "tables" / "new.tex", "x\n")
+    write(p / "paper" / "tables" / "new.tex", TABLE)
     tree = lines(audit(p)[0], release.TREE)
     assert any("the pipeline runs that HEAD doesn't have: analysis/make_new.py" in line for line in tree)
     assert any("not committed in the paper clone: paper/tables/new.tex" in line for line in tree)
@@ -125,7 +126,7 @@ def test_a_leaf_table_or_figure_no_pipeline_file_writes_is_a_line_unless_cleared
     main = MAIN.replace("\\end{document}", "\\input{tables/old}\n\\includegraphics{figures/old}\n"
                         "\\input{tables/again} % release-ok: kept from the 2024 run\n\\end{document}")
     paper = {"main.tex": main, "tables/old.tex": "\\begin{tabular}x\\end{tabular}\n", "figures/old.pdf": "%PDF\n",
-             "tables/again.tex": "x\n", "sections/_archive/v1.tex": "\\includegraphics{figures/gone}\n"}
+             "tables/again.tex": TABLE, "sections/_archive/v1.tex": "\\includegraphics{figures/gone}\n"}
     code = {"analysis/run_all.py": RUN_ALL + '# names "analysis/old.py" only as a script\n'}
     deep = PY_CONFIG.replace('"sections/*.tex"', '"sections/**/*.tex"')
     p = project(tmp_path, code=code, paper=paper, config=deep)
@@ -270,11 +271,13 @@ def test_an_older_reader_is_named(tmp_path):
 def test_credentials_are_named_by_place_never_by_value_and_cant_be_cleared(tmp_path, capsys):
     notebook = json.dumps({"cells": [{"source": ["import bls\n", f'bls.set_api_key("{FAKE_KEY}")\n']}]}, indent=1)
     code = {"analysis/fetch.ipynb": notebook, "analysis/conf.py": f'TOKEN = "{FAKE_KEY}"  # release-ok: no\n',
-            "analysis/key.pem": "-----BEGIN RSA PRIVATE KEY-----\nabc\n"}
+            "analysis/deploy.txt": "-----BEGIN RSA PRIVATE KEY-----\nabc\n", "analysis/key.pem": "x\n"}
     p = project(tmp_path, code=code)
     a, text = audit(p)
     found = lines(a, release.LEAKS)
     assert len(found) == 3 and all("a credential" in line for line in found)
+    assert sorted(f for f, _ in a.credentials) == ["analysis/conf.py", "analysis/deploy.txt", "analysis/fetch.ipynb"]
+    assert "analysis/key.pem" not in text                    # a credential file by name: left out, not scanned
     assert any(line.startswith("analysis/fetch.ipynb:") for line in found)
     assert FAKE_KEY not in text
     assert release.main(["audit", "--project", str(p)]) == 1
@@ -292,6 +295,9 @@ def test_home_paths_and_emails_grouped_by_file_and_clearable(tmp_path):
     assert len(found) == 2
     p = project(tmp_path / "b", code=code, config=PY_CONFIG + "release_exclude:\n  - notes_kept.md\n"
                 "release_ok:\n  analysis/contact.txt: a public contact address\n")
+    assert len(lines(audit(p)[0], release.LEAKS)) == 1           # release_ok: clears no leak line (review S4)
+    code["analysis/contact.txt"] = "write to jane.doe@example.org  # release-ok: a public contact address\n"
+    p = project(tmp_path / "c", code=code, config=PY_CONFIG + "release_exclude:\n  - notes_kept.md\n")
     assert not lines(audit(p)[0], release.LEAKS)
 
 
@@ -452,10 +458,12 @@ def test_a_prose_leaf_is_told_about_the_globs(tmp_path):
     assert "lint.paper.globs" in prose and "lint.paper.globs" not in table
 
 
-def test_big_files_are_named_in_a_note(tmp_path, monkeypatch):
+def test_big_text_files_are_streamed_and_big_binary_ones_named_in_a_note(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "MAX_SCAN", 64)
-    a, _ = audit(project(tmp_path, code={"analysis/big.txt": "x" * 100}))
-    assert any(n.startswith("not scanned for leaks") and "analysis/big.txt" in n for n in a.notes)
+    a, _ = audit(project(tmp_path, code={"analysis/big.txt": "x\n" * 100 + f"{HOME}/data/x.csv\n",
+                                         "analysis/big.bin": "\0" * 100}))
+    assert any(line.startswith("analysis/big.txt:101: a home folder path") for line in lines(a, release.LEAKS))
+    assert any(n.startswith("not scanned for leaks") and "analysis/big.bin" in n for n in a.notes)
 
 
 def test_a_renv_lock_of_the_wrong_shape_exits_2_with_a_message(tmp_path, capsys):
@@ -472,3 +480,30 @@ def test_a_parameter_holding_prose_longer_than_a_path_doesnt_stop_the_audit(tmp_
                 code={"analysis/make_table.py": MAKE_TABLE + 'print(param("table_note"))\n'})
     a, text = audit(p)
     assert text.startswith("release: ready"), text
+
+
+def test_a_text_file_a_script_only_names_is_a_line_not_a_result(tmp_path):
+    main = MAIN.replace("\\end{document}", "\\input{text/discussion}\n\\end{document}")
+    p = project(tmp_path, paper={"main.tex": main, "text/discussion.tex": "Our reading of the second report.\n"},
+                code={"analysis/make_fig.py": MAKE_FIG + 'section = "discussion"\n'})
+    a, _ = audit(p)
+    assert "paper/text/discussion.tex" not in a.results
+    assert any(line.startswith("paper/text/discussion.tex (included at paper/main.tex:") and
+               "probably part of the text" in line for line in lines(a, release.RESULTS))
+
+
+def test_a_release_exclude_glob_that_matches_nothing_is_a_line(tmp_path):
+    import unicodedata
+    nfc = unicodedata.normalize("NFC", "Mémo.md")
+    p = project(tmp_path, code={"private/" + unicodedata.normalize("NFD", "Mémo.md"): "x\n"},
+                config=PY_CONFIG + f"release_exclude: ['private/{nfc}', 'nothing_here/']\n")
+    found = lines(audit(p)[0], release.CONTENTS)
+    assert any("'nothing_here/' matches no file in the last commit" in line for line in found)
+    assert any(f"'private/{nfc}' matches no file" in line for line in found)       # an NFD name, an NFC glob
+
+
+def test_a_run_all_args_key_that_is_no_run_all_is_named_without_its_arguments(tmp_path):
+    p = project(tmp_path, config=PY_CONFIG + "run_all_args:\n  analysis/old_run.py: '--db-password Hunter2x'\n")
+    found = lines(audit(p)[0], release.RUN_ALL)
+    assert any("analysis/old_run.py is no run-all" in line for line in found)
+    assert not any("Hunter2x" in line for line in found)

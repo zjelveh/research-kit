@@ -5,7 +5,7 @@ description: Use when preparing a replication package for a research-kit project
 
 # Release
 
-A replication package is the project's code at its last commit, without the working material, plus the paper's tables, figures and `numbers.tex` as the results a rerun must reproduce, with a README a replicator follows. A release is the user's decision, and the kit never uploads or deposits anything. This version of the kit has the first step, the audit: everything that stands in the way of a package, one line each with its fix. Building the package and rerunning it from a clean copy come in later kit versions.
+A replication package is the project's code at its last commit, without the working material, plus the paper's tables, figures and `numbers.tex` as the results a rerun must reproduce, with a README a replicator follows. A release is the user's decision, and the kit never uploads or deposits anything. There are two steps here: the audit, everything that stands in the way of a package, one line each with its fix; and the build, which writes the package once the audit is clean. Rerunning the package from a clean copy comes in a later kit version.
 
 ## The audit
 
@@ -28,20 +28,46 @@ It reads text and git and runs nothing. It prints `release: ready`, or `release:
 
 ## Clearing a false line
 
-Only with the user's approval, as with `# literal:`: end the code line with `# release-ok: <reason>` (`% release-ok: <reason>` on a manuscript's include line); for a parameter in `analysis/params.yml`, put `release-ok: <reason>` in its comment line above, never on the value's line, which the format keeps bare; or, for a file, add it to `release_ok:` in `.claude/research.yml` with the reason (an include the kit can't follow is keyed by its text). A paper file cleared this way goes into the package as a result kept from an earlier run. A credential can't be cleared. Working material the kit can't know (a project's own notes, delivery archives, apps) goes in `release_exclude:`, a list of globs as `.gitignore` reads them.
+Only with the user's approval, as with `# literal:`: end the code line with `# release-ok: <reason>` (`% release-ok: <reason>` on a manuscript's include line); for a parameter in `analysis/params.yml`, put `release-ok: <reason>` in its comment line above, never on the value's line, which the format keeps bare; or, for a file, add it to `release_ok:` in `.claude/research.yml` with the reason (an include the kit can't follow is keyed by its text). A paper file cleared this way goes into the package as a result kept from an earlier run; `release_ok:` clears only that line, never a leak in the file, which needs `% release-ok:` on its own line. A credential can't be cleared. Working material the kit can't know (a project's own notes, delivery archives, apps) goes in `release_exclude:`, a list of globs as `.gitignore` reads them.
 
 ## The notes
 
 Not lines, but worth telling the user: pipeline files that call git (a package has no history, so the call gets nothing); files the package would keep that no pipeline file runs or reads, by folder (candidates for `release_exclude:`); tracked files the pipeline makes, which the rerun will delete before running; R packages from GitHub or r-universe, whose sources must stay online.
+
+## The README's source: `REPLICATION.md`
+
+The package's README comes from `REPLICATION.md` at the project's root, which the authors own and commit. Its sections follow the Social Science Data Editors' template README. Five of them hold a one-line placeholder, `<!-- KIT: software -->`, `inputs`, `programs`, `instructions` and `outputs`, which the build fills from the project's files in the package only; the project's file never changes on a build. Every other section opens with `<!-- fill: <what to write> -->`: draft each from what the project knows (the paper, `CURRENT_STATE.md`, the run logs), show the user, and delete the marker once they agree. The licences, the rights statement, data citations, runtime and hardware are the user's to confirm; never guess them. Keep each placeholder exactly once.
+
+## The build
+
+```
+"${CLAUDE_PLUGIN_ROOT}/bin/kit" release.py build --out <new folder outside the project> --project "${CLAUDE_PROJECT_DIR}" [--draft]
+```
+
+It runs the audit and refuses on any line, on a section of `REPLICATION.md` still to fill, a placeholder missing or repeated, or uncommitted changes to `REPLICATION.md` (it reads the last commit). Without `REPLICATION.md` it writes the kit's template into the project and stops (`release.py audit --write-readme` does the same at any time, and never overwrites a file): fill it, with the user, and commit it. `--draft` builds anyway, listing what to fix at the top of the README, from the working copy of `REPLICATION.md` (or the template, writing nothing in the project), and is the way to show the user what the package will look like. A credential refuses even a draft.
+
+The build reads every file it will write (from the last commit's files themselves, so `.gitattributes` export rules don't apply) and scans it before anything reaches disk; it then writes the package in a folder beside `--out` and renames it into place. A credential refuses even a draft and nothing is written; a home folder path or an email address refuses a release build and is listed, by place, at a draft's top. A file name is scanned too. Text is read as UTF-8 or UTF-16; the members of a `.gz` or `.zip` are read as text up to 20 MB; a big text file is read in chunks; every file the scan can't read (binary, an archive too big or encrypted) is named in the build's output and at a draft's top, for the user to check by hand. Standard credential files (`.Renviron`, `.netrc`, `.pypirc`, `.npmrc`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`) are left out by name. A build stopped midway leaves nothing behind; a folder an older interrupted build left is removed at the next one, which says so. `<out>.unused.txt` must not exist before the build.
+
+The package holds:
+
+- the code repo's last commit, without the working material (as the audit says) and `release_exclude:`;
+- the paper's results, from the paper clone's last commit, at their paths;
+- `README.md`, from `REPLICATION.md` with the kit's parts written and every marker dropped;
+- `numbers_sources.md`, each number the text cites with its value, source and script, read from `numbers.tex`;
+- `release.json`, what the clean rerun will need (the results, the run-all commands, the inputs).
+
+It prints what it left out by rule and the package's size, and lists the kept files no pipeline file uses (candidates for `release_exclude:`) in `<out>.unused.txt`, beside the package. A run-all that takes arguments gets them from `run_all_args:` in `.claude/research.yml` (the run-all's path, then its arguments as one string), for the README's instructions and the rerun. Read the README with the user before anything leaves the machine; depositing the package is theirs to do.
 
 ## Done when
 
 - [ ] The audit ran and the user saw its list.
 - [ ] Each fix made was one the user chose; each `release-ok` or `release_ok:` was approved.
 - [ ] A credential the audit named was reported to the user by file and line only.
+- [ ] For a build: `REPLICATION.md`'s sections were written with the user, and the user read the built README.
 
 ## Stop and ask
 
 - Before declaring an input, tracking data, moving a script, or clearing a line.
 - When a fix would change what the pipeline makes, or a result the paper reports.
-- When the audit stops with an error.
+- Before writing a licence, a rights statement, a data citation, a runtime or a hardware description into `REPLICATION.md`.
+- When the audit or the build stops with an error.

@@ -119,6 +119,10 @@ def load_config(project: Path) -> dict:
         v = _get(data, key)
         if not isinstance(v, str) or not v.strip():
             raise KitError(f"{path}: '{key}' must be a non-empty string, got {v!r}")
+    pd = PurePosixPath(str(_get(data, "paper_dir")).strip().replace("\\", "/"))
+    if pd.is_absolute() or ".." in pd.parts or str(_get(data, "paper_dir")).strip()[1:3] in (":/", ":\\"):
+        raise KitError(f"{path}: 'paper_dir' must be a folder inside the project, from its root (no absolute path, "
+                       f"no '..'), got {_get(data, 'paper_dir')!r}")
     for key in CONFIG_LIST_KEYS:
         v = _get(data, key)
         if not isinstance(v, list) or not v or not all(isinstance(g, str) and g.strip() for g in v):
@@ -148,6 +152,14 @@ def load_config(project: Path) -> dict:
             raise KitError(f"{path}: 'release_ok' must map a file's path from the project root to the reason its "
                            f"audit line doesn't apply (both strings), got {ok!r}")
         data["release_ok"] = {PurePosixPath(k.strip()).as_posix().removeprefix("./"): v for k, v in ok.items()}
+    if "run_all_args" in data:                    # release spec §3: a run-all's arguments, for the README and check
+        ra = data["run_all_args"]
+        if not isinstance(ra, dict) or not all(isinstance(k, str) and k.strip() and isinstance(v, str)
+                                               for k, v in ra.items()):
+            raise KitError(f"{path}: 'run_all_args' must map a run-all's path from the project root to its arguments "
+                           f"(both strings), got {ra!r}")
+        data["run_all_args"] = {PurePosixPath(k.strip()).as_posix().removeprefix("./"): v.strip()
+                                for k, v in ra.items()}
     _check_languages(path, data)
     return data
 
