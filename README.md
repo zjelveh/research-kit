@@ -4,6 +4,20 @@ A Claude Code plugin for empirical research papers. It carries a project's state
 
 The rules and the writing voice it ships are defaults. The writing voice is an example of what a voice file holds, meant to be replaced with your own. You can replace any default; see [Changing the defaults](#changing-the-defaults).
 
+## Why the kit exists
+
+The kit grew out of writing several empirical papers with Claude Code at once. The same problems kept coming up, and each part of the kit answers one of them.
+
+- **Numbers drifted.** A number typed into the paper stopped matching what the code produced. Now every number comes from code, and a commit with a typed number is blocked.
+- **Code got copied.** Asked a small question, Claude would write a new script that reloaded the data and rebuilt the sample, and the copies drifted apart. Now the paper's code lives in one library, and scripts only call it.
+- **Settings drifted.** The same setting had different values in different scripts, such as 400 bootstrap draws in one and 2,000 in another. Now each one is set once, in a parameter file.
+- **Tables disagreed with each other.** Hyphens stood in for minus signs, and stars had no legend or different thresholds. A commit check now catches these.
+- **Sessions lost their place.** Notes grew without limit, and each project's setup was copied by hand. Now one plugin serves every project, and each session starts from a short summary of where things stand.
+- **Overleaf and git fell out of step.** A web edit silently undid a fix. Now the paper is a git copy of the Overleaf project, and each session starts by checking it.
+- **Replication waited until the end.** Nothing recorded which version of each data file the paper used, or checked that the code still rebuilt the paper's tables. Now the kit records each data file's checksum, and it builds and reruns the replication package for you.
+
+The aim behind all of it: code you can release as a replication package without rewriting it.
+
 ## What it does
 
 ```mermaid
@@ -204,7 +218,7 @@ A negative zero printed with a real minus (`$-$0.0`) and a table input the check
 - **The parameter reader:** an older copy of the kit's reader.
 - **Leaks:** credentials (named by file and line, never by value), home folder paths and email addresses.
 
-Notes follow: git calls, files no pipeline script uses, and tracked files the pipeline makes. The package leaves out `.claude/`, `slides/`, the lint baselines, `docs/`, `notes/`, `state/`, explore and archive folders, `CLAUDE.md`, `AGENTS.md`, `*.env` and `*.bak` files, the project's `README.md`, and whatever `release_exclude:` in `.claude/research.yml` lists (globs, as in `.gitignore`). A false line is cleared, with your approval, by ending its code line with `# release-ok: <reason>` (for a parameter, `release-ok: <reason>` goes in its comment line), or for a file by `release_ok:` in `.claude/research.yml` (a path and the reason); a credential can't be cleared. Rerunning the package from a clean copy against the paper's results comes in the next kit version.
+Notes follow: git calls, files no pipeline script uses, and tracked files the pipeline makes. The package leaves out `.claude/`, `slides/`, the lint baselines, `docs/`, `notes/`, `state/`, explore and archive folders, `CLAUDE.md`, `AGENTS.md`, `*.env` and `*.bak` files, the project's `README.md`, and whatever `release_exclude:` in `.claude/research.yml` lists (globs, as in `.gitignore`). A false line is cleared, with your approval, by ending its code line with `# release-ok: <reason>` (for a parameter, `release-ok: <reason>` goes in its comment line), or for a file by `release_ok:` in `.claude/research.yml` (a path and the reason); a credential can't be cleared.
 
 `kit release.py build --out <dir>` then writes the package to a new folder outside the project: the code's last commit without the working material, the paper's results from the paper clone's last commit, a `README.md`, `numbers_sources.md` (each number the text cites, with its value, source and script) and `release.json` (what the rerun needs). It refuses while the audit lists anything or `REPLICATION.md` has a section to fill; `--draft` builds anyway and lists what to fix at the README's top, except for a credential. Every file is scanned for credentials, home folder paths and email addresses (file names too, inside `.gz` and `.zip` archives, big text files in chunks) before anything is written; what the scan can't read, such as binary files, is listed for you to check by hand. The README comes from `REPLICATION.md` in the project, which you own and commit: its sections follow the Social Science Data Editors' template README, five of them filled by the kit from the project's files (software, inputs, programs, instructions, outputs) and the rest written by you (overview, rights and licences, data citations, runtime and hardware). The first build writes it from the kit's template. A run-all that takes arguments names them in `run_all_args:` in `.claude/research.yml`.
 
