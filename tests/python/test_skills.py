@@ -116,6 +116,8 @@ def test_code_skill_makes_the_library_the_released_code():
     assert "the paper's code as it will be released" in text and "thin drivers" in text
     assert "**(hard rule)** A pipeline script defines no function" in text and "run-all script" in text
     assert "state/checks/<YYYY-MM-DD>-<topic>/" in text and "never in a new folder beside the project" in text
+    assert "**Changing a definition**" in text and "including ones you mean to leave alone" in text
+    assert "A changed definition has a user that needs the old one." in text
 
 
 @pytest.mark.parametrize("path", skill_files(), ids=[p.parent.name for p in skill_files()])

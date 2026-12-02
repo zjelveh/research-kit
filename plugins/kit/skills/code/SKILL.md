@@ -89,7 +89,7 @@ Functions that define data or compute a reported quantity get a test when they a
 
 Then:
 - **One function per analysis sample.** Its settings are arguments. In a library folder they may default to `param()`: `paper_sample <- function(d, window = param("paper_window"))`. In a package they are plain arguments (`paper_sample <- function(d, window)`), and the calling script passes `paper_sample(d, window = param("paper_window"))`. A test pins its row count on a small fixture. Scripts narrow the sample further only in an explore script that says why.
-- **One definition per concept.** Named variants (a long and a short window) sit beside the main one, as parameters or arguments. A function takes the population it is computed on as an argument, and never assumes one.
+- **One definition per concept.** Named variants (a long and a short window) sit beside the main one, as parameters, arguments or entries. A function takes the population it is computed on as an argument, and never assumes one.
 - **A one-off calculation** stays in its explore script. When it comes to feed the paper, or a second script needs it, it moves into the library with a test, and the scripts call it.
 - **A function that nearly does the job** is extended, for example with an argument, rather than copied into a sibling.
 - **Promoting code into the library** (a one-off that now feeds the paper, or a function moved out of a script):
@@ -103,7 +103,14 @@ Then:
   Moving an old figure or table onto the paper's style may change how it looks: show the user before and after renders for approval, instead of requiring the outputs to stay identical. Result files (CSVs, numbers, a table's values) still must not change.
 
   **Before-and-after checks** (a snapshot of outputs, macros or renders taken to show a change leaves results as they were) go in `state/checks/<YYYY-MM-DD>-<topic>/`, which git ignores, or in your scratch space; never in a new folder beside the project. A project made before kit 0.8 adds `state/checks/` to its `.gitignore`. Write the comparison's result in the commit message ("outputs identical to the snapshot", or what changed and why), and delete the snapshot once the user has accepted the result.
-- **Changing what a library function does:** find its callers (the map's `callers` count, then a search for `name(`), run their tests, and tell the user which outputs are now stale.
+- **Changing a definition** (a library function, a parameter, or an entry in the project's own file of outcomes, samples or specifications): first find every user. One name can feed two outputs that need different definitions.
+  - A function: the map's `callers` count (calls from other files), then a search for `name(`.
+  - A parameter: the map's `used in N` count (it names three), then a search for its quoted name.
+  - An entry in the project's own file: search for the column or condition being changed. That finds every entry holding it, including ones you mean to leave alone, but not their users. Then search the code, the parameter files and the entries file itself (an entry can build on another) for each entry's quoted name.
+  - A script that loops over the entries, picks them by a field, or builds a name in code uses every entry it could pick: read what it selects.
+  - A user that is a library function passes the change on to its own callers, up to the scripts that write outputs.
+
+  For each user, say whether it should follow the change. When one needs the old definition, stop and ask; keeping both means two named variants (one definition per concept, above). Then run the users' tests, and tell the user which outputs are now stale.
 - **Two builders that must coexist,** such as a legacy panel kept for one output, get a test that they agree: keys, row counts and key columns.
 - **Scripts never assign to library variables;** they pass arguments.
 - **A package (`pkg/`)** can't read the project's parameter files, because it must work outside the paper. Its functions take values as arguments, which the calling scripts pass with `param()`; a number in package code is a named constant or a function default, never typed inline, and package code never calls `param()`. The check enforces both.
@@ -140,7 +147,7 @@ It lists the typed values on the changed lines, repeats, near copies, paper outp
 
 ## Done when
 - [ ] The pre-send checks pass.
-- [ ] The library's tests pass, and so do the tests of the callers of any library function that changed.
+- [ ] The library's tests pass, and so do the tests of every user of a changed definition.
 - [ ] The code and the parameter files are committed in the code repo, and explore outputs are not.
 - [ ] For a change to 2+ code files, `/kit:review` has run.
 
@@ -148,5 +155,6 @@ It lists the typed values on the changed lines, repeats, near copies, paper outp
 - The map's summary says `library: none`, or warns that git ignores library code.
 - `analysis/explore/out/` isn't ignored by git, and the script needs to write a file.
 - A pipeline parameter would change, or a library change would alter numbers already in the paper.
+- A changed definition has a user that needs the old one.
 - The project has nowhere for tests.
 - The map or the check exits 2.
