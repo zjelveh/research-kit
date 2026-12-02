@@ -191,6 +191,17 @@ def test_the_kit_parts_are_written_and_every_marker_dropped(tmp_path, capsys):
     assert "Social Science Data Editors" in text                                                     # credit kept
 
 
+def test_a_run_all_step_release_ok_clears_is_listed_but_not_in_the_package(tmp_path, capsys):
+    code = {"analysis/run_all.py": RUN_ALL.replace('"analysis/make_fig.py", ',
+                                                   '"analysis/make_fig.py", "analysis/scratch/once.py", '),
+            "analysis/scratch/once.py": "pass\n"}
+    p = ready(tmp_path, code=code, config=PY_CONFIG + "release_ok:\n  analysis/scratch/once.py: a check run once\n")
+    out = tmp_path / "pkg"
+    assert build(p, out) == 0, capsys.readouterr().out
+    assert "3. `analysis/scratch/once.py` (not in the package)" in (out / "README.md").read_text()
+    assert not (out / "analysis" / "scratch" / "once.py").exists()
+
+
 def test_numbers_sources_and_release_json(tmp_path, capsys):
     p = with_input(tmp_path)
     out = tmp_path / "pkg"

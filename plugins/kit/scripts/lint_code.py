@@ -608,7 +608,7 @@ def _leaving(project: Path, cfg: dict, library: list[str], params: dict[str, str
     for script, now in sorted(leaving.items()):
         head = _git_text(project, "show", f"HEAD:{script}", check=False)
         seen = set()
-        for name in sorted(pipeline.uses(script, head, params, root).writes):
+        for name in sorted(pipeline.uses(script, head, params, root, helpers=g.helpers).writes):
             file = pipeline.resolve(project, script, name)
             known = (project / file).is_file()
             if file in seen or any(fz == file if known else pipeline.same(name, fz) for fz in frozen_paths):

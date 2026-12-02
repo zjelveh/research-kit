@@ -7,14 +7,16 @@ make_numbers scripts, the library, and every code file reached from those by an 
 from __future__ import annotations
 
 import ast
+import bisect
 import fnmatch
+import posixpath
 import re
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from code_scan import READER_FILES, classify, lines_of, literals, own_path, split_comment
+from code_scan import READER_FILES, classify, lines_of, literals, own_path, parse_python, split_comment
 
 CODE = (".R", ".r", ".py", ".sh")
 NUMBERS = {"r": "analysis/numbers/make_numbers.R", "python": "analysis/numbers/make_numbers.py"}
@@ -25,7 +27,12 @@ LONG_LINE = 4000         # longer lines are skipped when looking for script name
 WORD = re.compile(r"[A-Za-z_][\w-]*")
 QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
 INVOKE = re.compile(r"(?<![\w.])(?:source|sys\.source|system2?|subprocess\.\w+|Popen|runpy\.run_path|exec)\s*\(")
-IMPORT = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import\s+\(?\s*([\w\s,]+)|import\s+([\w.]+(?:\s*,\s*[\w.]+)*))")
+# python -m pkg.mod in a shell line: a word holding python (a path, $(which python)) or a $PY-like variable, with
+# options before -m (-X and -W take a value)
+PY_MODULE = re.compile(r"(?<![\w-])(?:\S*python[\d.]*\S*|[\"']?\$\{?\w*py\w*\}?[\"']?)"
+                       r"(?:\s+(?:(?-i:-[XW])\s+[^\s-]\S*|-[A-Za-z]+))*?\s+-m\s+(\w+(?:\.\w+)*)(?![\w.])", re.I)
+IMPORT = re.compile(r"^\s*(?:from\s+(\.*[\w.]*)\s+import\s+\(?\s*(\*|[\w\s,]+)|"
+                    r"import\s+([\w.]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*))")
 PARAM = re.compile(r"(?<![\w.])param(?:_path)?\(\s*[\"']([^\"']+)[\"']")
 ASSIGN = re.compile(r"^\s*([A-Za-z_.][\w.]*)\s*(?::\s*[\w.\[\], |]+?)?\s*(?:<-|=(?!=)|:=)")
 TEMPLATE = re.compile(r"%[-+ 0#]*\d*(?:\.\d+)?[sdifg]|\{[^{}]*\}|\*")
@@ -33,14 +40,14 @@ READ = re.compile(r"(?<!\w)(?:read\.csv|read\.table|read\.dta|read_csv|read_tsv|
                   r"read_parquet|read_feather|read_dta|read_sav|read_excel|open_dataset|readLines|load|"
                   r"read_(?:csv|parquet|feather|stata|excel|pickle|json|table|fwf|spss|hdf|sas|ipc)|"
                   r"np\.load|pickle\.load|json\.load|read_text|read_bytes|fromJSON|read_json|"
-                  r"scan_csv|scan_parquet)\s*\(|(?<![\w.])open\((?![^)]*[\"'][wax]b?\+?[\"'])")
+                  r"scan_csv|scan_parquet)\s*\(|(?<![\w.])open\((?![^)]*[\"'][wax][bt+]{0,2}[\"'])")
 WRITE = re.compile(r"(?<![\w.])(?:write\.csv|write\.table|write_csv|write_tsv|write_delim|fwrite|saveRDS|"
                    r"write_rds|save|ggsave|pdf|png|svg|writeLines|sink|write_parquet|write_feather|write_dta|"
                    r"write_xlsx|np\.save|np\.savez|pickle\.dump|json\.dump|write_table|write_ipc|write_json|"
                    r"save_kable|gtsave|shutil\.copy\w*|shutil\.move|copyfile|file\.copy)\s*\(|"
                    r"\.(?:to_csv|to_parquet|to_feather|to_pickle|to_excel|to_stata|to_json|to_latex|savefig|"
                    r"write_text|write_bytes|save)\s*\(|"
-                   r"(?<![\w.])cat\([^)]*\bfile\s*=|(?<![\w.])open\([^)]*[\"'][wax]b?\+?[\"']")
+                   r"(?<![\w.])cat\([^)]*\bfile\s*=|(?<![\w.])open\([^)]*[\"'][wax][bt+]{0,2}[\"']")
 CALL = re.compile(r"([\w.$]+)\s*\(")
 COPY = re.compile(r"(?<![\w.])(?:shutil\.copy\w*|shutil\.move|copyfile|file\.copy)\s*\(")
 # calls that build, test or show a path: a name passed to them isn't being made
@@ -81,23 +88,44 @@ def _shell_code(line: str) -> str:
     return line[:m.start()] if m else line
 
 
-def without_docstrings(text: str) -> str:
-    """Python source with its docstrings blanked (line numbers kept); the text itself if it doesn't parse."""
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return text
-    lines = text.split("\n")
-    for node in ast.walk(tree):
+def _parsed(text: str) -> ast.Module | None:
+    """The syntax tree, when its lines are the text's lines split at \\n (a lone \\r ends a line for Python, not
+    for git); None when it doesn't parse."""
+    if "\r" in text.replace("\r\n", ""):
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return parse_python(text)
+
+
+def _blocks(tree: ast.Module):
+    """The tree's statements, block by block (ast.walk would visit every expression too)."""
+    todo = [tree]
+    while todo:
+        node = todo.pop()
+        yield node
+        for name in ("body", "orelse", "finalbody", "handlers", "cases"):
+            if isinstance(block := getattr(node, name, None), list):
+                todo += [s for s in block if isinstance(s, ast.AST)]
+
+
+def _blanked(lines: list[str], tree: ast.Module) -> list[str]:
+    """The lines with the tree's docstrings blanked."""
+    lines = list(lines)
+    for node in _blocks(tree):
         body = getattr(node, "body", None)
         if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
                 and isinstance(getattr(body[0], "value", None), ast.Constant) and isinstance(body[0].value.value, str):
             d = body[0]
             for i in range(d.lineno - 1, (d.end_lineno or d.lineno)):
                 lines[i] = ""
-    return "\n".join(lines)
+    return lines
+
+
+def without_docstrings(text: str) -> str:
+    """Python source with its docstrings blanked (line numbers kept); the text itself if it doesn't parse."""
+    tree = _parsed(text)
+    return text if tree is None else "\n".join(_blanked(text.split("\n"), tree))
 
 
 def _code(f: str, line: str, shell: bool = False) -> str:
@@ -111,21 +139,113 @@ def _by_path(files: list[str], m: str) -> set[str]:
     return {g for g in files if g == pat or g.endswith("/" + pat)}
 
 
+def _in_list(files: set[str], reader: str, name: str) -> str | None:
+    """A path as one of these files, tried from the reader's folder and each folder above, `..` normalised, as
+    resolve() does on the disk."""
+    if name.startswith("/"):
+        return None
+    folder = PurePosixPath(reader).parent
+    for d in [folder, *folder.parents]:
+        if (cand := posixpath.normpath(f"{d.as_posix()}/{name}")) in files:
+            return cand
+    return None
+
+
+def _shell_names(c: str, reader: str, folders: set[str]) -> list[str]:
+    """A shell line's bare words that may name scripts: a path gives only its last part, when that has no extension
+    and the path isn't one of the project's folders (after a leading $VAR/, from the reader's folder and up); a data
+    file name, a module after -m and a folder after cd give none."""
+    tokens = SHELL_WORD.findall(QUOTED.sub('""', c))
+    words = []
+    for before, t in zip(["", *tokens], tokens):
+        if before in ("-m", "cd"):
+            continue
+        if "/" in t:
+            rest = re.sub(r'^(?:""|\$(?:\{\w+\}|\(\w+\)|\w+))/', "", t).rstrip("/")
+            last = t.rsplit("/", 1)[1]
+            words += [last] if WORD.fullmatch(last) and not _in_list(folders, reader, rest) else []
+        elif not DATA.search(t):
+            words += WORD.findall(t)
+    return [w for w in words if len(w) > 3]
+
+
+def _pieces(c: str) -> list[str]:
+    """A statement split at ; outside quotes."""
+    bare = QUOTED.sub(lambda m: "_" * len(m.group()), c)
+    cuts = [i for i, ch in enumerate(bare) if ch == ";"]
+    return [c[a + 1:b] for a, b in zip([-1, *cuts], [*cuts, len(c)])]
+
+
+def py_imports(c: str) -> list[tuple[str, list[str]]]:
+    """The imports in a Python statement: (module as written, the names imported from it); relative modules keep
+    their dots, and `import a as x, b` gives each module with no names."""
+    out = []
+    for piece in _pieces(c):
+        if not (m := IMPORT.match(piece)):
+            continue
+        if m.group(1) is not None:
+            items = [] if m.group(2) == "*" else [x.split()[0] for x in m.group(2).split(",") if x.split()]
+            out.append((m.group(1), items))
+        else:
+            out += [(x.split()[0], []) for x in m.group(3).split(",") if x.split()]
+    return out
+
+
+def _relative(importer: str, module: str) -> str | None:
+    """A relative import's module as a path without .py: one dot is the importer's folder, each further dot one
+    folder up; None above the project root."""
+    dots = len(module) - len(module.lstrip("."))
+    parts = list(PurePosixPath(importer).parent.parts)
+    if dots - 1 > len(parts):
+        return None
+    rest = module[dots:]
+    return "/".join(parts[:len(parts) - dots + 1] + (rest.split(".") if rest else []))
+
+
 def follow(texts: dict[str, str], starts: list[str], library: list[str], numbers: list[str] = (),
            cleaned: bool = False) -> set[str]:
     """The pipeline: the starting scripts, the make_numbers scripts, the library, and every code file they reach.
     cleaned: Python texts already have their docstrings blanked."""
     files = sorted(texts)
+    known = set(files)
     cls = {g: classify(g, library) for g in files}
     stems = defaultdict(set)
     for g in files:
         if not g.endswith(".sh") and cls[g] != "archive":
             stems[PurePosixPath(g).stem].add(g)
     modules = {g.removesuffix(".py").removesuffix("/__init__"): g for g in files if g.endswith(".py")}
+    folders = {d.as_posix() for g in files for d in PurePosixPath(g).parents if d.parts}
     start_set = set(starts)
 
     def shell_like(f: str) -> bool:
         return f.endswith(".sh") or (f in start_set and not f.endswith((".R", ".r", ".py")))
+
+    def module(name: str, importer: str) -> set[str]:
+        dotted = name.replace(".", "/")
+        found = {g for mod, g in modules.items() if mod == dotted or mod.endswith("/" + dotted)}
+        if len(found) > 1:   # several by that name: the one beside the importer, then the library's
+            here = PurePosixPath(importer).parent.as_posix()
+            beside = {g for g in found if g.removesuffix(".py").removesuffix("/__init__") ==
+                      (dotted if here == "." else f"{here}/{dotted}")}
+            found = beside or {g for g in found if cls[g] == "library"} or found
+        return found
+
+    def exact(path: str) -> set[str]:
+        return {g for g in (f"{path}.py", f"{path}/__init__.py" if path else "__init__.py") if g in known}
+
+    def script_path(m: str, reader: str) -> set[str]:
+        """A shell file's script path: after a leading $VAR/, resolved from the file's folder and each folder above
+        as a run-all's steps are, else by its ending (for $VAR/x.py, not an archived copy); a path with another
+        variable or a glob by its pattern."""
+        rest = m[v.end():] if (v := LEADING_VAR.match(m)) else m
+        if "$" in rest or "*" in rest:
+            return _by_path(files, m)
+        if (hit := _in_list(known, reader, rest)):
+            return {hit}
+        if v is None:
+            return _by_path(files, m)
+        rest = rest.removeprefix("./")
+        return {g for g in files if (g == rest or g.endswith("/" + rest)) and cls[g] != "archive"}
 
     def reached(f: str) -> set[str]:
         out = set()
@@ -134,28 +254,27 @@ def follow(texts: dict[str, str], starts: list[str], library: list[str], numbers
         if shell:
             for line in lines_of(text):
                 c = _code(f, line, True)
-                for m in (SCRIPT.findall(c) if len(c) < LONG_LINE else []):
-                    out |= _by_path(files, m)
-                for w in WORD.findall(QUOTED.sub(" ", c)):
-                    if len(w) > 3:
-                        out |= stems.get(w, set())
+                # "$SRC"/x.py and "$(dirname "$0")/x.py" read as $SRC/x.py and $CMD/x.py
+                unquoted = re.sub(r"[\"'](\$\{?\w+\}?)[\"']", r"\1", SHELL_SUBST.sub("$CMD", c))
+                for m in (SCRIPT.findall(unquoted) if len(c) < LONG_LINE else []):
+                    out |= script_path(m, f)
+                for w in _shell_names(c, f, folders):
+                    out |= stems.get(w, set())
+                for m in PY_MODULE.finditer(c):
+                    out |= module(m.group(1), f)
             return out - {f}
         for _, c in statements(f, text):
             if (run_all or INVOKE.search(c)) and len(c) < LONG_LINE:
                 for m in SCRIPT.findall(c):
                     out |= _by_path(files, m)
-            if f.endswith(".py") and (m := IMPORT.match(c)):
-                wanted = [m.group(1)] + [f"{m.group(1)}.{n.strip()}" for n in m.group(2).split(",") if n.strip()] \
-                    if m.group(1) else [n.strip() for n in m.group(3).split(",")]
-                here = PurePosixPath(f).parent.as_posix()
-                for name in wanted:
-                    dotted = name.replace(".", "/")
-                    found = {g for mod, g in modules.items() if mod == dotted or mod.endswith("/" + dotted)}
-                    if len(found) > 1:   # several by that name: the one beside the importer, then the library's
-                        beside = {g for g in found if g.removesuffix(".py").removesuffix("/__init__") ==
-                                  (dotted if here == "." else f"{here}/{dotted}")}
-                        found = beside or {g for g in found if cls[g] == "library"} or found
-                    out |= found
+            for mod, items in (py_imports(c) if f.endswith(".py") else []):
+                if not mod.startswith("."):
+                    for name in [mod, *(f"{mod}.{n}" for n in items)]:
+                        out |= module(name, f)
+                elif (base := _relative(f, mod)) is not None:   # from . import x: the folder's __init__.py
+                    out |= exact(base) if mod.strip(".") else {"/".join(filter(None, (base, "__init__.py")))} & known
+                    for n in items:
+                        out |= exact("/".join(filter(None, (base, n))))
         return out - {f}
 
     lib = [f for f in files if cls[f] == "library"]
@@ -171,16 +290,19 @@ def follow(texts: dict[str, str], starts: list[str], library: list[str], numbers
 # --- reads and writes ------------------------------------------------------------------------------------
 
 def statements(f: str, text: str) -> list[tuple[int, str]]:
-    """The file's code as statements: lines joined while a ( or [ is open, with the first line's number."""
+    """The file's code as statements: lines joined while a ( or [ is open, or in Python after a line ending in \\,
+    with the first line's number."""
     out, cur, start, depth = [], [], 0, 0
+    py = f.endswith(".py")
     for n, line in enumerate(lines_of(text), 1):
         c = _code(f, line)
         if not cur:
             start = n
-        cur.append(c)
+        more = py and c.rstrip().endswith("\\")
+        cur.append(c.rstrip()[:-1] if more else c)
         bare = QUOTED.sub("", c)
         depth += sum(ch in "([" for ch in bare) - sum(ch in ")]" for ch in bare)
-        if depth <= 0 or len(cur) >= STATEMENT_LINES:
+        if (depth <= 0 and not more) or len(cur) >= STATEMENT_LINES:
             out.append((start, " ".join(cur)))
             cur, depth = [], 0
     if cur:
@@ -232,23 +354,341 @@ def _first_arg(span: str) -> str:
     return span[1:-1]
 
 
+def _args(span: str) -> list[str]:
+    """The top-level arguments inside a call's parentheses (span starts at the "("), commas in strings kept."""
+    bare = QUOTED.sub(lambda m: "_" * len(m.group()), span)
+    out, d, start = [], 0, 1
+    for j, ch in enumerate(bare):
+        d += ch in "([{"
+        d -= ch in ")]}"
+        if (ch == "," and d == 1) or d == 0:
+            out.append(span[start:j])
+            start = j + 1
+        if d == 0:
+            break
+    else:
+        out.append(span[start:])
+    return out[:-1] if out and not out[-1].strip() else out
+
+
+def _unquoted(c: str) -> str:
+    """The code with the strings' contents blanked, but for what is inside {...} (f-strings, glue)."""
+    def blank(m: re.Match) -> str:
+        s = m.group()
+        kept = "".join(x if x.startswith("{") else " " * len(x) for x in re.split(r"(\{[^{}]*\})", s[1:-1]))
+        return s[0] + kept + s[-1]
+    return QUOTED.sub(blank, c)
+
+
+# --- reading helpers: functions that read a parameter (a read through a helper's argument) --------------------
+
+R_DEF = re.compile(r"^\s*([A-Za-z.][\w.]*)\s*(?:<-|=)\s*function\s*\(")
+DEF_BEFORE = re.compile(r"(?:^|\s)def\s+$")              # before the name a Python def line defines
+KEYWORD = re.compile(r"^\s*([A-Za-z_.][\w.]*)\s*=(?!=)")
+FILE_KEYS = {"file", "path", "con", "filepath_or_buffer", "fname", "source"}   # a read call's file argument
+WRITE_KEYS = {"file", "path", "filename", "con", "fname", "path_or_buf", "dst", "to"}   # a write call's target
+PATH_FIRST = {"ggsave", "pdf", "png", "svg", "sink", "np.save", "np.savez", "open"}   # writes whose path comes first
+WORDS = {"py": re.compile(r"(?<![\w.])[A-Za-z_]\w*(?!\w)(?!\s*=(?!=))"),     # names, not keywords or attributes
+         "r": re.compile(r"(?<![\w.$])[A-Za-z.][\w.]*(?![\w.])(?!\s*=(?!=))")}
+
+
+def _lang(f: str) -> str:
+    return "py" if f.endswith(".py") else "r"
+
+
+def _words(text: str, lang: str) -> set[str]:
+    return set(WORDS[lang].findall(_unquoted(text)))
+
+
+def _receiver(c: str, dot: int) -> str:
+    """The expression before the "." at c[dot]: a name, or a bracketed call or group with the name before it."""
+    j = len(c[:dot].rstrip())
+    if j and c[j - 1] in ")]":
+        d = 0
+        for k in range(j - 1, -1, -1):
+            d += (c[k] in ")]") - (c[k] in "([")
+            if d == 0:
+                return c[k - len(re.search(r"[\w.]*$", c[:k]).group()):j]
+        return c[:j]
+    return re.search(r"[\w.]*$", c[:j]).group()
+
+
+def _calls(c: str, lang: str, wanted) -> list[tuple[str, list[str]]]:
+    """The calls in a statement to these names (by the name's last part): (name, its arguments); not the name a
+    def line defines."""
+    out = []
+    for m in CALL.finditer(c):
+        name = re.split(r"\." if lang == "py" else r"\$", m.group(1))[-1]
+        if name in wanted and not DEF_BEFORE.search(c[:m.start()]):
+            out.append((name, _args(_span(c, m.end() - 1))))
+    return out
+
+
+@dataclass
+class Helper:
+    file: str
+    line: int
+    lang: str
+    params: list        # the parameters filled by position, in order (Python: no self or cls; R: up to ...)
+    names: set          # the parameters a call can give by name
+    defaults: dict      # parameter -> its default value's text
+    body: list          # the body's statements [(line, code)]
+    top: set            # the lines of the statements at the body's top level (not inside an if or a loop)
+    reads: set = field(default_factory=set)     # the read positions
+    written: set = field(default_factory=set)   # the names the body writes to
+
+
+@dataclass
+class Helpers:
+    by_name: dict       # (lang, name) -> [Helper] that read a parameter
+    defined: dict       # file -> the names of the functions it defines
+    files: set          # the files the definitions were read from
+
+    def of(self, lang: str, name: str, caller: str, own: set) -> list:
+        """The helpers a call names: the calling file's own definition first, else every pipeline one."""
+        found = self.by_name.get((lang, name), [])
+        return [h for h in found if h.file == caller] if name in own else found
+
+
+def _bound(h: Helper, args: list[str]) -> list[str]:
+    """The arguments a call passes to the helper's read positions: keywords by name, the others by position (in R,
+    filling the parameters not given by name)."""
+    named, pos, starred = {}, [], False
+    for a in args:
+        if (k := KEYWORD.match(a)):
+            named[k.group(1)] = a[k.end():]
+        elif a.lstrip().startswith("*"):
+            starred = True                       # *xs: the later positions are unknown
+        elif not starred:
+            pos.append(a)
+    free = h.params if h.lang == "py" else [p for p in h.params if p not in named]
+    out = [v for k, v in named.items() if k in h.reads and k in h.names]
+    for p, a in zip(free, pos):
+        if p == "...":
+            break
+        if p in h.reads:
+            out.append(a)
+    return out
+
+
+def _read_words(c: str, lang: str) -> set[str]:
+    """The names a statement reads from: a read call's first argument or file argument, the receiver of
+    .read_text() or .read_bytes(), a copy's source. An open() whose mode isn't a literal may write: not a read."""
+    texts = []
+    for m in READ.finditer(c):
+        args = _args(_span(c, m.end() - 1))
+        pos = [a for a in args if not KEYWORD.match(a)]
+        if m.group().startswith("open"):
+            mode = pos[1:2] + [a[k.end():] for a in args if (k := KEYWORD.match(a)) and k.group(1) == "mode"]
+            if mode and not QUOTED.fullmatch(mode[0].strip()):
+                continue
+        texts += pos[:1] + [a[k.end():] for a in args if (k := KEYWORD.match(a)) and k.group(1) in FILE_KEYS]
+        if m.group().startswith(("read_text", "read_bytes")) and c[:m.start()].rstrip().endswith("."):
+            texts.append(_receiver(c, len(c[:m.start()].rstrip()) - 1))
+    for m in COPY.finditer(c):
+        texts += _args(_span(c, m.end() - 1))[:1]
+    return set().union(*(_words(t, lang) for t in texts))
+
+
+def _written_words(c: str, lang: str) -> set[str]:
+    """The names a statement writes to: a write's target, which is its path argument (the first for ggsave(), pdf(),
+    open() and the .to_csv()-like methods, else the second, after the data or a copy's source; or file=, path=,
+    filename=, con= and the like) and the receiver of a .to_csv()-like method; not a name shown or plotted."""
+    out = set()
+    for m in WRITE.finditer(c):
+        args = _args(_span(c, c.index("(", m.start())))
+        pos = [a for a in args if not KEYWORD.match(a)]
+        method, call = m.group().startswith("."), re.match(r"\.?([\w.]+)", m.group()).group(1)
+        if call in ("write_text", "write_bytes") or (call in ("cat", "save") and not method):
+            targets = []                         # the content, or R's objects: the file is file=
+        else:
+            targets = pos[0 if method or call in PATH_FIRST else 1:][:1]
+        targets += [a[k.end():] for a in args if (k := KEYWORD.match(a)) and k.group(1) in WRITE_KEYS]
+        if method:
+            targets.append(_receiver(c, m.start()))
+        out = out.union(*(_words(t, lang) for t in targets))
+    return out
+
+
+def _r_dangling(c: str) -> bool:
+    """An R if (...), for (...), while (...) or else whose body is the next line's statement."""
+    s = re.sub(r"^\}\s*", "", QUOTED.sub('""', c).strip())
+    m = re.match(r"(?:else\s+)?(?:if|for|while)\s*\(", s)
+    return s == "else" or bool(m) and m.end() - 1 + len(_span(s, m.end() - 1)) == len(s)
+
+
+def _r_body(stmts: list, i: int, rest: str) -> tuple[list, set]:
+    """An R function's body: the braces after its parameters (cut at the closing one), or the one statement after;
+    and the lines of the statements at its top level (not under an if, a loop or an else)."""
+    n = stmts[i][0]
+    if not rest.strip():
+        if i + 1 >= len(stmts):
+            return [], set()
+        i += 1
+        n, rest = stmts[i]
+    if not rest.lstrip().startswith("{"):
+        return [(n, rest)], {n}
+    body, top, depth, c, dangling = [], set(), 0, rest, False
+    while True:
+        if depth <= 1 and not dangling:
+            top.add(n)
+        dangling = depth == 1 and _r_dangling(c)
+        for at, ch in enumerate(QUOTED.sub(lambda m: "_" * len(m.group()), c)):
+            depth += (ch == "{") - (ch == "}")
+            if ch == "}" and depth <= 0:         # the closing brace: what the joiner carried past it isn't body
+                return body + [(n, c[:at + 1])], top
+        body.append((n, c))
+        i += 1
+        if i >= len(stmts):
+            return body, top
+        n, c = stmts[i]
+
+
+def _r_defs(f: str, stmts: list) -> list[tuple[str, Helper]]:
+    """The functions an R file defines at a statement's start (name <- function(...))."""
+    out = []
+    for i, (n, c) in enumerate(stmts):
+        if not (m := R_DEF.match(c)):
+            continue
+        span = _span(c, m.end() - 1)
+        params, defaults = [], {}
+        for a in _args(span):
+            k = KEYWORD.match(a)
+            params.append(k.group(1) if k else a.strip())
+            if k:
+                defaults[k.group(1)] = a[k.end():]
+        body, top = _r_body(stmts, i, c[m.end() - 1 + len(span):])
+        out.append((m.group(1), Helper(f, n, "r", params, set(params) - {"..."}, defaults, body, top)))
+    return out
+
+
+def _segment(lines: list[str], node: ast.AST) -> str:
+    """A node's text (ast's columns count UTF-8 bytes); ast.get_source_segment splits the whole file each time."""
+    chunk = "\n".join(lines[node.lineno - 1:node.end_lineno]).encode("utf-8")
+    cut = len(chunk) - len(lines[node.end_lineno - 1].encode("utf-8")) + node.end_col_offset
+    return chunk[node.col_offset:cut].decode("utf-8", errors="replace")
+
+
+def _py_defs(f: str, text: str, stmts: list) -> list[tuple[str, Helper]]:
+    """The functions a Python file defines, at any nesting, by ast (parsed from the text itself: blanking a
+    docstring-only body would leave it unparsable); their bodies are the file's statements (docstrings blanked)
+    from the body's first line to the function's last, split again where a statement runs past either end."""
+    text = text.removeprefix("﻿")
+    if (tree := _parsed(text)) is None:
+        return []
+    raw, starts = lines_of(text), [n for n, _ in stmts]
+    lines, out = _blanked(raw, tree), []
+
+    def split(chunk: list[str], start: int) -> list:
+        return [(n + start - 1, c) for n, c in statements(f, "\n".join(chunk))]
+
+    for node in _blocks(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        a = node.args
+        positional = a.posonlyargs + a.args
+        defaults = {x.arg: _segment(raw, d) for x, d in
+                    [*zip(positional[len(positional) - len(a.defaults):], a.defaults),
+                     *((x, d) for x, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None)]}
+        params, names = [x.arg for x in positional], {x.arg for x in a.args + a.kwonlyargs}
+        if params and params[0] in ("self", "cls"):
+            names.discard(params.pop(0))
+        b, end = node.body[0], node.end_lineno   # b's line is empty when a docstring was blanked
+        k = bisect.bisect_left(starts, b.lineno)
+        k += k < len(starts) and starts[k] == node.lineno      # def f(p): return x, the def line's own statement
+        j = bisect.bisect_right(starts, end)
+        body = stmts[k:j]
+        if k == len(starts) or starts[k] != b.lineno:          # the body starts on the def's (last) line
+            first = lines[b.lineno - 1].encode("utf-8")[b.col_offset:].decode("utf-8", errors="replace")
+            body = split([first, *lines[b.lineno:min(starts[k] - 1 if k < len(starts) else end, end)]],
+                         b.lineno) + body
+        if j > k and (starts[j] - 1 if j < len(starts) else len(lines)) > end:   # carried past the end
+            body = body[:-1] + split(lines[starts[j - 1] - 1:end], starts[j - 1])
+        out.append((node.name, Helper(f, node.lineno, "py", params, names, defaults, body,
+                                      {s.lineno for s in node.body})))
+    return out
+
+
+def reading_helpers(texts: dict[str, str], stmts: dict[str, list], files, base: Helpers | None = None) -> Helpers:
+    """The functions these files define, R and Python, and which of their parameters they read: a parameter in a
+    read call's first or file argument, or passed to another helper's read position (repeated until nothing
+    changes); not one the body writes, or reassigns at its top level from something that doesn't use it.
+    base: helpers already read (the pipeline's), which these files' calls may use too."""
+    defined, defs = defaultdict(set), defaultdict(list)
+    for f in sorted(files):
+        if f.endswith(".py"):
+            found = _py_defs(f, texts[f], stmts[f] if f in stmts else statements(f, without_docstrings(texts[f])))
+        elif f.endswith((".R", ".r")) and f in stmts:
+            found = _r_defs(f, stmts[f])
+        else:
+            continue
+        for name, h in found:
+            defined[f].add(name)
+            defs[(h.lang, name)].append(h)
+    every = [h for hs in defs.values() for h in hs]
+    known = defaultdict(list)                    # what a call may name: these definitions and base's helpers
+    for key, hs in [*(base.by_name.items() if base else []), *defs.items()]:
+        known[key] += hs
+    out = Helpers(known, {**(base.defined if base else {}), **defined}, set(files) | (base.files if base else set()))
+    wanted = {lang: {name for (la, name) in known if la == lang} for lang in ("py", "r")}
+    steps = []                                   # per helper: [(line, names read, calls, (assigned name, uses itself))]
+    for h in every:
+        steps.append([(n, _read_words(c, h.lang), _calls(c, h.lang, wanted[h.lang]),
+                       (m.group(1), m.group(1) in _words(c[m.end():], h.lang)) if (m := ASSIGN.match(c))
+                       else (None, False)) for n, c in h.body])
+        h.written = set().union(*(_written_words(c, h.lang) for _, c in h.body))
+    changed = True
+    while changed:
+        changed = False
+        for h, st in zip(every, steps):
+            params, reads, dropped = set(h.params) | h.names, set(), set()
+            for n, words, calls, (target, keeps) in st:
+                for name, args in calls:
+                    for g in out.of(h.lang, name, h.file, defined[h.file]):
+                        words = words | set().union(*(_words(a, h.lang) for a in _bound(g, args)))
+                reads |= (words & params) - dropped
+                if target in params and not keeps and n in h.top:
+                    dropped.add(target)
+            reads -= h.written | {"..."}
+            if reads != h.reads:
+                h.reads, changed = reads, True
+    out.by_name = {key: [h for h in hs if h.reads] for key, hs in known.items() if any(h.reads for h in hs)}
+    return out
+
+
 def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cleaned: bool = False,
-         stmts: list | None = None) -> Uses:
+         stmts: list | None = None, helpers: Helpers | None = None) -> Uses:
     """The data names one R or Python file reads and writes, with the line each statement starts on.
-    cleaned: docstrings already blanked; stmts: the file's statements, when already split."""
+    cleaned: docstrings already blanked; stmts: the file's statements, when already split; helpers: the pipeline's
+    reading helpers, whose calls read what their read positions are given (the file's own definitions first)."""
     u = Uses()
     if not f.endswith((".R", ".r", ".py")):
         return u
     if stmts is None:
         stmts = statements(f, without_docstrings(text) if f.endswith(".py") and not cleaned else text)
+    lang, own, wanted = _lang(f), set(), set()
+    if helpers is not None:
+        if f not in helpers.files:               # a file outside the pipeline: its own definitions too
+            helpers = reading_helpers({f: text}, {f: stmts}, [f], helpers)
+        own = helpers.defined.get(f, set())
+        wanted = {name for (la, name) in helpers.by_name if la == lang}
 
     def direct(c: str) -> set[str]:
         names = {n for s in literals(c) if (n := data_name(s, root))}
         return names | {n for p in PARAM.findall(c) if p in params and (n := data_name(params[p], root))}
 
+    def through_helpers(c: str, names_of) -> set[str]:
+        out = set()
+        for name, args in (_calls(c, lang, wanted) if wanted else []):
+            for h in helpers.of(lang, name, f, own):
+                for a in _bound(h, args):
+                    out |= names_of(a)
+        return out
+
     held = defaultdict(set)
-    for _, c in stmts:
-        if (m := ASSIGN.match(c)) and (names := direct(c)) and not READ.search(c) and not WRITE.search(c):
+    for _, c in stmts:      # a frame read from a file, directly or by a helper, holds nothing, nor does a definition
+        if (m := ASSIGN.match(c)) and (names := direct(c)) and not READ.search(c) and not WRITE.search(c) \
+                and not R_DEF.match(c) and not through_helpers(c, direct):
             held[m.group(1)] |= names
     used = re.compile(r"(?<![\w.])(" + "|".join(re.escape(v) for v in sorted(held, key=len, reverse=True))
                       + r")(?!\w)") if held else None
@@ -256,11 +696,17 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
     def names_in(c: str, assigned: str | None = None) -> set[str]:
         names = direct(c)
         if used:
-            for v in set(used.findall(c)) - {assigned}:
+            for v in set(used.findall(_unquoted(c))) - {assigned}:
                 names |= held[v]
         return names
 
     written = set()                              # templates a write statement names (resume files read back)
+    direct_reads, helper_reads = set(), defaultdict(list)
+    for h in (h for hs in (helpers.by_name.values() if helpers is not None else []) for h in hs if h.file == f):
+        for p in h.reads & set(h.defaults):      # def load(path=param_path("x")): read at the definition
+            for name in names_in(h.defaults[p]):
+                u.reads[name].append(h.line)
+                helper_reads[name].append(h.line)
     for n, c in stmts:
         target = (m.group(1) if (m := ASSIGN.match(c)) else None)
         names = names_in(c, target)
@@ -271,27 +717,34 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
             read |= names_in(_span(c, m.end() - 1) if c[m.end() - 1] == "(" else c[m.end() - 1:], target)
         for m in COPY.finditer(c):                   # copy(src, dest): the source is read
             read |= names_in(_first_arg(_span(c, m.end() - 1)), target)
-        for name in read:
+        by_helper = through_helpers(c, lambda a: names_in(a, target))
+        direct_reads |= read
+        for name in read | by_helper:
             u.reads[name].append(n)
+        for name in by_helper - read:
+            helper_reads[name].append(n)
         if WRITE.search(c):
-            for name in names - read:
+            for name in names - read - by_helper:
                 if "*" not in name:              # a template can't be a strict write of one file
                     u.writes[name].append(n)
                 else:
                     written.add(name)
                 u.loose[name].append(n)
-        elif not read and not target:            # an assignment only holds its names
+        elif not read and not target:            # an assignment only holds its names; a def line calls nothing
             for m in CALL.finditer(c):
-                if m.group(1) not in NOT_MAKERS and m.group(1).rsplit(".", 1)[-1] not in NOT_MAKERS:
-                    for name in names_in(_span(c, m.end() - 1), target):
+                if m.group(1) not in NOT_MAKERS and m.group(1).rsplit(".", 1)[-1] not in NOT_MAKERS \
+                        and not DEF_BEFORE.search(c[:m.start()]):
+                    for name in names_in(_span(c, m.end() - 1), target) - by_helper:
                         u.loose[name].append(n)
     for n, c in stmts:                           # a param's name in a string: param_path(key) over a list of keys
         if not READ.search(c):
             for s in set(literals(c)) - set(PARAM.findall(c)):
                 if s in params and (name := data_name(params[s], root)):
                     u.loose[name].append(n)
-    for name in list(u.loose):                   # a file doesn't make what it reads, unless it writes it
-        if name not in u.writes and name not in written and any(same(name, r) for r in u.reads):
+    for name in list(u.loose):    # a file doesn't make what it reads, unless it writes it; a read through a helper
+        first = min(u.loose[name])  # counts only before the make (not a checksum of the file's own output)
+        if name not in u.writes and name not in written and (any(same(name, r) for r in direct_reads) or any(
+                same(name, r) and min(at) <= first for r, at in helper_reads.items())):
             del u.loose[name]
     return u
 
@@ -320,6 +773,7 @@ class Graph:
     uses: dict        # file -> Uses
     cls: dict         # file -> class
     stmts: dict       # file -> statements (R and Python files)
+    helpers: Helpers | None = None    # the pipeline's reading helpers, for a file read later (the gate's)
 
 
 def graph(texts: dict[str, str], starts: list[str], library: list[str], params: dict[str, str],
@@ -329,8 +783,9 @@ def graph(texts: dict[str, str], starts: list[str], library: list[str], params: 
     run = follow(clean, starts, library, numbers, cleaned=True)
     keep = [f for f in clean if f.endswith((".R", ".r", ".py")) and (not only_run or f in run)]
     stmts = {f: statements(f, clean[f]) for f in keep}
-    return Graph(run, {f: uses(f, clean[f], params, root, True, stmts[f]) for f in keep},
-                 {f: classify(f, library) for f in texts}, stmts)
+    helpers = reading_helpers(texts, stmts, run)
+    return Graph(run, {f: uses(f, texts[f], params, root, False, stmts[f], helpers) for f in keep},
+                 {f: classify(f, library) for f in texts}, stmts, helpers)
 
 
 def readers_of(g: Graph) -> dict[str, list]:

@@ -82,7 +82,6 @@ CHARACTER_ONLY = re.compile(r"character\.only\s*=\s*(?:TRUE|T)\b")   # library(p
 NAMESPACE = re.compile(r"(?<![\w.:])([A-Za-z][\w.]*):::?(?=[A-Za-z.`])")
 BASE_R = {"base", "stats", "utils", "methods", "graphics", "grDevices", "datasets", "tools", "parallel", "compiler",
           "grid", "splines", "stats4", "tcltk"}
-PY_IMPORT = re.compile(r"^\s*(?:from\s+([A-Za-z_]\w*)[\w.]*\s+import\b|import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*))")
 GIT_CALL = re.compile(r"""system2?\s*\(\s*["']git\b|["']git["']\s*[,\])]|(?:^|[;&|(`]\s*)git\s+[a-z]""")
 ENV_FILES = ("renv.lock", ".Rprofile", "pyproject.toml", "uv.lock", ".python-version", ".gitignore", ".renvignore",
              ".Rbuildignore", "DESCRIPTION", "NAMESPACE", ".gitattributes")
@@ -668,16 +667,26 @@ def contents(ctx: Ctx, out: Audit) -> None:
                                        "nothing out: check its spelling (and, for a non-ASCII name, its Unicode form)")
         before = now
     for f in ctx.run:
-        if f in ctx.head and (rule := left_out(f, ctx)):
+        if f in ctx.head and (rule := left_out(f, ctx)) and not ok_file(ctx, f):
             out.lines[CONTENTS].append(f"{f}: run by the pipeline, but the package leaves it out ({rule}): move "
                                        "it out of there, or change release_exclude:")
     seen = set()
     for name, at in pipeline.readers_of(ctx.g).items():
+        at = sorted((f, n) for f, n in at if not ctx.cleared(f, n))
+        if not at:
+            continue
         rel = pipeline.resolve(ctx.project, at[0][0], name)
-        if rel in ctx.head and rel not in seen and (rule := left_out(rel, ctx)):
+        if rel in ctx.head and rel not in seen and (rule := left_out(rel, ctx)) and not ok_file(ctx, rel, name):
             seen.add(rel)
             out.lines[CONTENTS].append(f"{rel}: read by {at[0][0]}:{at[0][1]}, but the package leaves it out "
                                        f"({rule}): move it, or change release_exclude:")
+
+
+def ok_file(ctx: Ctx, rel: str, name: str | None = None) -> bool:
+    """release_ok: clears a file: by its path, by the name the code writes, or by a path that ends it (as a run-all
+    names a step from its own folder)."""
+    keys = {k.removeprefix("./") for k in ctx.ok}
+    return name in ctx.ok or any(rel == k or rel.endswith("/" + k) for k in keys if k)
 
 
 # --- 6: the environment -------------------------------------------------------------------------------------------
@@ -729,11 +738,11 @@ def environment(ctx: Ctx, out: Audit) -> None:
     ours |= set(ctx.cfg.get("packages", {}).values())
     third: dict[str, tuple] = {}
     for f in py_files:
-        for n, line in enumerate(lines_of(pipeline.without_docstrings(ctx.texts[f])), 1):
-            if not (m := PY_IMPORT.match(line)) or ctx.cleared(f, n):
+        for n, c in ctx.g.stmts.get(f, []):
+            if ctx.cleared(f, n):
                 continue
-            mods = [m.group(1)] if m.group(1) else [x.strip().split(".")[0] for x in m.group(2).split(",")]
-            for mod in mods:
+            for name, _ in pipeline.py_imports(c):          # a relative import (.m) gives "", skipped
+                mod = name.split(".")[0]
                 if mod and mod not in sys.stdlib_module_names and mod not in ours and mod != "__future__":
                     third.setdefault(mod, (f, n))
     if not third:

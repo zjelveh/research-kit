@@ -205,7 +205,7 @@ def parse_python(text: str) -> ast.Module | None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
             return ast.parse(text.removeprefix("\ufeff"))
-    except (SyntaxError, ValueError, RecursionError):    # nested past the parser's own limit counts as unparsable
+    except (SyntaxError, ValueError, RecursionError, MemoryError):   # nested past the parser's limit: unparsable
         return None
 
 

@@ -253,3 +253,247 @@ def test_an_import_matching_several_modules_prefers_the_one_beside_the_importer_
     assert follow(files, ["analysis/run.py"], library=["analysis/lib"]) >= {"analysis/run.py", "analysis/lib/helpers.py"}
     assert "other/helpers.py" not in follow(files, ["analysis/run.py"], library=["analysis/lib"])
     assert follow({"a/x.py": "import m\n", "b/m.py": "", "c/m.py": ""}, ["a/x.py"]) == {"a/x.py", "b/m.py", "c/m.py"}
+
+
+# --- shell paths, bare names and modules -----------------------------------------------------------------------
+
+def test_a_shell_path_gives_no_bare_names_from_its_folders():
+    files = {"a/run.sh": "run_one py data_prep/check_inputs.py\n", "a/data_prep/check_inputs.py": "",
+             "x/data_prep.py": "", "y/check_inputs.py": ""}
+    assert follow(files, ["a/run.sh"]) == {"a/run.sh", "a/data_prep/check_inputs.py"}
+
+
+def test_a_shell_path_is_resolved_from_its_folder_and_up():
+    files = {"a/b/run.sh": "for m in \\\n  ../../m/x.py \\\n  sub/y.py ; do run_one py \"$m\"; done\n",
+             "m/x.py": "", "a/sub/y.py": "", "other/sub/y.py": ""}
+    assert follow(files, ["a/b/run.sh"]) == {"a/b/run.sh", "m/x.py", "a/sub/y.py"}
+
+
+def test_a_shell_line_reaches_bare_names_a_variables_path_and_a_module():
+    files = {"run.sh": ('pool_run py est/ \\\n  run_a \\\n  run_b\nrun_py "$SRC"/clean_data\n'
+                        'python "$(dirname "$0")/beside.py"\npython -m pkg.module\ncat results.csv\n'),
+             "est/run_a.py": "", "est/run_b.py": "", "s/clean_data.py": "", "beside.py": "", "s/beside.py": "",
+             "pkg/module.py": "", "other/module.py": "", "q/results.py": ""}
+    assert follow(files, ["run.sh"]) == {"run.sh", "est/run_a.py", "est/run_b.py", "s/clean_data.py",
+                                         "beside.py", "pkg/module.py"}
+
+
+def test_a_variables_path_is_resolved_like_a_step_and_never_reaches_an_archived_copy():
+    files = {"run.sh": 'python "$SRC"/main.py\n', "main.py": "", "other/main.py": "",
+             "a/run.sh": 'python "$SRC"/step.py\n', "src/step.py": "", "analysis/archive/step.py": "import helper\n",
+             "analysis/archive/helper.py": ""}
+    assert follow(files, ["run.sh"]) == {"run.sh", "main.py"}
+    assert follow(files, ["a/run.sh"]) == {"a/run.sh", "src/step.py"}
+
+
+def test_a_module_needs_python_and_cd_or_a_folders_path_reach_nothing():
+    files = {"run.sh": ('git commit -m update\n"$PY" -u -m pkg.mod\nuv run --frozen python3 -m tools.check\n'
+                        'cd modeling/prediction\npython run.py --outdir analysis/tables\n'),
+             "update.py": "", "pkg/mod.py": "", "tools/check.py": "", "modeling/prediction/run.py": "",
+             "prediction.py": "", "tables.py": "", "analysis/tables/make.py": ""}
+    assert follow(files, ["run.sh"]) == {"run.sh", "pkg/mod.py", "tools/check.py", "modeling/prediction/run.py"}
+
+
+@pytest.mark.parametrize("line", ['"$VENV/bin/python" -m pkg.module', "$ROOT/.venv/bin/python -m pkg.module",
+                                  "python -X dev -m pkg.module", "python -W ignore -m pkg.module",
+                                  "$(which python) -m pkg.module", "${VENV}/bin/python3.11 -B -m pkg.module"])
+def test_a_module_after_any_python_and_its_options(line):
+    files = {"run.sh": line + "\npython -u script.py -m model\n", "pkg/module.py": "", "script.py": "",
+             "model.py": ""}
+    assert follow(files, ["run.sh"]) == {"run.sh", "pkg/module.py", "script.py"}
+
+
+def test_a_folders_name_is_skipped_only_where_the_path_is_that_folder():
+    files = {"analysis/run.sh": 'run_py "$SRC"/prediction\nrun_py "$SRC"/modeling\n', "analysis/prediction.py": "",
+             "modeling/prediction/__init__.py": "", "modeling/fit.py": "", "modeling.py": ""}
+    assert follow(files, ["analysis/run.sh"]) == {"analysis/run.sh", "analysis/prediction.py"}
+
+
+# --- Python imports (§2) ----------------------------------------------------------------------------------------
+
+def test_imports_with_as_star_semicolons_and_continuations():
+    files = {"run_all.py": ("import va06 as v6, va09 as v9\nfrom lib import helpers as h\nfrom p import *\n"
+                            "sys.path.insert(0, 'x;y'); import semi as s\nimport cont, \\\n    cont2\n"),
+             "va06.py": "", "va09.py": "", "lib/helpers.py": "", "p/__init__.py": "", "semi.py": "", "cont.py": "",
+             "cont2.py": "", "lib/other.py": ""}
+    assert follow(files, ["run_all.py"]) == {"run_all.py", "va06.py", "va09.py", "lib/helpers.py", "p/__init__.py",
+                                             "semi.py", "cont.py", "cont2.py"}
+
+
+def test_relative_imports_resolve_from_the_importers_folder():
+    files = {"a/b/run.py": ("from . import m\nfrom . import (n1, n2)\nfrom .mm import f\nfrom ..up import g\n"
+                            "from ....gone import z\n"),
+             "a/b/__init__.py": "", "a/b/m.py": "", "a/b/n1.py": "", "a/b/n2/__init__.py": "", "a/b/mm.py": "",
+             "a/b/mm/f.py": "", "a/up.py": "", "gone.py": "", "x/m.py": "", "a/b.py": ""}
+    assert follow(files, ["a/b/run.py"]) == {"a/b/run.py", "a/b/__init__.py", "a/b/m.py", "a/b/n1.py",
+                                             "a/b/n2/__init__.py", "a/b/mm.py", "a/b/mm/f.py", "a/up.py"}
+
+
+def test_py_imports():
+    assert pipeline.py_imports("import numpy as np, pandas as pd") == [("numpy", []), ("pandas", [])]
+    assert pipeline.py_imports("x(); from p.q import m as r, s") == [("p.q", ["m", "s"])]
+    assert pipeline.py_imports("from .. import (a,  b)") == [("..", ["a", "b"])]
+    assert pipeline.py_imports('print("import x; import y")') == []
+
+
+# --- reads through a helper's parameter (§4) -----------------------------------------------------------------------
+
+def helper_uses(text, f="a.py", params=None, more=None):
+    """uses() of one file, with the helpers the files (it and more) define."""
+    files = {f: text, **(more or {})}
+    clean = {g: pipeline.without_docstrings(t) if g.endswith(".py") else t for g, t in files.items()}
+    stmts = {g: pipeline.statements(g, clean[g]) for g in files}
+    helpers = pipeline.reading_helpers(files, stmts, set(files))
+    u = pipeline.uses(f, text, params or {}, None, False, stmts[f], helpers)
+    return dict(u.reads), dict(u.writes), dict(u.loose)
+
+
+def test_a_helper_reading_its_parameter_makes_its_callers_name_a_read():
+    text = ('class Stale(Exception):\n    """A docstring alone: blanked, the file wouldn\'t parse."""\n\n'
+            'def frozen_row_order(df, path, label):\n    """Rows in the frozen order."""\n'
+            '    order = pd.read_feather(path)\n    return df.loc[order.i]\n\n'
+            'def predictions(df):\n    return frozen_row_order(df, param_path("trainer_row_order_file"), "trainer")\n')
+    reads, writes, loose = helper_uses(text, params={"trainer_row_order_file": "out/rows.feather"})
+    assert reads == {"out/rows.feather": [10]} and writes == {} and loose == {}
+
+
+def test_helper_calls_by_keyword_on_a_method_and_with_a_one_line_def():
+    text = ('def get_frame(n, path):\n    return pd.read_csv(path)\n\n'
+            'class Store:\n    def get(self, path):\n        return pd.read_parquet(path)\n\n'
+            'def raw(p): return Path(p).read_text()\n\n'
+            'get_frame(3, path="k.csv")\nstore.get("m.parquet")\nraw("r.json")\n')
+    assert helper_uses(text)[0] == {"k.csv": [10], "m.parquet": [11], "r.json": [12]}
+
+
+def test_r_helpers_braced_or_not_and_a_positional_after_a_named_argument():
+    text = ('load_it <- function(n, path) {\n  x <- readRDS(path)\n  x\n}\n'
+            'get2 = function(file) read.csv(file = file)\n'
+            'load_it(n = 3, "x.rds")\nlib::get2("y.csv")\nobj$get2("z.csv")\n'
+            'lapply(xs, FUN = function(p) read.csv(p))\nFUN("w.csv")\n')
+    reads, _, loose = helper_uses(text, f="a.R")
+    assert reads == {"x.rds": [6], "y.csv": [7], "z.csv": [8]} and loose == {"w.csv": [10]}
+
+
+def test_a_helper_through_a_helper_and_option_arguments():
+    text = ('def a(p, columns):\n    return pd.read_csv(p, columns=columns)\n'
+            'def b(q, cols):\n    return a(q, columns=cols)\n'
+            'b("x.csv", "y.csv")\na("z.csv", columns="c.csv")\n')
+    reads, _, loose = helper_uses(text)
+    assert reads == {"x.csv": [5], "z.csv": [6]} and set(loose) == {"y.csv", "c.csv"}
+
+
+def test_a_helper_that_writes_or_replaces_its_parameter_doesnt_read_it():
+    text = ('def write_out(df, path):\n    df.to_csv(path)\n    return sha(open(path, "rb").read())\n'
+            'def kept(path):\n    path = Path(path)\n    return pd.read_csv(path)\n'
+            'write_out(df, "out.csv")\nkept("k.csv")\nfixed("f.csv")\n')
+    reads, _, loose = helper_uses(text, more={"lib.py": 'def fixed(path):\n    path = "z.csv"\n'
+                                                        '    return pd.read_csv(path)\n'})
+    assert reads == {"k.csv": [8]} and set(loose) == {"out.csv", "f.csv"}
+
+
+def test_a_statements_other_names_keep_the_loose_write():          # write_tex(csv_table(...), ...)
+    reads, writes, loose = helper_uses('write_tex(csv_table(param_path("x_csv"), 3), param_path("x_tex"))\n',
+                                       params={"x_csv": "t/x.csv", "x_tex": "t/x.tex"},
+                                       more={"lib.py": "def csv_table(path, digits):\n    return pd.read_csv(path)\n"})
+    assert reads == {"t/x.csv": [1]} and writes == {} and loose == {"t/x.tex": [1]}
+
+
+def test_the_calling_files_own_definition_comes_first():
+    lib = {"lib.py": "def get_frame(path):\n    return pd.read_csv(path)\n"}
+    assert helper_uses('def get_frame(p):\n    return p\nget_frame("x.csv")\n', more=lib)[0] == {}
+    assert helper_uses('get_frame("x.csv")\n', more=lib)[0] == {"x.csv": [1]}
+    assert helper_uses('get_frame("x.csv")\n', more={"lib.R": "get_frame <- function(p) read.csv(p)\n"})[0] == {}
+
+
+def test_a_read_positions_default_is_read_at_the_definition_and_a_frame_holds_nothing():
+    text = ('def get_frame(path=param_path("x")):\n    return pd.read_csv(path)\n'
+            'df = get_frame(param_path("y"))\ndf.to_csv(param_path("z"))\n')
+    reads, writes, _ = helper_uses(text, params={"x": "d/x.csv", "y": "d/y.csv", "z": "d/z.csv"})
+    assert reads == {"d/x.csv": [1], "d/y.csv": [3]} and writes == {"d/z.csv": [4]}
+
+
+def test_a_held_name_counts_only_outside_strings_and_inside_braces():
+    reads, writes, _ = uses('s <- "keep.csv"\nwrite.csv(d, sprintf("flow_%s.csv", mode))\n'
+                            'x <- read.csv(glue("{s}"))\n', f="a.R")
+    assert writes == {} and reads == {"keep.csv": [3]}
+
+
+def test_uses_without_helpers_reads_no_call_as_a_read():
+    reads, _, loose = uses('def get_frame(p):\n    return pd.read_csv(p)\nget_frame("x.csv")\n')
+    assert reads == {} and loose == {"x.csv": [3]}
+
+
+def test_a_file_that_makes_a_file_and_then_reads_it_still_makes_it():
+    lib = {"lib.py": 'def sha_file(p):\n    return hashlib.sha256(open(p, "rb").read()).hexdigest()\n'}
+    reads, _, loose = helper_uses('emit_table(df, "out/t.csv")\nmanifest = {"t": sha_file("out/t.csv")}\n', more=lib)
+    assert reads == {"out/t.csv": [2]} and loose == {"out/t.csv": [1]}
+    reads, _, loose = helper_uses('x = sha_file("out/t.csv")\nemit_table(df, "out/t.csv")\n', more=lib)
+    assert reads == {"out/t.csv": [1]} and loose == {}      # read first: taken as the file's input
+
+
+def test_an_open_that_writes_or_may_write_doesnt_make_a_reader():
+    text = ('def write_rows(path, rows):\n    with open(path, "wt") as fh:\n        fh.writelines(rows)\n'
+            'def dump(path, mode):\n    with open(path, mode) as fh:\n        fh.write("x")\n'
+            'def peek(path):\n    with open(path, mode="r") as fh:\n        return fh.read()\n'
+            'write_rows("out/a.csv", rows)\ndump("out/b.csv", "w")\npeek("in/c.csv")\n')
+    reads, _, loose = helper_uses(text)
+    assert reads == {"in/c.csv": [12]} and set(loose) == {"out/a.csv", "out/b.csv"}
+
+
+def test_a_copys_source_is_read_and_its_destination_isnt():
+    reads, _, loose = helper_uses('stage("in/a.csv", "out/a.csv")\n',
+                                  more={"lib.py": "def stage(src, dst):\n    shutil.copy(src, dst)\n"})
+    assert reads == {"in/a.csv": [1]} and loose == {"out/a.csv": [1]}
+    reads, _, loose = helper_uses('stage("in/a.csv", "out/a.csv")\n', f="a.R",
+                                  more={"lib.R": "stage <- function(from, to) file.copy(from, to)\n"})
+    assert reads == {"in/a.csv": [1]} and loose == {"out/a.csv": [1]}
+
+
+def test_only_a_writes_target_is_written():
+    text = ('plot_it <- function(path, out) {\n  d <- read.csv(path)\n  cat("reading", path, file = stderr())\n'
+            '  ggsave(out, ggplot(d) + ggtitle(path))\n}\n'
+            'save_hash <- function(df, path) {\n  fwrite(df, path)\n  digest(fread(path))\n}\n'
+            'plot_it("x.csv", "fig.pdf")\nsave_hash(d, "out.csv")\n')
+    reads, _, loose = helper_uses(text, f="a.R")
+    assert reads == {"x.csv": [10]} and set(loose) == {"fig.pdf", "out.csv"}
+
+
+def test_a_reassignment_inside_an_if_keeps_the_read_position():
+    text = ('def get_data(path=None):\n    if path is None:\n        path = "d.csv"\n    return pd.read_csv(path)\n'
+            'get_data("x.csv")\n')
+    assert helper_uses(text)[:3:2] == ({"d.csv": [4], "x.csv": [5]}, {})     # the def line makes nothing
+    text = ('load_it <- function(path = NULL) {\n  if (is.null(path)) {\n    path <- param_path("d")\n  }\n'
+            '  read.csv(path)\n}\nload_it("x.csv")\n')
+    assert helper_uses(text, f="a.R", params={"d": "d.csv"})[0]["x.csv"] == [7]
+
+
+def test_an_unbraced_r_if_keeps_the_read_position():
+    text = ('load_it <- function(path = NULL) {\n  if (is.null(path))\n    path <- "d.csv"\n  read.csv(path)\n}\n'
+            'load_it("x.csv")\n')
+    assert helper_uses(text, f="a.R")[0]["x.csv"] == [6]
+
+
+def test_a_statement_carried_past_a_functions_end_is_cut_there():
+    pad = "\n" * 30                              # the joiner stops after 30 lines
+    text = ('def a(path):\n    sql = """\n    SELECT (x\n    """\n    return path\n'
+            'def b(path):\n    return pd.read_csv(path)\n' + pad + 'a("x.csv")\nb("y.csv")\n')
+    reads, _, loose = helper_uses(text)
+    assert reads == {"y.csv": [39]} and loose == {"x.csv": [38]}
+    text = ('a <- function(path) {\n  msg <- "open (\n  "\n  path\n}\n'
+            'b <- function(path) read.csv(path)\n' + pad + 'a("x.csv")\n')
+    reads, _, loose = helper_uses(text, f="a.R")
+    assert reads == {} and loose == {"x.csv": [37]}
+
+
+def test_an_r_definition_holds_no_names():
+    text = ('get_frame <- function(path = param_path("x")) {\n  read.csv(path)\n}\n'
+            'write.csv(get_frame(), "out.csv")\n')
+    reads, writes, _ = helper_uses(text, f="a.R", params={"x": "d/x.csv"})
+    assert reads == {"d/x.csv": [1]} and writes == {"out.csv": [4]}
+
+
+@pytest.mark.parametrize("text", ["x = " + "-" * 100000 + "1\n", "x = " + "+".join(["1"] * 100000) + "\n",
+                                  'def f(p):\r    """Lone carriage returns."""\r    return pd.read_csv(p)\r'])
+def test_a_file_python_cant_parse_or_count_like_git_has_no_helpers(text):
+    assert pipeline.without_docstrings(text) == text
+    assert pipeline.reading_helpers({"a.py": text}, {}, ["a.py"]).by_name == {}

@@ -227,11 +227,50 @@ def test_a_pipeline_file_the_package_would_leave_out(tmp_path):
     assert any(line.startswith("analysis/keep_me.py") and "release_exclude:" in line for line in found)
 
 
+def test_release_ok_clears_a_contents_line_by_path_or_name_and_release_ok_lines_clear_readers(tmp_path):
+    steps = '"analysis/scratch/a.py", "scratch/b.py", "analysis/scratch/c.py", '
+    reads = ('x = open("scratch/a.csv").read()\ny = open("scratch/b.csv").read()\n'
+             'z = open("scratch/c.csv").read()  # release-ok: the 2024 sample\n')
+    code = {"analysis/run_all.py": RUN_ALL.replace('"analysis/make_fig.py", ', '"analysis/make_fig.py", ' + steps),
+            "analysis/make_table.py": MAKE_TABLE + reads,
+            "analysis/make_fig.py": MAKE_FIG + 'w = open("scratch/c.csv").read()\n',
+            **{f"analysis/scratch/{x}.py": "pass\n" for x in "abc"},
+            **{f"analysis/scratch/{x}.csv": "x\n" for x in "abc"}}
+    ok = ("release_ok:\n  analysis/scratch/a.py: run once\n  scratch/b.py: run once\n"
+          "  analysis/scratch/a.csv: the 2024 sample\n  scratch/b.csv: the 2024 sample\n")
+    found = lines(audit(project(tmp_path, code=code, config=PY_CONFIG + ok))[0], release.CONTENTS)
+    assert found == [
+        "analysis/scratch/c.py: run by the pipeline, but the package leaves it out (scratch/, an explore folder): "
+        "move it out of there, or change release_exclude:",
+        "analysis/scratch/c.csv: read by analysis/make_fig.py:4, but the package leaves it out (scratch/, an explore "
+        "folder): move it, or change release_exclude:"]
+
+
+def test_release_ok_clears_a_read_by_the_name_the_code_writes(tmp_path):
+    code = {"analysis/run_all.py": RUN_ALL.replace('"analysis/make_fig.py", ', '"analysis/make_fig.py", '
+                                                   '"analysis/sub/r.py", '),
+            "analysis/sub/r.py": 'x = open("../scratch/d.csv").read()\n', "analysis/scratch/d.csv": "x\n"}
+    found = lines(audit(project(tmp_path / "a", code=code))[0], release.CONTENTS)
+    assert found == ["analysis/scratch/d.csv: read by analysis/sub/r.py:1, but the package leaves it out (scratch/, "
+                     "an explore folder): move it, or change release_exclude:"]
+    p = project(tmp_path / "b", code=code, config=PY_CONFIG + "release_ok:\n  ../scratch/d.csv: the 2024 sample\n")
+    assert lines(audit(p)[0], release.CONTENTS) == []      # not a path that ends the file's: the name itself
+
+
 # --- 6. the environment ---------------------------------------------------------------------------------------------
 def test_python_imports_with_nothing_locked(tmp_path):
     p = project(tmp_path, code={"uv.lock": UV_LOCK.split("\n\n[[package]]\nname = \"matplotlib\"")[0] + "\n"})
     env = lines(audit(p)[0], release.ENV)
     assert len(env) == 1 and "matplotlib" in env[0] and "locks no package other than the project's own" in env[0]
+
+
+def test_python_imports_with_as_semicolons_and_continuations_are_all_seen(tmp_path):
+    code = {"uv.lock": UV_LOCK.split("\n\n[[package]]\nname = \"matplotlib\"")[0] + "\n",
+            "analysis/make_fig.py": ("import numpy as np, pandas as pd\nimport os; import scipy.stats as st\n"
+                                     "import json, \\\n    polars\nfrom . import helpers\nfrom .x import y\n"
+                                     'plt.savefig("paper/figures/fig.pdf")\n')}
+    [env] = lines(audit(project(tmp_path, code=code))[0], release.ENV)
+    assert "(numpy, pandas, polars, scipy; first at analysis/make_fig.py:1)" in env
 
 
 def test_r_packages_outside_renv_lock_and_unfetchable_sources(tmp_path):

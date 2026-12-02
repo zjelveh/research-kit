@@ -155,3 +155,17 @@ def test_a_hand_written_frozen_path_must_be_the_file(project, capsys):
     git(project, "add", "analysis/frozen.yml")
     git(project, "rm", "-q", "analysis/freeze_es.py")
     assert len(gate(project, capsys)[1]) == 1
+
+
+def test_a_leaving_script_that_reads_through_a_helper_doesnt_make_the_input(project, capsys):
+    write(project / "analysis" / "loaders.py", "def load_frame(p):\n    return pd.read_csv(p)\n")
+    write(project / "analysis" / "make_fig.py", FIG + 'from loaders import load_frame\ndf = load_frame("data/raw.csv")\n')
+    write(project / "analysis" / "old_a.py", 'from loaders import load_frame\n'
+                                             'load_frame("data/raw.csv").to_csv("out/a.csv")\n')
+    write(project / "analysis" / "old_b.py", 'def get(p):\n    return pd.read_csv(p)\n\n'
+                                             'get("data/raw.csv").to_csv("out/b.csv")\n')
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "helpers")
+    make_run_all_run_make_other(project)
+    git(project, "rm", "-q", "analysis/old_a.py", "analysis/old_b.py")
+    assert gate(project, capsys)[1] == []

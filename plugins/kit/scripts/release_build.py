@@ -358,7 +358,8 @@ def part_programs(ctx: release.Ctx) -> str:
             out.append("  (its steps aren't read by the kit)" if not ra.endswith(pipeline.CODE) else "  (no step)")
         for i, s in enumerate(steps, 1):
             what = {"check": " (checks the inputs)", "numbers": " (writes numbers.tex)"}.get(s.role, "")
-            out.append(f"  {i}. `{s.path}`{what}")
+            gone = s.path not in ctx.head or bool(release.left_out(s.path, ctx))   # cleared by release_ok:
+            out.append(f"  {i}. `{s.path}`{what}" + (" (not in the package)" if gone else ""))
             named.add(s.path)
     lib = tuple(x.rstrip("/") + "/" for x in ctx.library)
     also = sorted(f for f in ctx.run if f not in named and f not in ctx.starts and f not in READER_FILES
