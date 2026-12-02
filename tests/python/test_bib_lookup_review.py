@@ -233,7 +233,8 @@ def test_short_main_titles_from_a_search_do_not_agree(entry, record):
 # --- I9: venues --------------------------------------------------------------------------------------------------
 def test_a_newspaper_source_is_not_a_known_venue(tmp_path, capsys, online):
     net = online(Net(sources={"The New York Times": [{"display_name": "The New York Times", "type": "other"}],
-                              "Criminology": [{"display_name": "Criminology", "type": "journal"}]}))
+                              "Criminology": [{"display_name": "Criminology", "type": "journal",
+                                               "id": "https://openalex.org/S2"}]}))
     bib = "@article{nyt, author = {Doe, Jane}, title = {Crime Falls}, journal = {The New York Times}, year = {2019}}\n" \
           "@article{cr, author = {Doe, Jane}, title = {Crime Rises}, journal = {Criminology}, year = {2019}}\n"
     code, out, _ = run(project(tmp_path, bib), capsys)
@@ -263,6 +264,33 @@ def test_a_rate_limit_and_a_refused_key_say_so(tmp_path, capsys, online, monkeyp
     online(Net(status={"api.openalex.org": 401}))
     code, out, _ = run(project(tmp_path / "b", EVERY_VERDICT), capsys)
     assert code == 2 and "lookup: OpenAlex refused the API key (401); check OPENALEX_API_KEY" in out.splitlines()
+
+
+BUDGET_429 = ('{"error":"Rate limit exceeded","message":"Insufficient budget. This request has no API key, so it '
+              'counts against the free daily budget shared by everyone on your network\'s IP address"}')
+
+
+def test_a_spent_daily_budget_is_named_and_not_retried(tmp_path, capsys, online, monkeypatch):
+    """OpenAlex's 429 for a spent daily budget (seen live, 2026-12-02): no retries, and the line says what to do."""
+    calls = []
+
+    def net(url, params, headers):
+        calls.append(url)
+        return (429, BUDGET_429) if "openalex" in url else (200, "")
+    online(net)
+    code, out, _ = run(project(tmp_path, EVERY_VERDICT), capsys)
+    lines = out.splitlines()
+    assert code == 2 and sum("openalex" in c for c in calls) == 1       # one request, then the host is down
+    assert "unchecked: good: OpenAlex's free daily budget for this network is used up (it resets at midnight UTC)" \
+        in lines
+    assert any(ln.startswith("lookup: 5 entries unchecked: OpenAlex's free daily budget for this network is used up")
+               and "set OPENALEX_API_KEY to a free key of your own" in ln and "help.openalex.org" in ln for ln in lines)
+    monkeypatch.setenv("OPENALEX_API_KEY", "k-1")
+    calls.clear()
+    code, out, _ = run(project(tmp_path / "b", EVERY_VERDICT), capsys)
+    assert code == 2 and any("OpenAlex's daily budget for OPENALEX_API_KEY is used up" in ln
+                             and "rerun after the reset" in ln for ln in out.splitlines())
+    assert "k-1" not in out                                               # the key is never printed
 
 
 def test_refresh_of_a_key_that_is_not_cited_warns(tmp_path, capsys, online):

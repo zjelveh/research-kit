@@ -53,12 +53,14 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 
 ## Reference lookup (`check_bib.py --lookup`)
 
-- **Thin coverage.** OpenAlex covers working papers, reports, books, data and law thinly, so a correct entry of those kinds is often `not confirmed`; open its URL or DOI.
+- **Thin coverage.** OpenAlex covers working papers, reports, books, data and law thinly, so a correct entry of those kinds is often `not confirmed`; open its URL or DOI. A journal that registers no DOIs, or none in the entry's year, is `OpenAlex covers <venue> only in part`, never `not found`. A journal counts as covered in a year when OpenAlex holds any of its works with a DOI that year, so an issue it misses in a covered year can still give `not found`.
+- **Record authors.** A record author that names no one (Editors, Anonymous, Unknown) is ignored, and through a DOI a record with the entry's title and year but other authors is `partial`, so a wrong first author on an entry with a correct DOI is reported but doesn't fail the check.
 - **Wrong matches.** Two works that share a main title, first author and year can verify against each other. The lenient author rule (any word of the first author's surname) can also accept a wrong author with a common surname. A name written without a comma matches on any word but its first, and on its first word when that is a record author's last word; one of four or more words is taken as an institution and not compared; and a two-word name ending in Banks, Board, Center or Office is read as a person ("Carter Center" too).
 - **Languages.** Non-English titles match less well.
 - **Two readers of the `.bib`.** `check_bib.py` finds keys with a simple pattern and the lookup with a fuller parser; an entry the first reads but the second can't parse shows as `unchecked: <key>: could not read the entry`.
 - **Stale verdicts.** Cached verdicts last up to 180 days, so a record corrected upstream needs `--refresh`.
 - **Visibility.** OpenAlex and arXiv see the machine's IP address alongside the list of titles, which together describe the paper's topic. Nothing from the draft is sent, and private entries (`@unpublished`, a mimeo, a draft) are never looked up.
+- **OpenAlex's daily budget.** Without a key, OpenAlex gives a small free budget a day, shared by everyone on the same network address (a university's network shares one). When it runs out, the lookup stops asking, names it, and exits 2; the cache keeps what finished. A free key of your own (help.openalex.org/api/authentication), set as `OPENALEX_API_KEY` in the environment, has its own budget.
 
 ## Scaffold (`scaffold.py`)
 

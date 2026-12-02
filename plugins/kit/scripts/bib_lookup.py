@@ -52,9 +52,13 @@ PAUSE_S = {OPENALEX_HOST: 0.25, ARXIV_HOST: 3.0}  # OpenAlex's polite spacing; a
 REQUEST_TIMEOUT_S = 10
 BACKOFF_S = (2.0, 5.0)        # the waits before the two retries of a 429 or 5xx (a network error: the first, once)
 FAILS_DOWN = 2                # failed requests in a row after which a host isn't asked again in the run
-RULES_VERSION = 3             # raise whenever judge() or the verdicts change: older cache files are then ignored
+BUDGET_FREE = "OpenAlex's free daily budget for this network is used up (it resets at midnight UTC)"
+BUDGET_KEY = "OpenAlex's daily budget for OPENALEX_API_KEY is used up (it resets at midnight UTC)"
+KEY_HELP = "https://help.openalex.org/api/authentication/"
+RULES_VERSION = 4             # raise whenever judge() or the verdicts change: older cache files are then ignored
 KEEP_DAYS = {"verified": 180, "partial": 180, "mismatch": 180, "not found": 14, "not confirmed": 14,
-             "known": 180, "unknown": 14}  # the last two: a venue's source lookup
+             "known": 180, "unknown": 14,        # a venue's source lookup
+             "covered": 180, "uncovered": 14}    # a venue's works with a DOI in a year: some, or none
 INDEXED_TYPES = {"article", "inproceedings", "conference"}
 MISSES = ("not found", "not confirmed")
 ORDER = ("mismatch", "not found", "not confirmed", "partial", "unchecked", "not looked up")
@@ -74,6 +78,10 @@ FORTHCOMING_RE = re.compile(r"\b(forthcoming|in\s*press|accepted)\b", re.I)
 FORTHCOMING_FIELDS = ("year", "note", "pubstate")
 NS = {"a": "http://www.w3.org/2005/Atom"}
 UNREAD = "unread"             # a venue whose source answer couldn't be read
+PART = "part"                 # a venue OpenAlex knows but covers only in part (no works with a DOI that year)
+PLACEHOLDER_AUTHORS = {"editor", "editors", "the editor", "the editors", "anonymous", "anon", "unknown",
+                       "unknown author", "no author", "no authors", "none", "n a", "na", "various",
+                       "various authors", "et al"}  # record author names that name no one
 
 
 def _now() -> datetime:
@@ -328,14 +336,21 @@ def _text(v) -> str:
     return v if isinstance(v, str) else "" if v is None else str(v)
 
 
+def placeholder(name: str) -> bool:
+    """A record author's name that names no one: Editors, The Editors, [Anonymous], Unknown, No author."""
+    return " ".join(re.sub(r"[^\w ]+", " ", fold(name)).split()) in PLACEHOLDER_AUTHORS
+
+
 def record_of(work: dict) -> dict:
-    """The record's title (its HTML markup, such as <scp> or &amp;, removed), authors (from authorships), year,
-    venue (from primary_location), DOI and URL. A field of an unexpected shape reads as empty."""
+    """The record's title (its HTML markup, such as <scp> or &amp;, removed), authors (from authorships; a
+    placeholder such as 'Editors,' left out), year, venue (from primary_location), DOI and URL. A field of an
+    unexpected shape reads as empty."""
     loc = _dict(work.get("primary_location"))
     authorships = work.get("authorships") if isinstance(work.get("authorships"), list) else []
     title = _text(work.get("title") or work.get("display_name"))
     return {"title": " ".join(html.unescape(re.sub(r"<[^>]+>", "", title)).split()),
-            "authors": [_text(_dict(_dict(a).get("author")).get("display_name")) for a in authorships],
+            "authors": [n for n in (_text(_dict(_dict(a).get("author")).get("display_name")) for a in authorships)
+                        if n.strip() and not placeholder(n)],
             "year": year_of(work.get("publication_year")),
             "venue": _text(_dict(loc.get("source")).get("display_name")) or None,
             "doi": re.sub(r"^https?://(dx\.)?doi\.org/", "", _text(work.get("doi"))) or None,
@@ -377,13 +392,16 @@ def judge(ref: dict, work: dict, how: str) -> dict | None:
         return None                                # a search's namesake: another work by another author
     if title_note:
         out["notes"].append(title_note)
-    if author is False:
+    same_work = bool(ident) and year_ok is not False   # the identifier's record, its title and year agreeing
+    if author is False and same_work:
+        out["notes"].append(f"the record lists other authors: {', '.join(rec['authors'][:2])}")
+    elif author is False:
         out["reasons"].append(f"first author “{names[0]}” is not among the record's authors")
     if year_ok is False:
         out["notes"].append("year differs: check which version is cited")
     if author_note:
         out["notes"].append(author_note)
-    partial = year_ok is False or not names
+    partial = year_ok is False or not names or (author is False and same_work)
     out["verdict"] = "mismatch" if out["reasons"] else "partial" if partial else "verified"
     return out
 
@@ -699,7 +717,9 @@ class Session:
         self.down: dict[str, str] = {}
         self.fails: Counter = Counter()          # failed requests in a row, per host
         self.last: dict[str, float] = {}
-        self.venues: dict[str, bool] = {}
+        self.venues: dict[str, bool | str] = {}
+        self.source_ids: dict[str, str] = {}     # folded venue -> its OpenAlex source id
+        self.coverage: dict[str, bool | str] = {}
         self.agent = user_agent()
 
     def get(self, url: str, params: dict[str, str]) -> tuple[int, str]:
@@ -710,13 +730,17 @@ class Session:
         if host == OPENALEX_HOST and os.environ.get("OPENALEX_API_KEY"):
             params["api_key"] = os.environ["OPENALEX_API_KEY"]
         headers = {"User-Agent": self.agent, "Accept": "application/json, application/atom+xml"}
+        spent = False
         for attempt in range(len(BACKOFF_S) + 1):
             wait = self.last.get(host, float("-inf")) + PAUSE_S[host] - time.monotonic()
             if wait > 0:
                 _sleep(wait)
             self.last[host] = time.monotonic()
             status, body = fetch(url, params, headers)
-            again = status == 429 or status >= 500 or (status == 0 and attempt == 0)
+            # OpenAlex's daily budget (per key, or without one per network address) resets at midnight UTC:
+            # retrying in seconds can't help
+            spent = host == OPENALEX_HOST and status == 429 and "budget" in body.lower()
+            again = not spent and (status == 429 or status >= 500 or (status == 0 and attempt == 0))
             if again and attempt < len(BACKOFF_S):
                 _sleep(BACKOFF_S[attempt])
                 continue
@@ -725,6 +749,8 @@ class Session:
         if host == OPENALEX_HOST and status in (401, 403):
             what = "the API key" if os.environ.get("OPENALEX_API_KEY") else "the request"
             self.down[host] = f"OpenAlex refused {what} ({status})"
+        elif spent:
+            self.down[host] = BUDGET_KEY if os.environ.get("OPENALEX_API_KEY") else BUDGET_FREE
         elif status == 429:
             self.down[host] = f"{host} rate-limited"
         elif status in (401, 403) or status >= 500 or self.fails[host] >= FAILS_DOWN:
@@ -837,11 +863,53 @@ class Session:
                 self.venues[key] = UNREAD
                 return UNREAD
             results = data.get("results") if isinstance(data.get("results"), list) else []
-            hit = {"verdict": "known" if any(same_venue(venue, s) for s in results if isinstance(s, dict))
-                   else "unknown"}
+            match = next((r for r in results if isinstance(r, dict) and same_venue(venue, r)), None)
+            hit = {"verdict": "known", "id": _text(match.get("id")).rsplit("/", 1)[-1]} if match \
+                else {"verdict": "unknown"}
             self.cache.put(digest, hit, "sources")
         self.venues[key] = hit["verdict"] == "known"
+        self.source_ids[key] = _text(hit.get("id"))
         return self.venues[key]
+
+    def covered(self, source: str, year: int) -> bool | str | None:
+        """Whether OpenAlex holds works with a DOI in the source that year: True, False, None when it couldn't be
+        reached, or UNREAD. One query per source and year, sending only those two; cached beside the sources."""
+        key = f"{source}:{year}"
+        if key in self.coverage:
+            return self.coverage[key]
+        digest = hashlib.sha256(f"coverage\x1f{key}".encode("utf-8")).hexdigest()
+        hit = None if self.refresh_all else self.cache.get(digest, "sources")
+        if hit is None:
+            status, body = self.get(OPENALEX, {"filter": f"primary_location.source.id:{source},"
+                                                         f"publication_year:{year},has_doi:true", "per-page": "1"})
+            if status != 200 and self.failure(OPENALEX_HOST, status)[1]:
+                return None
+            try:
+                count = _dict(_dict(json.loads(body)).get("meta")).get("count") if status == 200 else None
+            except ValueError:
+                count = None
+            if not isinstance(count, int) or isinstance(count, bool):
+                self.coverage[key] = UNREAD
+                return UNREAD
+            hit = {"verdict": "covered" if count > 0 else "uncovered", "count": count}
+            self.cache.put(digest, hit, "sources")
+        self.coverage[key] = hit["verdict"] == "covered"
+        return self.coverage[key]
+
+    def venue_state(self, ref: dict) -> bool | str | None:
+        """Whether the index should hold the entry's venue: True (OpenAlex knows it as a journal or conference
+        and holds works with a DOI there in the entry's year), PART (it knows it but covers it only in part, or
+        the entry has no year), False (it doesn't know it), UNREAD, or None (an outage)."""
+        known = self.venue_known(ref["venue"])
+        if known is not True:
+            return known
+        source = self.source_ids.get(fold(ref["venue"]))
+        if not source:
+            return UNREAD
+        if not ref.get("year"):
+            return PART
+        cover = self.covered(source, ref["year"])
+        return PART if cover is False else cover
 
     def classify(self, ref: dict, res: dict) -> dict:
         """A miss is `not found` only where the index should hold the entry: an article, inproceedings or
@@ -853,13 +921,15 @@ class Session:
         if kind in INDEXED_TYPES and forthcoming(ref):
             return {**res, "verdict": "not confirmed", "why": "forthcoming; check its URL"}
         if kind in INDEXED_TYPES and venue:
-            known = self.venue_known(venue)
-            if known is None:
+            state = self.venue_state(ref)
+            if state is None:
                 why = self.down.get(OPENALEX_HOST) or f"{OPENALEX_HOST} unreachable"
                 return {"verdict": "unchecked", "why": why, "outage": why}
-            if known is UNREAD:
+            if state is UNREAD:
                 return {**res, "verdict": "not confirmed", "why": "venue not checked"}
-            if known:
+            if state is PART:
+                return {**res, "verdict": "not confirmed", "why": f"OpenAlex covers {venue} only in part"}
+            if state is True:
                 return {**res, "verdict": "not found", "why": None}
         if res.get("doi_unknown"):
             why = f"DOI not in OpenAlex; open https://doi.org/{ref['doi']}"
@@ -897,15 +967,15 @@ class Session:
 
     def place(self, ref: dict, res: dict) -> dict:
         """A mismatch found by title search counts (exit 1) only where `not found` would: an article,
-        inproceedings or conference paper in a venue OpenAlex knows (spec §3.4)."""
+        inproceedings or conference paper in a venue OpenAlex knows and covers with DOIs that year (spec §3.4)."""
         if res["verdict"] != "mismatch" or through_identifier(res) or ref["kind"] not in INDEXED_TYPES \
                 or not ref.get("venue"):
             return res
-        known = self.venue_known(ref["venue"])
-        if known is None:
+        state = self.venue_state(ref)
+        if state is None:
             why = self.down.get(OPENALEX_HOST) or f"{OPENALEX_HOST} unreachable"
             return {"verdict": "unchecked", "why": why, "outage": why, "cached": res.get("cached")}
-        return {**res, "indexed": known is True}
+        return {**res, "indexed": state is True}
 
 
 def show(rec: dict | None) -> str:
@@ -1016,6 +1086,11 @@ def run(project: Path, lists: list[list[Path]], cited: set[str], cite_all: bool 
             print(f"lookup: {why}; check OPENALEX_API_KEY")
         elif why.startswith("OpenAlex refused"):
             print(f"lookup: {why}; set OPENALEX_API_KEY if it now needs a key")
+        elif why == BUDGET_FREE:
+            print(f"lookup: {count} entries unchecked: {why}; set OPENALEX_API_KEY to a free key of your own "
+                  f"({KEY_HELP}), or rerun after the reset (the cache keeps the rest)")
+        elif why == BUDGET_KEY:
+            print(f"lookup: {count} entries unchecked: {why}; rerun after the reset (the cache keeps the rest)")
         else:
             print(f"lookup: {count} entries unchecked: {why}; rerun to finish (the cache keeps the rest)")
     if outages or no_network:

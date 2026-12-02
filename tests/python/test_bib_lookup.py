@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import threading
+import zlib
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -39,14 +40,30 @@ def feed(*entries):
     return f'<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">{body}</feed>'
 
 
-class Net:
-    """Answers OpenAlex by DOI, title search and venue search, and arXiv by id; records every request.
-    titles: a lowercase piece of the searched title -> works. status: host -> the status of every request."""
+def source_id(name):
+    """The OpenAlex id the fake network gives a source named `name`."""
+    return "S%d" % zlib.crc32(name.encode("utf-8"))
 
-    def __init__(self, dois=None, titles=None, sources=None, arxiv=None, status=None):
+
+class Net:
+    """Answers OpenAlex by DOI, title search, venue search and a venue's DOI coverage in a year, and arXiv by id;
+    records every request. titles: a lowercase piece of the searched title -> works. coverage: a source's name ->
+    its count of works with a DOI in any year (3 when not given). status: host -> the status of every request."""
+
+    def __init__(self, dois=None, titles=None, sources=None, arxiv=None, status=None, coverage=None):
         self.dois, self.titles = dois or {}, titles or {}
         self.sources, self.arxiv, self.status = sources or {}, arxiv or {}, status or {}
+        self.coverage = coverage or {}
         self.calls = []
+
+    def served(self, n):
+        return n if isinstance(n, dict) else {"display_name": n, "type": "journal",
+                                              "id": f"https://openalex.org/{source_id(n)}"}
+
+    def covered(self, sid):
+        names = {self.served(n).get("id", "").rsplit("/", 1)[-1]: self.served(n)["display_name"]
+                 for found in self.sources.values() for n in found}
+        return self.coverage.get(names.get(sid), 3)
 
     def __call__(self, url, params, headers):
         self.calls.append((url, dict(params), dict(headers)))
@@ -65,8 +82,10 @@ class Net:
             return (w, "") if isinstance(w, int) else (200, json.dumps(w))
         if u.path == "/sources":
             found = self.sources.get(params["search"], [])
-            return 200, json.dumps({"results": [n if isinstance(n, dict) else {"display_name": n, "type": "journal"}
-                                                 for n in found]})
+            return 200, json.dumps({"results": [self.served(n) for n in found]})
+        if params.get("filter", "").startswith("primary_location.source.id:"):
+            sid = params["filter"].split(",")[0].split(":", 1)[1]
+            return 200, json.dumps({"meta": {"count": self.covered(sid)}, "results": []})
         s = params["search"].lower()
         hits = [w for piece, ws in self.titles.items() if piece in s for w in ws]
         if "filter" in params:
@@ -409,7 +428,8 @@ def test_a_search_record_whose_author_and_year_both_differ_is_another_work():
 
 
 def test_a_mismatch_through_the_doi_exits_one_for_any_type(tmp_path, capsys, online):
-    online(Net(dois={"10.1/x": work("A Study of Firms", ["Zed Other"], 2015)}))
+    """Other authors and another year: not the same work (with the year within one it is `partial`)."""
+    online(Net(dois={"10.1/x": work("A Study of Firms", ["Zed Other"], 2009)}))
     bib = "@techreport{k, author = {Card, David}, title = {A Study of Firms}, year = {2015}, doi = {10.1/x}}"
     code, out, _ = run(project(tmp_path, bib), capsys)
     assert code == 1 and out.startswith("mismatch: k: first author “Card, David” is not among the record's authors")
@@ -627,11 +647,13 @@ def test_requests_carry_only_the_entry_data_and_go_to_two_hosts(tmp_path, capsys
     refs = [r for r in parse(bib) if not r.get("unreadable")]
     titles = {r["title"] for r in refs if r.get("title")}
     allowed = {"search": titles | {r["venue"] for r in refs if r.get("venue")},
-               "filter": {f"publication_year:{r['year']}" for r in refs if r.get("year")},
+               "filter": {f"publication_year:{r['year']}" for r in refs if r.get("year")}
+               | {f"primary_location.source.id:{source_id(r['venue'])},publication_year:{r['year']},has_doi:true"
+                  for r in refs if r.get("venue") and r.get("year")},
                "id_list": {r["arxiv"] for r in refs if r.get("arxiv")},
                "search_query": {f'ti:"{t}"' for t in titles},
                "select": {bib_lookup.FIELDS, bib_lookup.SOURCE_FIELDS},
-               "per-page": {"5", "10"}, "max_results": {"1", "5"}}
+               "per-page": {"1", "5", "10"}, "max_results": {"1", "5"}}
     dois = {r["doi"] for r in refs if r.get("doi")}
     assert net.calls
     for url, params, headers in net.calls:

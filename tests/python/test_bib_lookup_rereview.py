@@ -29,8 +29,10 @@ def make(dois, search, known=KNOWN):
             w = dois.get(unquote(u.path).split("doi.org/", 1)[1].lower())
             return (404, "") if w is None else (200, json.dumps(w))
         if u.path == "/sources":
-            return 200, json.dumps({"results": [{"display_name": n, "type": "journal"} for n in known
-                                                if n.lower() == params["search"].lower()]})
+            return 200, json.dumps({"results": [{"display_name": n, "type": "journal", "id": f"https://openalex.org/S{i}"}
+                                                for i, n in enumerate(known) if n.lower() == params["search"].lower()]})
+        if params.get("filter", "").startswith("primary_location.source.id:"):
+            return 200, json.dumps({"meta": {"count": 1}, "results": []})        # every known venue covered
         return 200, json.dumps({"results": search(params)})
     return fetch
 
@@ -250,4 +252,4 @@ def test_an_unreadable_venue_answer_leaves_a_search_mismatch_out_of_exit_one(tmp
 
 
 def test_the_rules_version_was_raised_after_the_re_review():
-    assert bib_lookup.RULES_VERSION == 3
+    assert bib_lookup.RULES_VERSION >= 3
