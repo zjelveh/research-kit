@@ -143,17 +143,19 @@ my-paper/
 | `/kit:checkpoint [quick\|full]` | Updates `CURRENT_STATE.md` and commits the files it changed; full mode adds decisions, pointers, the ledger check, repo status and the code map | Ending a session, or before a compaction |
 | `/kit:learn` | Saves a lesson to your rules, voice, writing patterns, slide or figure style, or a venue file, or to the project's `CLAUDE.md` | A correction that should hold from now on |
 | `/kit:notes` | Research questions, dated memos and notation | Recording an idea, conjecture, memo or symbol |
-| `/kit:lit` | Literature map, verified `.bib` entries and saved searches | Searching, adding or citing literature |
+| `/kit:lit` | Literature map, verified `.bib` entries and saved searches; `check_bib.py --lookup` checks the cited entries against OpenAlex and arXiv | Searching, adding or citing literature |
 | `/kit:numbers` | Generated number macros, and the number and table checks | Adding a number, or a commit blocked by the numbers or table check |
 | `/kit:figures` | Designs a figure from its data and the reader's task with Munzner's idioms, or critiques an existing one | Making or reviewing a figure |
 | `/kit:tables` | Settles the paper's table conventions and labels, records what each table compares and says, picks a layout from the table idioms, writes it with the table writer and renders it to check; also critiques one table or reviews them all | Making or reviewing a table, or adding the table writer |
 | `/kit:release` | Lists what stands in the way of a replication package (the release audit), each with its fix, and helps fix them with your approval | Before a submission, or to see how far a project is from a release |
 | `/kit:code` | Reads the project's code map first, keeps definitions in the project's library and every number, date and path in its parameter files, and answers quick questions with dated explore scripts; a pre-commit check blocks typed values and functions in pipeline scripts | Writing or changing analysis code, or a commit blocked by the code gate |
-| `/kit:writing` | Works from the paper's argument to a section outline, a whole-section draft and line edits, with the voice, writing patterns and venue rules | Drafting or editing manuscript prose |
+| `/kit:writing` | Works from the paper's argument to a section outline, a whole-section draft and line edits, with the voice, writing patterns and venue rules; a fresh subagent gives a referee's read of a draft | Drafting or editing manuscript prose, or before a submission |
 | `/kit:slides` | Beamer talks from the kit's template, slide by slide | Creating or revising a talk |
 | `/kit:review` | Codex reviews the change; Claude checks every finding and proposes fixes for approval | Before reporting a change to 2+ code files as done |
 
 `/kit:figures` builds on Tamara Munzner's framework in *Visualization Analysis & Design* (2014) and her lecture decks: each idiom file cites the deck pages it rests on, and idioms marked `origin: kit` are the kit's own, built in her terms. Idioms you add are marked `origin: own`.
+
+The reference lookup (`check_bib.py --lookup`) and `/kit:writing`'s referee read are adapted from Research Desk (github.com/najikay/claude-research-skills) by Naji Kayal, under the Apache License 2.0; its licence and notice ship in `plugins/kit/licenses/research-desk/`.
 
 `/kit:tables` draws on Gelman, Pasarica and Dodhia, "Let's Practice What We Preach: Turning Tables into Graphs" (*The American Statistician*, 2002), and Wainer, *A Study of Display Methods for NAEP Results: I. Tables* (ETS Research Report RR-95-10, 1995), each cited by page. Its idioms come from the tables of recent papers in top journals of economics, political science, sociology and demography, criminology, public health and medicine, statistics, and computing. Each idiom cites published exemplar tables by article and table number, and none is reproduced.
 
@@ -235,6 +237,7 @@ Each default below is a file in the kit's `plugins/kit/defaults/` folder. `kit c
 | `writing-patterns` | How paragraphs and sections are built: results in words against the baseline, a synthesis after a series, the usual section sequence | `kit customize writing-patterns` |
 | `slides-style` | The slide conventions on top of the kit's fixed slide rules | `kit customize slides-style` |
 | `figure-style` | The colour, label and size conventions for figures | `kit customize figure-style` |
+| `referee-checklist` | The questions the referee read asks of a draft, for empirical social science | `kit customize referee-checklist` |
 | `table-style` | The table settings `add-tables` gives a new paper (star rule, decimals, brackets, notes); read entry by entry, so your copy may keep only what it changes | `kit customize table-style` |
 | `idiom <id>` | One idiom in the figures catalogue; a new id adds an idiom of your own | `kit customize idiom <id>` |
 | `venue <name>` | Rules for a target journal. The kit ships `undecided`; set a project's venue in its `.claude/research.yml` | `kit customize venue <name>` |
@@ -265,4 +268,4 @@ See [plugins/kit/KNOWN-ISSUES.md](plugins/kit/KNOWN-ISSUES.md).
 
 ## License
 
-MIT; see [LICENSE](LICENSE).
+MIT; see [LICENSE](LICENSE). Code and text adapted from Research Desk are under the Apache License 2.0; see [plugins/kit/licenses/research-desk](plugins/kit/licenses/research-desk/).

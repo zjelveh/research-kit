@@ -60,7 +60,7 @@ def test_supporting_files_have_no_plugin_variables():
 def test_defaults_exist_and_carry_no_personal_lines():
     d = KIT / "plugins" / "kit" / "defaults"
     for rel in ("rules.md", "writing-voice.md", "writing-patterns.md", "slides-style.md", "figure-style.md", "table-style.yml",
-                "venues/undecided.md"):
+                "venues/undecided.md", "referee-checklist.md"):
         text = (d / rel).read_text()
         assert not any(b in text for b in PRIVATE), rel
 
@@ -181,3 +181,78 @@ def test_numbers_points_to_tables_for_the_writer():
     assert "**Adding it:**" in tables and "scaffold.py add-tables" in tables and "tables.py render" in tables
     readme = (KIT / "README.md").read_text()
     assert "| `/kit:tables` |" in readme and "/kit:code, /kit:tables," in readme
+
+
+# --- references spec: the lookup and the referee read -----------------------------------------------------------------
+NOTICE = ("Adapted from Research Desk's paper-critique skill (github.com/najikay/claude-research-skills), Copyright 2026 "
+          "Naji Kayal, Apache License 2.0; changed for the kit's levels, notes and checklist.")
+
+
+def section(text, heading, end="\n### "):
+    i = text.index(heading)
+    j = min(k for k in (text.find(end, i + 1), text.find("\n## ", i + 1), len(text)) if k > 0)
+    return text[i:j]
+
+
+def test_writing_has_the_referee_read():
+    text = (SKILLS / "writing" / "SKILL.md").read_text()
+    assert len(text.splitlines()) < 500
+    assert "| A referee's read of a draft | 5.7 |" in text
+    read = section(text, "### 5.7 Referee read")
+    assert read.splitlines()[1] == NOTICE
+    for step in ("uncommitted changes, stop and ask", "Build every main file (5.6)",
+                 'check_bib.py --project "${CLAUDE_PROJECT_DIR}" --lookup', "names the entries not checked",
+                 "The read starts once the user approves it",
+                 "notes/reviews/<YYYY-MM-DDTHHMM>-referee-<paper head>/", "`brief.md`", "fresh context",
+                 '"${CLAUDE_PLUGIN_ROOT}/bin/kit" which referee-checklist', "`Decisions` section", "writes nothing there",
+                 "not independent", "`report.md`", "`verdicts.md`", "no `meta.json`", "One approval covers the batch",
+                 "accept", "reject", "defer", "Commit the report folder in the code repo"):
+        assert step in read, step
+    for part in ("How it reads", "Claims against evidence", "Major issues", "Minor issues", "Questions a referee will ask",
+                 "What is strong", "Three changes", "References", "What this read could not check", "Decisions"):
+        assert f"**{part}" in read, part
+    for verdict in ("`supported`", "`partly`", "`unsupported`", "`overstated`", "`unverified`"):
+        assert verdict in read
+    for rule in ("No paper the draft doesn't already cite is named", "No praise as padding", "tied to a line"):
+        assert rule in read
+    assert "Done when" in read and "Stop and ask" in read and "prose committed" in read
+    assert "a referee's read of a draft before a submission" in frontmatter(SKILLS / "writing" / "SKILL.md")[0]["description"]
+
+
+def test_the_referee_checklist_has_its_groups_and_one_question_per_line():
+    text = (KIT / "plugins" / "kit" / "defaults" / "referee-checklist.md").read_text()
+    assert re.findall(r"^## (.+)$", text, re.M) == ["The claim", "Design", "Inference", "Specification",
+                                                     "Data and measurement", "Scope", "Presentation"]
+    assert "kit customize referee-checklist" in text
+    rules = [x for x in text[text.index("\n## "):].splitlines() if x and not x.startswith("## ")]
+    assert len(rules) >= 25 and all(x.startswith("- ") and x.endswith("?") for x in rules)
+
+
+def test_lit_runs_the_lookup_with_its_timeout():
+    text = (SKILLS / "lit" / "SKILL.md").read_text()
+    assert '"${CLAUDE_PLUGIN_ROOT}/bin/kit" check_bib.py --project "${CLAUDE_PROJECT_DIR}" --lookup' in text
+    assert "600-second timeout" in text and "more than 300 cited entries" in text
+    for verdict in ("`mismatch`", "`partial`", "`not found`", "`not confirmed`", "`unchecked`", "`not looked up`",
+                    "`duplicate`", "`not cited`", "`year differs`"):
+        assert verdict in text, verdict
+    assert "without `--lookup`" in text and "IP address" in text and "the cache keeps the finished entries" in text
+    for marker in ("pubstate", "addendum", "annotation", "in progress", "revise and resubmit", "R&R", "preliminary",
+                   "do not cite", "do not circulate"):
+        assert marker in text, marker
+    learn = (SKILLS / "learn" / "SKILL.md").read_text()
+    assert '"${CLAUDE_PLUGIN_ROOT}/bin/kit" which referee-checklist' in learn
+
+
+def test_research_desk_credit_and_licence_ship_with_the_plugin():
+    import json
+    lic = KIT / "plugins" / "kit" / "licenses" / "research-desk"
+    assert "Apache License" in (lic / "LICENSE").read_text() and "Naji Kayal" in (lic / "NOTICE").read_text()
+    head = (SCRIPTS / "bib_lookup.py").read_text()[:3000]
+    assert "Research Desk" in head and "Copyright 2026 Naji Kayal" in head and "licenses/research-desk/LICENSE" in head
+    plugin = json.loads((KIT / "plugins" / "kit" / ".claude-plugin" / "plugin.json").read_text())
+    assert plugin["license"] == "MIT AND Apache-2.0"
+    readme = (KIT / "README.md").read_text()
+    assert "Research Desk" in readme and "Naji Kayal" in readme and "plugins/kit/licenses/research-desk" in readme
+    assert "`referee-checklist`" in readme
+    issues = (KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
+    assert "## Reference lookup (`check_bib.py --lookup`)" in issues

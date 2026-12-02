@@ -1,6 +1,6 @@
 ---
 name: writing
-description: Use when drafting, editing or line-editing any manuscript prose (paper sections, abstract, captions, response letters) in a research-kit project.
+description: Use when drafting, editing or line-editing any manuscript prose (paper sections, abstract, captions, response letters), or for a referee's read of a draft before a submission, in a research-kit project.
 ---
 
 # Manuscript prose
@@ -42,6 +42,7 @@ The kit ships the venue `undecided`; `"${CLAUDE_PLUGIN_ROOT}/bin/kit" customize 
 | A new section, or a section rewritten | 5.1 argument, 5.2 outline, 5.3 section draft, then 5.4 for touches |
 | A change to approved prose: wording, a number, a citation | 5.4 |
 | A caption, a table or figure note, a response letter, a one-line fix | 5.4 |
+| A referee's read of a draft | 5.7 |
 
 ## 5. The levels
 
@@ -82,6 +83,58 @@ At two milestones: once the core sections are drafted, before the introduction, 
 
 ### 5.6 Build
 Build each main file from its own folder: `latexmk -pdf -cd <main file>`. A main file is a `.tex` with `\documentclass` among the files that `lint.paper.globs` in `.claude/research.yml` match; it may sit in a subfolder of `paper/`, such as `paper/draft/`. If one main file names another in `\externaldocument`, build that one first. Never use `-draftmode` for a PDF anyone will see. If the build fails, stop and report; don't commit.
+
+### 5.7 Referee read
+Adapted from Research Desk's paper-critique skill (github.com/najikay/claude-research-skills), Copyright 2026 Naji Kayal, Apache License 2.0; changed for the kit's levels, notes and checklist.
+
+A read of the draft the way a careful referee would read it. Use it when the user asks for one ("review my draft", "what will referees say?"), before a submission, or at the paper sweep's milestones (5.5) when the user wants one. A subagent with a fresh context does the read, so the session that drafted the prose doesn't grade it. The read changes nothing: each accepted issue goes through the level that owns it.
+
+1. Pull from Overleaf. If the paper repo has uncommitted changes, stop and ask. Build every main file (5.6), so each PDF is current.
+2. Check the references, with a 600-second timeout (see `/kit:lit`):
+   ```
+   "${CLAUDE_PLUGIN_ROOT}/bin/kit" check_bib.py --project "${CLAUDE_PROJECT_DIR}" --lookup
+   ```
+   If it exits 2, the read goes on: the lines are listed as usual, and the report's References section names the entries not checked, with the reason.
+3. Make the report folder, `notes/reviews/<YYYY-MM-DDTHHMM>-referee-<paper head>/` in the code repo. `<paper head>` is the first seven characters of the paper repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}/paper" rev-parse --short=7 HEAD`); if the folder exists, add `-2`, `-3` and so on. Write the brief there as `brief.md`. It holds:
+   - the manuscript's files (the files `lint.paper.globs` matches and every file they `\input` or `\include`, as `check_bib.py` reads them) and every main file's PDF;
+   - `notes/argument.md` when it is approved, `notes/lit/map.md`, the list of files in `notes/lit/pdfs/`, and `numbers.tex`;
+   - the checklist in effect (`"${CLAUDE_PLUGIN_ROOT}/bin/kit" which referee-checklist`) and the venue file;
+   - the output of step 2;
+   - the previous read's `Decisions` section, from the newest `*-referee-*` folder in `notes/reviews/`;
+   - the report's parts and the rules for the read, below.
+
+   Show the user the brief's list of files. The read starts once the user approves it.
+4. Give the brief to a subagent with a fresh context, the way `/kit:review` does a Claude-only review. It works in the real project, so it writes nothing there; its own scripts go in its scratch folder. It returns the report as text. Without subagents, do the read in the session and mark the report "not independent".
+5. Write the subagent's report unchanged to `report.md` in the folder. If you have your own view of the report, write it to `verdicts.md` beside it. The folder has no `meta.json`, so `/kit:review`'s status line ignores it.
+6. Show every major and minor issue in one batch, each with a proposed decision: accept, naming the level that makes the change (5.4 or 5.3 for prose, `/kit:code` for an analysis, `/kit:lit` for a reference); reject, with a reason; or defer. One approval covers the batch; the user changes or strikes items. Record each decision as one line in the report's `## Decisions` section: the issue's number, the line it concerns (quoted), the decision, the reason and the date.
+7. Commit the report folder in the code repo. The read changes no prose, code or reference.
+
+**The report's parts**, in order:
+1. **How it reads:** three sentences on what the paper claims and why it matters, as a reader takes it. When this differs from `notes/argument.md`, that is the first major issue.
+2. **Claims against evidence:** a table `claim · where (file:line) · evidence (table, figure, macro or citation) · verdict · fix`. It covers every claim in the abstract, the stated contributions and the conclusion, and each claim ID in the argument file. The verdicts are `supported`; `partly`, saying what is missing; `unsupported`; and `overstated`, giving the weaker wording the evidence supports. A claim that rests on a citation is `supported` only when the cited source was read (`read` in `map.md`, or its PDF in `notes/lit/pdfs/`); otherwise it is `unverified`.
+3. **Major issues,** ranked. Each is tied to the line or section it concerns, with a fix the author can make: an analysis, a robustness check, a rewording or a cut.
+4. **Minor issues:** clarity, terms used before they are defined, a table or figure that doesn't show what the text says.
+5. **Questions a referee will ask:** the five most likely.
+6. **What is strong:** the result or idea that carries the paper, so a revision keeps it.
+7. **Three changes,** in order, as a checklist (`- [ ] <change> — <line or section>`).
+8. **References:** the lookup's summary line, and every line that isn't `verified`; after an exit 2, the entries not checked and why.
+9. **What this read could not check:** the code and data (point to `/kit:review` and `release.py audit`), sources not read, and files not given.
+10. **Decisions:** filled in at step 6.
+
+**Rules for the read:**
+- Go through every group of the checklist and report what applies.
+- Every finding is tied to a line, quoted or pointed to; a missing piece is tied to the claim that needs it. A finding tied to neither is cut.
+- No praise as padding, and no softening a real problem.
+- Don't rewrite the paper: show a fix in a sentence.
+- No paper the draft doesn't already cite is named: the read names topics only ("a referee will expect a comparison with the literature on X"). The kit's hard rule keeps unverified references out of the notes; finding the papers is a `/kit:lit` search.
+- An issue the previous read's `Decisions` rejected isn't raised again unless its quoted line changed or there is a new reason, which the finding states.
+
+**Done when** (for a read, these replace the skill's list; its "prose committed" line doesn't apply):
+- [ ] The report folder holds `brief.md`, `report.md` with its `Decisions` section, and `verdicts.md` when there is one.
+- [ ] Every issue has a decision.
+- [ ] The folder is committed.
+
+**Stop and ask** when the paper repo has uncommitted changes, a build fails, or the user rejects the brief.
 
 ## 6. Sweeps after a change
 - **Knock-on sweep** (after each approved line edit, and when a section is approved). Change nothing during the sweep; report a list (file, line, reason), and each item the user takes up goes back through 5.4.

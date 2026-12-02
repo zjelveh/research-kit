@@ -155,3 +155,8 @@ def test_table_style_is_an_item_read_entry_by_entry():
     assert in_effect("table-style") == (mine, "personal")
     merged = tables_add.style_in_effect()
     assert merged["table_decimals"] == ("2", ["# Mine."]) and merged["table_missing"][0] == "'---'"
+
+
+def test_referee_checklist_is_an_item():
+    assert item_rel("referee-checklist") == Path("referee-checklist.md")
+    assert in_effect("referee-checklist") == (DEFAULTS / "referee-checklist.md", "default")

@@ -21,6 +21,23 @@ The `.bib` that the manuscript's main file names (with `\bibliography` or `\addb
    - Exit 2: stop and ask.
 3. The `.bib` is in the paper repo. Commit it there, and push to Overleaf with approval.
 
+## The lookup: `check_bib.py --lookup`
+
+A second check, after the hard rule's own verification: it looks the cited entries up in OpenAlex and arXiv. It never replaces retrieving the source: `verified` means an index agrees on the title, the first author and the year, not that the source was retrieved and read. It reports and never edits the `.bib`. Run it after adding or editing entries, and before a submission (the referee read in `/kit:writing` runs it):
+```
+"${CLAUDE_PLUGIN_ROOT}/bin/kit" check_bib.py --project "${CLAUDE_PROJECT_DIR}" --lookup
+```
+Run it with a 600-second timeout, or in the background when the bibliography has more than 300 cited entries. If it times out, rerun: the cache keeps the finished entries. Before the first run in a project, tell the user what leaves the machine: each looked-up entry's DOI, arXiv id, title and year, and the cited journals' names, sent to `api.openalex.org` and `export.arxiv.org`. Those services also see the machine's IP address alongside the list of titles, which together describe the paper's topic. Nothing from the draft is sent. An `@unpublished` entry, or one whose note, howpublished, type, journal, pubstate, addendum or annotation says mimeo, manuscript, draft, preliminary, in preparation, in progress, under review, submitted, revise and resubmit, R&R, unpublished, do not cite or do not circulate, is never looked up; `--skip <key>` leaves out another. Verdicts are cached outside the project (for up to 180 days); `--refresh` looks every entry up again, and `--refresh <key> ...` only those.
+
+What each line asks:
+- `mismatch` or `partial`: the record disagrees with the entry. Show the user the entry and the record. For `year differs`, find which version the text cites: a working paper cited at its own year is right. Fix the entry from the retrieved source, never from the record alone, with approval.
+- `not found`: retrieve the source, as the hard rule says. If no source confirms the entry, remove it along with its citation, with approval.
+- `not confirmed`: the index may simply lack the entry (a newspaper, book, report, working paper, dataset, law or forthcoming paper). Open its URL or DOI. If it loads and matches, nothing more is needed.
+- `unchecked`, or exit 2: say why. The lookup can wait; it doesn't block other work.
+- `not looked up`: nothing to do; the entry is private by design.
+- `duplicate`: keep one entry, with approval.
+- `not cited`: leave the entries, unless the user wants the `.bib` trimmed (`--list-uncited` lists them).
+
 ## The literature map: `notes/lit/map.md`
 
 Entries are grouped by strand (`##` headings). One line per reference:
@@ -41,12 +58,12 @@ Save PDFs to `notes/lit/pdfs/<key>.pdf`. Git ignores that folder.
 
 ## Done when
 - [ ] Every new reference was verified against a retrieved source, whose URL or DOI is in its `.bib` entry.
-- [ ] `check_bib.py` exits 0 and lists no new entry without a DOI or URL.
+- [ ] `check_bib.py` (the run without `--lookup`) exits 0 and lists no new entry without a DOI or URL.
 - [ ] New map entries and strands were approved, and their keys are in the `.bib`.
 - [ ] Search results reached `map.md` only after the user's review.
 - [ ] `.bib` changes were committed, and pushed unless the user declined.
 
 ## Stop and ask
 - No source can be retrieved for a reference.
-- The retrieved source disagrees with an existing `.bib` entry.
-- `check_bib.py` exits 2.
+- The retrieved source, or a `mismatch` or `partial` from the lookup, disagrees with an existing `.bib` entry.
+- `check_bib.py` exits 2 without `--lookup`.

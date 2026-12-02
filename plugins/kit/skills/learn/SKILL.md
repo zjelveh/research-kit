@@ -23,6 +23,7 @@ A correction about the current task is not a lesson. Record a standing rule only
 | Slide conventions | `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which slides-style` |
 | Figure conventions | `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which figure-style` |
 | Table settings a new paper starts from (star rule, decimals, brackets) | `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which table-style` |
+| The questions the referee read asks (`/kit:writing` 5.7) | `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which referee-checklist` |
 | Specific to a venue | `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which venue <venue>` |
 | How a kit procedure works | the kit skill `${CLAUDE_PLUGIN_ROOT}/skills/<stream>/SKILL.md`, only when the kit folder is a git checkout (section 4) |
 | How this paper's tables are laid out (what parentheses hold, summary rows, how controls are marked) | the project's `notes/table-conventions.yml` (`/kit:tables`) |
@@ -32,7 +33,7 @@ A correction about the current task is not a lesson. Record a standing rule only
 - **When the level is unclear, default to project.** A wrong global rule affects every project.
 - Always-on rules cost context in every session of every project; propose that level only for a rule that applies to nearly every task.
 - A decision (a choice among alternatives for this paper) goes to `state/DECISIONS.md` in the `### D-NNN — Title (YYYY-MM-DD)` format with **Decision**, **Rejected** and **Rationale**, followed by `decisions_index.py` (see `/kit:checkpoint`).
-- The first seven levels are personal files. When `kit which` prints a path in the kit's `defaults/` folder, first run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" customize <item>` (for a venue, `customize venue <name>`), which copies the default into the personal folder, and edit that copy. Never edit the kit's `defaults/` for a lesson. A venue the kit doesn't have is created the same way. The table style is read entry by entry: the settings in effect are the personal file's entries over the kit's, so a personal copy may keep only the entries it changes. It applies when the table writer is added to a project (`add-tables`); a project's own settings are in its `analysis/params.yml`.
+- The first eight levels are personal files. When `kit which` prints a path in the kit's `defaults/` folder, first run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" customize <item>` (for a venue, `customize venue <name>`), which copies the default into the personal folder, and edit that copy. Never edit the kit's `defaults/` for a lesson. A venue the kit doesn't have is created the same way. The table style is read entry by entry: the settings in effect are the personal file's entries over the kit's, so a personal copy may keep only the entries it changes. It applies when the table writer is added to a project (`add-tables`); a project's own settings are in its `analysis/params.yml`.
 
 Propose the level with a one-line reason. The user decides.
 
@@ -47,7 +48,7 @@ Propose the level with a one-line reason. The user decides.
   ```
   "${CLAUDE_PLUGIN_ROOT}/bin/kit" check_state_size.py --project "${CLAUDE_PROJECT_DIR}"
   ```
-- **Any personal file**: the personal folder is what `"${CLAUDE_PLUGIN_ROOT}/bin/kit" where` prints. If it is a git repo (`git -C <folder> rev-parse` exits 0), commit only that file there, with a message that cites the lesson; otherwise just save it. Rules take effect when the SessionStart hook next runs (a new conversation, a resume, `/clear` or a compaction); the voice, writing patterns, slide and figure conventions and venue take effect the next time a skill reads them.
+- **Any personal file**: the personal folder is what `"${CLAUDE_PLUGIN_ROOT}/bin/kit" where` prints. If it is a git repo (`git -C <folder> rev-parse` exits 0), commit only that file there, with a message that cites the lesson; otherwise just save it. Rules take effect when the SessionStart hook next runs (a new conversation, a resume, `/clear` or a compaction); the voice, writing patterns, slide and figure conventions, referee checklist and venue take effect the next time a skill reads them.
 - **A kit skill**: only when `[ "$(git -C "${CLAUDE_PLUGIN_ROOT}" rev-parse --show-toplevel)/plugins/kit" -ef "${CLAUDE_PLUGIN_ROOT}" ]` succeeds, meaning the kit is a checkout of its own repo that the user develops. If that repo has other uncommitted changes or isn't on `main`, stop and ask. Edit the skill with no attribution in the text (never "(user, date)"); the lesson and its date go in the commit message. Run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" python -m pytest <repo>/tests/python/test_skills.py`; the kit's own environment may lack pytest, and then the test environment that `<repo>/bin/setup.sh` makes in `<repo>/.venv` runs it. Then commit only that file. A skill takes effect at the next session start, or after `/reload-plugins`. If the kit is an installed copy, updates overwrite it: offer the personal rules or the project's `CLAUDE.md` instead.
 - **A project file** (`CLAUDE.md`, `state/DECISIONS.md`): commit only that file, in the project's code repo: `git add <file>`, then `git commit -m "<lesson>" -- <file>`.
 

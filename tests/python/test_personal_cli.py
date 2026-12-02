@@ -69,3 +69,14 @@ def test_customize_writing_patterns(capsys):
     assert main(["customize", "writing-patterns"]) == 0
     copy = personal() / "writing-patterns.md"
     assert copy.read_text() == (DEFAULTS / "writing-patterns.md").read_text()
+
+
+def test_which_and_customize_the_referee_checklist(capsys):
+    assert main(["which", "referee-checklist"]) == 0
+    assert capsys.readouterr().out.strip() == str(DEFAULTS / "referee-checklist.md")
+    assert main(["customize", "referee-checklist"]) == 0
+    copy = personal() / "referee-checklist.md"
+    assert capsys.readouterr().out.strip() == str(copy)
+    assert copy.read_text() == (DEFAULTS / "referee-checklist.md").read_text()
+    assert main(["which", "referee-checklist"]) == 0 and capsys.readouterr().out.strip() == str(copy)
+    assert main(["which"]) == 2 and "referee-checklist" in capsys.readouterr().err

@@ -51,6 +51,15 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - `decisions_index.py`: a `### D-…` line inside a fenced code block is treated as a decision heading.
 - `check_pointers.py`: a bare filename such as `numbers.tex` is resolved against the project root only. Use full relative paths.
 
+## Reference lookup (`check_bib.py --lookup`)
+
+- **Thin coverage.** OpenAlex covers working papers, reports, books, data and law thinly, so a correct entry of those kinds is often `not confirmed`; open its URL or DOI.
+- **Wrong matches.** Two works that share a main title, first author and year can verify against each other. The lenient author rule (any word of the first author's surname) can also accept a wrong author with a common surname. A name written without a comma matches on any word but its first, and on its first word when that is a record author's last word; one of four or more words is taken as an institution and not compared; and a two-word name ending in Banks, Board, Center or Office is read as a person ("Carter Center" too).
+- **Languages.** Non-English titles match less well.
+- **Two readers of the `.bib`.** `check_bib.py` finds keys with a simple pattern and the lookup with a fuller parser; an entry the first reads but the second can't parse shows as `unchecked: <key>: could not read the entry`.
+- **Stale verdicts.** Cached verdicts last up to 180 days, so a record corrected upstream needs `--refresh`.
+- **Visibility.** OpenAlex and arXiv see the machine's IP address alongside the list of titles, which together describe the paper's topic. Nothing from the draft is sent, and private entries (`@unpublished`, a mimeo, a draft) are never looked up.
+
 ## Scaffold (`scaffold.py`)
 
 - A failed `attach-paper` leaves `research.yml` with the detected branch. Rerunning `attach-paper` sets it again, so this is harmless.

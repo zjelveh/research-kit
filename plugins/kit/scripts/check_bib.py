@@ -3,7 +3,14 @@
 (spec §5.3). The manuscript is the paper's lint globs plus everything they \\input or \\include; its .bib
 files are the ones it names (\\bibliography, \\addbibresource), else those beside its files.
 
-Exit: 0 ok, 1 missing keys, 2 error.
+--lookup also looks the cited entries up in OpenAlex and arXiv (bib_lookup.py; references spec §3), on demand
+only: it needs the network, which nothing else here does. --refresh [KEY ...] ignores the lookup's cache (for
+every entry, or those keys), --skip KEY leaves an entry out of it, --list-uncited lists the entries nothing
+cites, and -v also prints verified entries that carry a note.
+
+Exit: 0 ok; 1 missing keys, or (with --lookup) a cited entry whose DOI or arXiv id leads to another record, or
+a cited article in a journal OpenAlex knows that is a mismatch or not found; 2 error, or a lookup that couldn't
+reach a service or failed.
 """
 from __future__ import annotations
 
@@ -20,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib import KitError, load_config  # noqa: E402
 
 CITE_RE = re.compile(r"\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^\]]*\])*\{([^}]*)\}")
-ENTRY_RE = re.compile(r"@(\w+)\s*\{\s*([^,\s]+)\s*,")
+ENTRY_RE = re.compile(r"@(\w+)\s*[{(]\s*([^,\s]+)\s*,")       # @type{key, ...} and @type(key, ...)
 FIELD_RE = re.compile(r"(?:^|[\s,])(?:doi|url)\s*=", re.IGNORECASE)
 NON_ENTRIES = {"comment", "string", "preamble"}
 # \input{x}, \include{x}, \subfile{x}, and TeX's braceless \input x
@@ -44,6 +51,7 @@ class Manuscript(NamedTuple):
     included_at: dict = {}  # a reached file or graphic -> [(the file that includes it, line)]
     unresolved_graphics: list = []  # \includegraphics names that resolve to no file
     unresolved_at: list = []  # (name, the file naming it, line) for every include that resolves to no file
+    bib_order: list = []    # the .bib files in the order the files name them (bibs as a list)
 
 
 def strip_comments(text: str) -> str:
@@ -104,7 +112,7 @@ def in_dirs(rel: Path, names: frozenset) -> bool:
 
 def walk(repo: Path, roots: list[Path], defs: dict[Path, dict[str, str]],
          skip_dirs: frozenset = frozenset()) -> Manuscript:
-    files, seen, bibs, missing, unresolved = {}, set(), set(), [], []
+    files, seen, bibs, missing, unresolved = {}, set(), {}, [], []
     graphics, at, bad_graphics, bad_at = {}, {}, [], []
     real = repo.resolve()
     stack = [(r, r.parent) for r in reversed(roots)]
@@ -157,10 +165,11 @@ def walk(repo: Path, roots: list[Path], defs: dict[Path, dict[str, str]],
                 bib = resolve(name, dirs, ".bib")
                 system = None if bib else kpsewhich(name if name.endswith(".bib") else f"{name}.bib")
                 if bib or system:
-                    bibs.add(bib or Path(system))
+                    bibs[bib or Path(system)] = None
                 else:
                     missing.append(f"{name} (named in {where})")
-    return Manuscript(list(files), bibs, missing, unresolved, list(graphics), at, bad_graphics, bad_at)
+    return Manuscript(list(files), set(bibs), missing, unresolved, list(graphics), at, bad_graphics, bad_at,
+                      list(bibs))
 
 
 def cited_keys(files: list[Path]) -> set[str]:
@@ -169,6 +178,11 @@ def cited_keys(files: list[Path]) -> set[str]:
         for m in CITE_RE.finditer(read(tex)):
             keys.update(k.strip() for k in m.group(1).split(",") if k.strip() and k.strip() != "*")
     return keys
+
+
+def cites_everything(files: list[Path]) -> bool:
+    """\\nocite{*}: every entry of the .bib is cited."""
+    return any("*" in (k.strip() for k in m.group(1).split(",")) for tex in files for m in CITE_RE.finditer(read(tex)))
 
 
 def bib_entries(bibs: list[Path]) -> dict[str, bool]:
@@ -186,7 +200,15 @@ def bib_entries(bibs: list[Path]) -> dict[str, bool]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--project", type=Path, default=Path.cwd())
+    ap.add_argument("--lookup", action="store_true", help="also look the cited entries up in OpenAlex and arXiv")
+    ap.add_argument("--refresh", nargs="*", metavar="KEY", help="with --lookup: ignore the cache (for these keys)")
+    ap.add_argument("--skip", action="extend", nargs="+", default=[], metavar="KEY",
+                    help="with --lookup: never look this entry up")
+    ap.add_argument("--list-uncited", action="store_true", help="with --lookup: list the entries nothing cites")
+    ap.add_argument("-v", "--verbose", action="store_true", help="with --lookup: print verified entries' notes")
     a = ap.parse_args(argv)
+    if not a.lookup and (a.refresh is not None or a.skip or a.list_uncited or a.verbose):
+        ap.error("--refresh, --skip, --list-uncited and -v go with --lookup")
     try:
         cfg = load_config(a.project)
         paper = a.project / cfg["paper_dir"]
@@ -223,7 +245,23 @@ def main(argv: list[str] | None = None) -> int:
               [f"{k} (slides)" for k in sorted(cited_slides - slide_entries.keys())]
     for key in missing:
         print(f"missing from .bib: {key}")
-    return 1 if missing else 0
+    code = 1 if missing else 0
+    if not a.lookup:
+        return code
+    import bib_lookup  # only here: the lookup needs the network, and nothing else in this script does
+    paper_order = doc.bib_order if doc.bibs else sorted(paper_bibs)
+    slide_order = talks.bib_order if talks.bibs else paper_order
+    try:
+        found = bib_lookup.run(a.project, [paper_order, slide_order], cited_paper | cited_slides,
+                               cites_everything(doc.files) or cites_everything(talks.files), skip=a.skip,
+                               refresh=a.refresh, list_uncited=a.list_uncited, verbose=a.verbose)
+    except (KitError, OSError) as e:
+        print(f"check_bib: ERROR: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:  # noqa: BLE001 - an odd answer or entry: one line and exit 2, never a traceback
+        print(f"check_bib: ERROR: the lookup failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+    return max(code, found)
 
 
 if __name__ == "__main__":

@@ -193,3 +193,18 @@ def test_status_line_without_commits(tmp_path):
     p.mkdir()
     git(p, "init", "-q")
     assert review_status(p) is None
+
+
+def test_a_referee_read_folder_is_not_a_review(tmp_path):
+    """The referee read (/kit:writing 5.7) keeps its reports beside the code reviews, without a meta.json."""
+    p = code_project(tmp_path)
+    fake_review(p, "a", head(p), finished="2026-10-18T10:00:00")
+    referee = p / "notes" / "reviews" / "2026-12-02T1000-referee-abc1234"
+    for name in ("brief.md", "report.md", "verdicts.md"):
+        write(referee / name, "# x\n")
+    git(p, "add", "-A")
+    git(p, "commit", "-q", "-m", "referee read")
+    assert [r["_folder"] for r in reviews(p / "notes" / "reviews")] == ["a"]
+    assert review_status(p) is None
+    write(p / "analysis" / "a.R", "x <- 99\n")
+    assert review_status(p) == "review: 1 code file changed since the last review (2026-10-18)"
