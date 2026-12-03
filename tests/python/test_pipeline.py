@@ -1,7 +1,7 @@
 import pytest
 
 import pipeline
-from build_fixture import CONFIG, git, minimal_project, write
+from build_fixture import CONFIG, git, init_repo, minimal_project, write
 
 
 def follow(files, starts, library=()):
@@ -185,22 +185,28 @@ def test_resolve_tries_the_readers_folder_and_up(tmp_path):
     assert pipeline.resolve(tmp_path, "a/plots/fig.py", "none.csv") == "none.csv"
 
 
-def test_paper_files_count_only_when_the_manuscript_names_them(tmp_path):
+def test_paper_files_count_only_when_the_manuscript_includes_them(tmp_path):
     p = minimal_project(tmp_path, CONFIG)
-    write(p / "paper" / "main.tex", "\\includegraphics{figures/fig_used}\n\\input{tables/t_used}\n")
-    for name in ("figures/fig_used.pdf", "figures/fig_old.pdf", "tables/t_used.tex", "figures/fig_made.pdf"):
+    write(p / "paper" / "main.tex", "\\includegraphics{figures/fig_used}\n\\input{tables/t_used}\n"
+                                    "% fig_old was the first draft\n")
+    for name in ("figures/fig_used.pdf", "figures/fig_old.pdf", "figures/fig_made.pdf"):
         write(p / "paper" / name, "x\n")
+    write(p / "paper" / "tables" / "t_used.tex", TABULAR)
     write(p / "paper" / "sections" / "s.tex", "\\includegraphics{figures/fig_made}\n")
+    init_repo(p / "paper")
     files = {"run_all.py": 'import subprocess\nsubprocess.run(["python", "make.py"])\n',
              "make.py": 'save_fig("fig_made", 6, 4)\n', "old.py": 'plt.savefig("paper/figures/fig_used.pdf")\n'}
     g = pipeline.graph(files, ["run_all.py"], [], {})
-    found = {x.name: x.writers for x in pipeline.paper_unmade(p, pipeline_cfg(), files, g)}
+    found = {x.name: x.writers for x in pipeline.paper_unmade(p, pipeline_cfg(), files, g, {}, {})}
     assert found == {"paper/figures/fig_used.pdf": [("old.py", 1)], "paper/tables/t_used.tex": []}
 
 
 def pipeline_cfg():
     import yaml
     return yaml.safe_load(CONFIG)
+
+
+TABULAR = "\\begin{tabular}{l}\nx \\\\\n\\end{tabular}\n"     # a table's body, as the writer's would be
 
 
 def test_a_reader_that_builds_checks_or_shows_its_path_does_not_make_it():
@@ -236,11 +242,13 @@ def test_a_paper_table_written_through_a_path_parameter_is_made_by_the_pipeline(
     p = minimal_project(tmp_path, CONFIG)
     write(p / "paper" / "main.tex", "\\input{tables/balance}\n\\input{tables/other}\n")
     for name in ("tables/balance.tex", "tables/other.tex"):
-        write(p / "paper" / name, "x\n")
+        write(p / "paper" / name, TABULAR)
+    init_repo(p / "paper")
     files = {"run_all.py": 'import subprocess\nsubprocess.run(["python", "make_tab.py"])\n',
              "make_tab.py": 'write_tex(tex_table("lc", rows, style), param_path("balance_tex"))\n'}
-    g = pipeline.graph(files, ["run_all.py"], [], {"balance_tex": "paper/tables/balance.tex"})
-    found = {x.name for x in pipeline.paper_unmade(p, pipeline_cfg(), files, g)}
+    params = {"balance_tex": "paper/tables/balance.tex"}
+    g = pipeline.graph(files, ["run_all.py"], [], params)
+    found = {x.name for x in pipeline.paper_unmade(p, pipeline_cfg(), files, g, params, params)}
     assert found == {"paper/tables/other.tex"}
 
 

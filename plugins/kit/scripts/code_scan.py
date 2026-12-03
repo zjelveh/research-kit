@@ -24,6 +24,7 @@ DATE = re.compile(r"\d{4}-\d{2}(-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?)?")
 R_DEF = re.compile(r"([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(?:function\s*\(|\\\()")
 R_ASSIGN = re.compile(r"([A-Za-z.][\w.]*)\s*(?:<-|=(?!=))")
 R_STRING = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
+CALL = re.compile(r"([A-Za-z_.][\w.]*)\s*\(")            # a call by name, as the code map counts callers
 ENTRY_POINTS = {"main", "parse_args"}                       # a driver's own entry, not analysis logic
 READER_FILES = {"analysis/params.R", "analysis/params.py",   # where the kit writes its param() readers,
                 "analysis/numbers/numbers_emit.R", "analysis/numbers/numbers_emit.py",   # its emitters,

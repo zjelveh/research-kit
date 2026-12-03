@@ -111,6 +111,27 @@ def test_checkpoint_reports_the_code_map_and_the_readme_lists_code():
     assert "| `/kit:code` |" in readme and "explore/" in readme and "/kit:figures, /kit:code," in readme
 
 
+def test_a_declared_inputs_maker_is_a_rerunnable_build_in_the_docs(capsys):
+    text = (SKILLS / "code" / "SKILL.md").read_text()
+    section2 = text[text.index("## 2."):text.index("## 3.")]
+    assert "An explore script is never the source of a paper number, nor is one through a declared input." in section2
+    assert "Its maker is a build that one command reruns with no manual steps" in section2
+    assert "never explore, scratch or archived code, never the paper's own code" in section2
+    assert "A declared input's own maker is a build that one command reruns" in section2         # run-all rule 5
+    assert "neither `# input-ok:` nor `release_ok:`" in section2
+    assert "**Inputs to check:**" in text[:text.index("## 2.")]
+    readme = (KIT / "README.md").read_text()
+    assert "never explore, scratch or archived code, the paper's own code, or the paper's outputs" in readme
+    assert "is never cleared: the maker moves" in (SKILLS / "release" / "SKILL.md").read_text()
+    assert "**A declared input's maker is checked in this repo only**" in (
+        KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
+    import inputs
+    with pytest.raises(SystemExit):
+        inputs.main(["add", "--help"])
+    assert "a build that one command reruns, another repo, or an outside source; never explore, scratch or archived " \
+           "code" in " ".join(capsys.readouterr().out.split())
+
+
 def test_code_skill_makes_the_library_the_released_code():
     text = (SKILLS / "code" / "SKILL.md").read_text()
     assert "the paper's code as it will be released" in text and "thin drivers" in text

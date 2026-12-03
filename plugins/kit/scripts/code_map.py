@@ -32,13 +32,13 @@ import kit_params  # noqa: E402
 import lint_code  # noqa: E402
 import near_copy  # noqa: E402
 import pipeline  # noqa: E402
-from code_scan import (CODE_SUFFIXES, ENTRY_POINTS, classify, code_files, kits_reader, library_folders,  # noqa: E402
-                       git_names, lines_of, literals, parse_python, py_functions, r_functions, split_comment)
+from code_scan import (CALL, CODE_SUFFIXES, ENTRY_POINTS, classify, code_files, kits_reader,  # noqa: E402
+                       library_folders, git_names, lines_of, literals, parse_python, py_functions, r_functions,
+                       split_comment)
 from kitlib import CONFIG_REL, KitError, find_project, load_config, paper_folders  # noqa: E402
 
 REPEAT_LINES = 6
 LEVELS = near_copy.BLOCK + near_copy.LIST          # what the map lists; the gate blocks at near_copy.BLOCK
-CALL = re.compile(r"([A-Za-z_.][\w.]*)\s*\(")
 TRIVIAL = re.compile(r"[\s{}()\[\],;]*")
 DATA_EXT = re.compile(r"\.(csv|tsv|txt|parquet|feather|rds|rda|rdata|dta|xls|xlsx|json|pkl|pickle|sqlite|db|gz|"
                       r"zip)$", re.I)
@@ -96,16 +96,16 @@ def significant(lines: list[str]) -> list[tuple[int, str]]:
     return out
 
 
-def _pair_runs(windows: dict, keep) -> list:
-    """Pairs of matching runs of windows: ((file, first, last), (file, first, last)), for the pairs of
-    locations that `keep` accepts. Windows that overlap themselves within one file are left out."""
+def _pair_runs(windows: dict) -> list:
+    """Pairs of matching runs of windows: ((file, first, last), (file, first, last)). Windows that overlap
+    themselves within one file are left out."""
     diagonals = defaultdict(set)
     for locs in windows.values():
         locs = sorted(set(locs))
         for i in range(len(locs)):
             for j in range(i + 1, len(locs)):
                 (fa, ka), (fb, kb) = locs[i], locs[j]
-                if keep(fa, fb) and not (fa == fb and kb - ka < REPEAT_LINES):
+                if not (fa == fb and kb - ka < REPEAT_LINES):
                     diagonals[(fa, fb, kb - ka)].add(ka)
     out = []
     for (fa, fb, off), ks in diagonals.items():
@@ -138,22 +138,23 @@ def _clusters(pairs: list) -> list[set]:
     return list(groups.values())
 
 
-def block_repeats(sigs: dict[str, list[tuple[int, str]]], classes: dict[str, str]) -> tuple[list[dict], int]:
+def block_repeats(sigs: dict[str, list[tuple[int, str]]], classes: dict[str, str]) -> list[dict]:
+    """Repeated blocks of code; archived code isn't tracked."""
     windows = defaultdict(list)
     for f, sig in sigs.items():
+        if classes[f] == "archive":
+            continue
         for k in range(len(sig) - REPEAT_LINES + 1):
             chunk = "\n".join(s for _, s in sig[k:k + REPEAT_LINES])
             windows[hashlib.sha1(chunk.encode()).hexdigest()].append((f, k))
     windows = {h: locs for h, locs in windows.items() if len(locs) > 1}
-    live = _pair_runs(windows, lambda a, b: classes[a] != "archive" and classes[b] != "archive")
-    archived = _pair_runs(windows, lambda a, b: classes[a] == "archive" or classes[b] == "archive")
     blocks = []
-    for group in _clusters(live):
+    for group in _clusters(_pair_runs(windows)):
         spans = sorted((f, sigs[f][a][0], sigs[f][z + REPEAT_LINES - 1][0]) for f, a, z in group)
         blocks.append({"spans": spans, "size": max(z - a for _, a, z in group) + REPEAT_LINES,
                        "classes": {classes[f] for f, _, _ in spans}})
     blocks.sort(key=lambda b: (not ({"library", "pipeline"} & b["classes"]), -b["size"], b["spans"]))
-    return blocks, len(_clusters(archived))
+    return blocks
 
 
 def output_writers(project: Path, cfg: dict, lits: dict[str, list[tuple[int, str]]], params: dict,
@@ -249,24 +250,27 @@ def build(project: Path, near: str | None = None) -> dict:
     reads = [(f, n, hit) for f, n, names in reads if (hit := sorted(set(names) & library_data))]
     name_repeats = sorted(((n, sorted(fs)) for n, fs in defs.items() if len(fs) > 1),
                           key=lambda x: (not ({"library", "pipeline"} & {classes[f] for f in x[1]}), x[0]))
-    blocks, archive_repeats = block_repeats(sigs, classes)
+    blocks = block_repeats(sigs, classes)
     params = {**{n: (*v, "pipeline") for n, v in pipe.items()}, **{n: (*v, "explore") for n, v in expl.items()}}
+    plain = lambda ps: {n: v for n, (v, *_) in ps.items() if isinstance(v, str) and not is_label(n)}  # noqa: E731
     core = [b for cls, b in bodies if cls in ("library", "pipeline")]
     groups = _clusters([(a, b) for _, a, b in near_copy.pairs(core, LEVELS)]) if near == "all" else None
     return {"library": library, "ignored": ignored, "classes": classes, "funcs": funcs, "callers": callers,
             "params": params,
             "param_problems": param_problems, "foreign": kit_params.foreign(project), "users": users,
             "outside": outside,
-            "name_repeats": name_repeats, "blocks": blocks, "archive_repeats": archive_repeats,
+            "name_repeats": name_repeats, "blocks": blocks,
             "bodies": bodies, "core": core, "near": None if groups is None else sorted(groups, key=lambda g: (
                 not any(classes[b.file] == "library" for b in g), -len(g), min((b.file, b.line) for b in g))),
             "writers": output_writers(project, cfg, lits, params, users), "reads": reads, "unparsed": unparsed,
-            "pipeline": pipeline_report(project, cfg, library, {n: v for n, (v, *_) in params.items()
-                                                                 if isinstance(v, str) and not is_label(n)})}
+            "pipeline": pipeline_report(project, cfg, library, plain(params), plain(pipe))}
 
 
-def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[str, str]) -> dict:
-    """What the pipeline runs, the files it reads but doesn't make, and the frozen and input entries to check."""
+def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[str, str],
+                    pipe_params: dict[str, str]) -> dict:
+    """What the pipeline runs, the files it reads but doesn't make, and the frozen and input entries to check.
+    params: the pipeline's and explore parameters; pipe_params: the pipeline's own, which decide the paper's
+    results' writers as in the release audit."""
     names = [f for f in git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
              if (project / f).is_file()]
     files = pipeline.code_files(names, cfg)
@@ -303,17 +307,21 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
         out["input_problems"] += [f"{f}:{n} writes {param}'s file, a declared input" for f, n, param in
                                   inputs.input_writes(project, own, found_inputs, params)]
     starts = pipeline.run_alls(cfg, files, library)
+    numbers, root = [pipeline.NUMBERS[lang] for lang in cfg["languages"]], str(project.resolve())
     if starts is None:
+        out["input_problems"] += inputs.maker_problems(project, cfg, library, texts, found_inputs, pipe_params)
         return out
-    g = pipeline.graph(texts, starts, library, params, [pipeline.NUMBERS[lang] for lang in cfg["languages"]],
-                       str(project.resolve()))
+    g = pipeline.graph(texts, starts, library, params, numbers, root)
+    out["input_problems"] += inputs.maker_problems(     # as the audit reads them: the pipeline's parameters only
+        project, cfg, library, texts, found_inputs, pipe_params, starts, lambda: pipeline.reparam(
+            g, texts, pipe_params, root, {n for n, v in params.items() if pipe_params.get(n) != v}))
     out["run"] = len(g.run)
     in_folders = sorted(inputs.declared_by_folders(project, g, found_inputs, params))  # reads a folder entry declares
     out["unmade"] = pipeline.unmade(g, [e["path"] for e in entries] + [value for _, value in declared] + in_folders)
     for x in out["unmade"]:                      # show the file as a path from the project root, when it exists
         x.name = next((r for f, _ in x.writers if (project / (r := pipeline.resolve(project, f, x.name))).is_file()),
                       x.name)
-    out["paper"] = pipeline.paper_unmade(project, cfg, texts, g)
+    out["paper"] = pipeline.paper_unmade(project, cfg, texts, g, pipe_params, params)
     out["run_all_rules"] = pipeline.run_all_rules(project, cfg, texts, starts, library,
                                                   (project / inputs.MANIFEST).is_file())
     return out
@@ -338,8 +346,7 @@ def summary(m: dict) -> list[str]:
              *([f"{_n(len(labels), 'label')} ({sum(1 for n in labels if not m['users'].get(n))} not found in code)"]
                if labels else []),
              f"{_n(sum(len(v) for v in m['outside'].values()), 'function')} outside the library",
-             f"{_n(pipe_rep, 'repeat')} in pipeline code ({all_rep - pipe_rep} in explore, "
-             f"{m['archive_repeats']} with archive copies)",
+             f"{_n(pipe_rep, 'repeat')} in pipeline code ({all_rep - pipe_rep} in explore)",
              *([] if m["near"] is None else [f"{_n(len(m['near']), 'group')} of near copies"]),
              "paper not attached" if writers is None else f"{_n(len(writers), 'output')} with several writers",
              f"{_n(len(m['reads']), 'direct read')} of library data"]
@@ -449,15 +456,21 @@ def report(m: dict, mode: str = "map", only: set[str] | None = None, typed: list
 
 def pipeline_section(pl: dict) -> list[str]:
     out = ["", "## Files the pipeline reads but doesn't make (declare a result kept on purpose with frozen.py add, "
-                "or data git can't hold with inputs.py add)"]
+                "or data git can't hold with inputs.py add; for the paper's files, release_ok:)"]
     if pl["run"] is None:
         out.append("no run-all script: name the scripts that run the pipeline in research.yml's run_all key")
     at = lambda ws: ", ".join("the paper" if f == "paper" else f"{f}:{n}" for f, n in ws)  # noqa: E731
     for x in pl["unmade"]:
         out.append(f"{x.name}  read by {at(x.readers)}; written only by {at(x.writers)}")
     for x in pl["paper"]:
-        out.append(f"{x.name}  used by the paper; " + (f"named only outside the pipeline, by {at(x.writers)}"
-                                                       if x.writers else "no script names it"))
+        if x.kind == "include":                  # an include the kit can't follow, in the audit's words
+            out.append(f"{x.name}: {x.note}")
+            continue
+        said = [x.note] if x.note else []        # a header note first, then the files outside the pipeline
+        said += [f"named only outside the pipeline, by {at(x.writers)}"] if x.writers else \
+            [] if x.note else ["no script names it"]
+        said += ["if it is part of the text, add it to lint.paper.globs in .claude/research.yml"] if x.prose else []
+        out.append(f"{x.name}  used by the paper; " + "; ".join(said))
     if pl["run"] is not None and not pl["unmade"] and not pl["paper"]:
         out.append("none")
     out += [f"run_all entry {f} does not exist" for f in pl["missing"]]

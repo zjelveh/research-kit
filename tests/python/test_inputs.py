@@ -183,11 +183,13 @@ def test_a_declared_input_leaves_the_unmade_list_and_the_map_checks_it(project, 
     add(project)
     code_map.main(["--project", str(project)])
     out = capsys.readouterr().out
-    assert "data/cases.csv  read by" not in out and "inputs: 1 declared, 0 to check" in out.splitlines()[0]
+    assert "data/cases.csv  read by" not in out and "inputs: 1 declared, 1 to check" in out.splitlines()[0]
+    assert ("to check: analysis/explore/2026-11-30-build-cases.py:2: writes data_cases's file, a declared input, from "
+            "explore or scratch code") in out                     # its maker is no explore script (input makers spec)
     write(project / "data/cases.csv", "id\n")
     code_map.main(["--project", str(project)])
     out = capsys.readouterr().out
-    assert "inputs: 1 declared, 1 to check" in out.splitlines()[0]
+    assert "inputs: 1 declared, 2 to check" in out.splitlines()[0]
     assert "to check: data_cases: 3 bytes, but 9 were accepted" in out
 
 

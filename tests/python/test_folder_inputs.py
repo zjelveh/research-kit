@@ -279,7 +279,7 @@ def test_the_archive_check_counts_a_folder_read_as_made(project, capsys, declare
     write(p / "run_all.py", 'import subprocess\nfor s in ["analysis/make_raw.py", "analysis/make_fig.py", '
                             '"analysis/read_raw.py"]:\n    subprocess.run(["python", s])\n')
     if declared:
-        inputs.add(p, "raw_dir", "analysis/make_raw.py", "the case files", "on request", "victim_*.csv | admin_*.csv")
+        inputs.add(p, "raw_dir", "the agency's extracts", "the case files", "on request", "victim_*.csv | admin_*.csv")
     git(p, "add", "-A")
     git(p, "add", "-f", "analysis/inputs.yml", "analysis/check_inputs.py", "analysis/check_inputs.R", LISTING) \
         if declared else None

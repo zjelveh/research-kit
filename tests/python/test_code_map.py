@@ -5,7 +5,11 @@ import pytest
 import code_map
 import code_scan
 import lint_code
-from build_fixture import CONFIG, git, minimal_project, write
+import release
+from build_fixture import CONFIG, git, init_repo, minimal_project, write
+from test_release_audit import MAIN, PY_CONFIG, RUN_ALL, TABLE
+from test_release_audit import PARAMS as RELEASE_PARAMS
+from test_release_audit import project as release_project
 
 LIB_CONFIG = CONFIG + "library: [analysis/R, analysis/paths.py]\n"
 
@@ -175,7 +179,7 @@ def test_all_mode_adds_functions_outside_and_the_backlog(project, capsys):
 def test_summary_counts(project, capsys):
     first = out_of(capsys, project, "--files", "analysis/run_a.R").splitlines()[0]
     assert "3 functions outside the library" in first
-    assert "2 repeats in pipeline code (0 in explore, 1 with archive copies)" in first
+    assert "2 repeats in pipeline code (0 in explore)," in first
     assert "1 output with several writers" in first and "1 direct read of library data" in first
 
 
@@ -513,3 +517,212 @@ def test_label_keys_come_from_the_writer_template():
     params = {"label_x_1": ("X", 1, "", "pipeline"), "outcomes": (["x.1", "café", ""], 2, "", "pipeline")}
     code_map.label_uses(users, {"b.py": [(1, "x-1"), (2, "café")]}, params)
     assert users["label_x_1"] == {"a.R", "b.py"}
+
+
+# The paper list agrees with the release audit (map paper list spec, 0.17.2): the map lists the audit's results that
+# no pipeline file writes, and the includes it can't follow. Each project's paper folder is a clone.
+
+def runs(*steps):
+    """The release fixture's run-all, also running these steps."""
+    return RUN_ALL.replace('"analysis/make_fig.py", ', '"analysis/make_fig.py", ' + "".join(f'"{s}", ' for s in steps))
+
+
+def including(*lines):
+    """The release fixture's main.tex with these lines added at its end."""
+    return MAIN.replace("\\end{document}", "".join(f"{x}\n" for x in lines) + "\\end{document}")
+
+
+def paper_list(p):
+    """The map's paper list: each name, with the line the map shows for it."""
+    pl = code_map.build(p)["pipeline"]
+    shown = code_map.pipeline_section(pl)
+    return {x.name: next(line for line in shown if line.startswith(x.name)) for x in pl["paper"]}
+
+
+def unmade_lines(p):
+    """The audit's lines about results no pipeline file writes and includes it can't follow."""
+    return [x for x in release.audit(p).lines.get(release.RESULTS, [])
+            if "no pipeline file writes it" in x or "an include the kit can't follow" in x]
+
+
+def audit_name(line):
+    """What the map calls the thing an audit line is about."""
+    if "an include the kit can't follow" in line:
+        return line.split(": an include the kit can't follow")[0]
+    return line.split(": in the paper, but")[0].split(" (included at ")[0]
+
+
+@pytest.mark.parametrize("include, name, param", [
+    ("\\input{tables/table_x}", "tables/table_x.tex", "x_table_file"),
+    ("\\includegraphics{figures/fig_x.pdf}", "figures/fig_x.pdf", "fig_x_file")], ids=["table", "figure"])
+def test_a_result_written_through_a_parameter_holding_a_bare_file_name_is_made(tmp_path, include, name, param):
+    params = RELEASE_PARAMS + f"# The x result\n{param}: '{name.split('/')[1]}'\n"
+    code = {"analysis/make_x.py": 'from params import param, param_path\n\n'
+                                  f'write_out(x_result(pd.read_csv(param_path("summary"))), param("{param}"))\n',
+            "analysis/run_all.py": runs("analysis/make_x.py")}
+    paper = {"main.tex": including(include), name: TABLE if name.endswith(".tex") else "%PDF\n"}
+    p = release_project(tmp_path, code=code, paper=paper, params=params)
+    assert f"paper/{name}" in release.audit(p).results
+    assert paper_list(p) == {}
+
+
+def test_a_figure_only_an_archived_draft_includes_is_on_neither_list(tmp_path):
+    deep = PY_CONFIG.replace('"sections/*.tex"', '"sections/**/*.tex"')
+    paper = {"sections/_archive/v1.tex": "\\includegraphics{figures/fig_gone}\n", "figures/fig_gone.pdf": "%PDF\n"}
+    p = release_project(tmp_path, paper=paper, config=deep)
+    assert not any("fig_gone" in x for x in release.audit(p).lines.get(release.RESULTS, []))
+    assert paper_list(p) == {}
+
+
+def test_a_backup_beside_a_made_figure_is_on_neither_list(tmp_path):
+    params = RELEASE_PARAMS + "# The x figure\nfig_x_file: 'fig_x.pdf'\n"
+    code = {"analysis/make_x.py": 'save_figure(x_fig(pd.read_csv(param_path("summary"))), param("fig_x_file"))\n',
+            "analysis/run_all.py": runs("analysis/make_x.py")}
+    paper = {"main.tex": including("\\includegraphics{figures/fig_x.pdf}  % the old one: figures/fig_x.pdf.bak"),
+             "figures/fig_x.pdf": "%PDF\n", "figures/fig_x.pdf.bak": "%PDF\n"}
+    p = release_project(tmp_path, code=code, paper=paper, params=params)
+    a = release.audit(p)
+    assert "paper/figures/fig_x.pdf" in a.results and not any(".bak" in x for x in a.lines.get(release.RESULTS, []))
+    assert paper_list(p) == {}
+
+
+def test_a_table_no_pipeline_file_writes_is_on_both_lists_unless_cleared(tmp_path):
+    p = release_project(tmp_path, paper={"main.tex": including("\\input{tables/old}"), "tables/old.tex": TABLE})
+    assert list(paper_list(p)) == ["paper/tables/old.tex"]
+    heading = code_map.pipeline_section(code_map.build(p)["pipeline"])[1]
+    assert "frozen.py add" in heading and "for the paper's files, release_ok:" in heading
+    assert [audit_name(x) for x in unmade_lines(p)] == ["paper/tables/old.tex"]
+    write(p / ".claude" / "research.yml", PY_CONFIG + "release_ok:\n  paper/tables/old.tex: the 2024 table\n")
+    assert paper_list(p) == {} and unmade_lines(p) == []
+    write(p / ".claude" / "research.yml", PY_CONFIG)
+    write(p / "paper" / "main.tex", including("\\input{tables/old} % release-ok: kept from the 2024 run"))
+    assert paper_list(p) == {} and unmade_lines(p) == []
+
+
+def test_a_table_whose_header_names_a_script_the_pipeline_runs_is_made(tmp_path):
+    code = {"analysis/make_body.py": "write_tex(t, out)\n", "analysis/run_all.py": runs("analysis/make_body.py")}
+    paper = {"main.tex": including("\\input{tables/body}"),
+             "tables/body.tex": "% Generated by make_body.py; edit the code that writes it, not this file.\n" + TABLE}
+    p = release_project(tmp_path, code=code, paper=paper)
+    assert "paper/tables/body.tex" in release.audit(p).results
+    assert paper_list(p) == {}
+
+
+def test_a_table_whose_header_names_a_script_the_pipeline_doesnt_run_is_listed_with_the_note(tmp_path):
+    paper = {"tables/main.tex": "% Generated by gone.py; edit the code that writes it, not this file.\n" + TABLE}
+    p = release_project(tmp_path, paper=paper)
+    assert paper_list(p) == {"paper/tables/main.tex": "paper/tables/main.tex  used by the paper; its header names "
+                                                      "gone.py, which the pipeline doesn't run"}
+    assert [audit_name(x) for x in unmade_lines(p)] == ["paper/tables/main.tex"]
+
+
+def test_a_figure_outside_the_kits_folders_is_listed(tmp_path):
+    paper = {"main.tex": including("\\includegraphics{results/fig_y.pdf}"), "results/fig_y.pdf": "%PDF\n"}
+    p = release_project(tmp_path, paper=paper)
+    assert paper_list(p) == {"paper/results/fig_y.pdf": "paper/results/fig_y.pdf  used by the paper; no script "
+                                                        "names it"}
+    assert [audit_name(x) for x in unmade_lines(p)] == ["paper/results/fig_y.pdf"]
+
+
+def test_an_include_the_kit_cant_follow_is_listed_as_the_audit_says_it(tmp_path):
+    p = release_project(tmp_path, paper={"main.tex": including("\\newcommand{\\sect}[1]{\\input{sections/#1}}")})
+    [line] = unmade_lines(p)
+    assert line.startswith("paper/main.tex:6: sections/#1: an include the kit can't follow")
+    assert list(paper_list(p).values()) == [line]
+
+
+def test_a_text_file_no_pipeline_file_writes_is_listed_with_the_globs_hint(tmp_path):
+    paper = {"sections/results.tex": "\\input{text/discussion}\n",
+             "text/discussion.tex": "Our reading of the second report.\n"}
+    p = release_project(tmp_path, paper=paper)
+    assert paper_list(p) == {"paper/text/discussion.tex": "paper/text/discussion.tex  used by the paper; no script "
+                                                          "names it; if it is part of the text, add it to "
+                                                          "lint.paper.globs in .claude/research.yml"}
+    [line] = unmade_lines(p)
+    assert line.startswith("paper/text/discussion.tex (included at paper/sections/results.tex:1)")
+    assert "lint.paper.globs" in line
+
+
+def test_a_result_outside_the_paper_folder_and_a_symlinked_paper_folder(tmp_path):
+    p = release_project(tmp_path, paper={"main.tex": including("\\includegraphics{../output/fig_z.pdf}")},
+                        code={"output/fig_z.pdf": "%PDF\n"})
+    assert list(paper_list(p)) == ["output/fig_z.pdf"]
+    assert [audit_name(x) for x in unmade_lines(p)] == ["output/fig_z.pdf"]
+    q = release_project(tmp_path / "s", commit=False, paper={
+        "main.tex": including("\\input{tables/old}", "\\input{../shared/boiler}"), "tables/old.tex": TABLE})
+    real = tmp_path / "s" / "elsewhere" / "paper"
+    real.parent.mkdir()
+    shutil.move(str(q / "paper"), str(real))
+    (q / "paper").symlink_to(real)
+    write(real.parent / "shared" / "boiler.tex", TABLE)
+    init_repo(q)
+    init_repo(real)
+    assert list(paper_list(q)) == ["paper/tables/old.tex"]
+    assert [audit_name(x) for x in unmade_lines(q)] == ["paper/tables/old.tex"]
+    assert any("boiler.tex" in x and "outside the project" in x for x in release.audit(q).lines[release.RESULTS])
+
+
+def test_a_results_writers_outside_the_pipeline_are_named_but_never_archived_ones(tmp_path):
+    params = RELEASE_PARAMS + "# The explore figure\nfig_e_file: 'fig_e.pdf'\n"
+    code = {"analysis/explore/2026-12-03-e.py": 'save_figure(e_fig(d), param("fig_e_file"))\n',
+            "analysis/archive/make_a.py": 'plt.savefig("paper/figures/fig_a.pdf")\n'}
+    paper = {"main.tex": including("\\includegraphics{figures/fig_e}", "\\includegraphics{figures/fig_a}"),
+             "figures/fig_e.pdf": "%PDF\n", "figures/fig_a.pdf": "%PDF\n"}
+    p = release_project(tmp_path, code=code, paper=paper, params=params)
+    assert paper_list(p) == {
+        "paper/figures/fig_e.pdf": "paper/figures/fig_e.pdf  used by the paper; named only outside the pipeline, by "
+                                   "analysis/explore/2026-12-03-e.py:1",
+        "paper/figures/fig_a.pdf": "paper/figures/fig_a.pdf  used by the paper; no script names it"}
+
+
+def test_a_result_written_through_an_explore_parameter_names_the_explore_script(tmp_path):
+    code = {"analysis/explore/x.py": 'save_figure(e_fig(d), param("fig_e_file"))\n',
+            "analysis/explore/params.yml": HEADER + "# The explore figure\nfig_e_file: 'fig_e.pdf'\n"}
+    paper = {"main.tex": including("\\includegraphics{figures/fig_e}"), "figures/fig_e.pdf": "%PDF\n"}
+    p = release_project(tmp_path, code=code, paper=paper)
+    assert paper_list(p) == {"paper/figures/fig_e.pdf": "paper/figures/fig_e.pdf  used by the paper; named only "
+                                                        "outside the pipeline, by analysis/explore/x.py:1"}
+    assert [audit_name(x) for x in unmade_lines(p)] == ["paper/figures/fig_e.pdf"]
+
+
+def test_the_maps_paper_list_is_the_audits(tmp_path):
+    params = RELEASE_PARAMS + ("# The x table\nx_table_file: 'table_x.tex'\n# The x figure\nfig_x_file: 'fig_x.pdf'\n"
+                               "# The explore figure\nfig_e_file: 'fig_e.pdf'\n")
+    code = {"analysis/make_x.py": 'write_out(x_table(pd.read_csv(param_path("summary"))), param("x_table_file"))\n'
+                                  'save_figure(x_fig(pd.read_csv(param_path("summary"))), param("fig_x_file"))\n',
+            "analysis/make_body.py": "write_tex(t, out)\n",
+            "analysis/run_all.py": runs("analysis/make_x.py", "analysis/make_body.py"),
+            "analysis/explore/2026-12-03-e.py": 'save_figure(e_fig(d), param("fig_e_file"))\n',
+            "analysis/archive/make_a.py": 'plt.savefig("paper/figures/fig_a.pdf")\n',
+            "output/fig_z.pdf": "%PDF\n"}
+    main = including("\\input{tables/table_x}", "\\includegraphics{figures/fig_x.pdf}  % old: figures/fig_x.pdf.bak",
+                     "\\input{tables/old}", "\\input{tables/kept}", "\\input{tables/again} % release-ok: from 2024",
+                     "\\input{tables/body}", "\\input{tables/gone}", "\\includegraphics{results/fig_y.pdf}",
+                     "\\newcommand{\\sect}[1]{\\input{sections/#1}}", "\\includegraphics{../output/fig_z.pdf}",
+                     "\\input{../../shared/boiler}", "\\includegraphics{figures/fig_e}",
+                     "\\includegraphics{figures/fig_a}")
+    paper = {"main.tex": main, "tables/table_x.tex": TABLE, "figures/fig_x.pdf": "%PDF\n",
+             "figures/fig_x.pdf.bak": "%PDF\n", "sections/_archive/v1.tex": "\\includegraphics{figures/fig_gone}\n",
+             "figures/fig_gone.pdf": "%PDF\n", "tables/old.tex": TABLE, "tables/kept.tex": TABLE,
+             "tables/again.tex": TABLE,
+             "tables/body.tex": "% Generated by make_body.py; edit the code that writes it, not this file.\n" + TABLE,
+             "tables/gone.tex": "% Generated by gone.py; edit the code that writes it, not this file.\n" + TABLE,
+             "results/fig_y.pdf": "%PDF\n", "sections/results.tex": "\\input{text/discussion}\n",
+             "text/discussion.tex": "Our reading of the second report.\n", "figures/fig_e.pdf": "%PDF\n",
+             "figures/fig_a.pdf": "%PDF\n"}
+    config = (PY_CONFIG.replace('"sections/*.tex"', '"sections/**/*.tex"')
+              + "release_ok:\n  paper/tables/kept.tex: kept from the 2024 run\n")
+    write(tmp_path / "shared" / "boiler.tex", TABLE)
+    p = release_project(tmp_path, code=code, paper=paper, params=params, config=config)
+    listed = set(paper_list(p))
+    assert listed == {audit_name(x) for x in unmade_lines(p)}
+    assert listed == {"paper/tables/old.tex", "paper/tables/gone.tex", "paper/results/fig_y.pdf",
+                      "paper/main.tex:14: sections/#1", "output/fig_z.pdf", "paper/text/discussion.tex",
+                      "paper/figures/fig_e.pdf", "paper/figures/fig_a.pdf"}
+    assert any("boiler.tex" in x and "outside the project" in x for x in release.audit(p).lines[release.RESULTS])
+
+
+def test_the_summary_no_longer_counts_archive_copies(project, capsys):
+    first = out_of(capsys, project).splitlines()[0]
+    assert (project / "analysis" / "archive" / "old.R").is_file() and "archive" not in first
+    assert "2 repeats in pipeline code (0 in explore)," in first

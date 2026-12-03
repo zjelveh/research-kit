@@ -3,7 +3,10 @@
 
   inputs.py add <param> [--files '<pattern> | ...'] --made-by <text> --why <text> --access <text> [--project P]
       add or replace <param>'s entry in analysis/inputs.yml, with its file's SHA-256, size and today's date, and
-      copy the check script for each of the project's languages into analysis/; commits nothing. With --files,
+      copy the check script for each of the project's languages into analysis/; commits nothing. --made-by names a
+      build that one command reruns, another repo, or an outside source; it is refused when it names explore,
+      scratch or archived code (a folder too), a step of the paper's run-all, or a runner that runs explore,
+      scratch or archived code. With --files,
       <param> names a folder: every file the patterns match is listed with its SHA-256 in
       analysis/inputs/<param>.sha256 (folder inputs spec)
   inputs.py accept (<param>... | --changed) [--project P]
@@ -17,12 +20,14 @@ Exit: 0 ok, 1 an input doesn't match (check), 2 error.
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime as dt
 import posixpath
 import re
 import shutil
 import subprocess
 import sys
+from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +37,8 @@ import pipeline  # noqa: E402
 from check_inputs import HEADER, KEYS, LISTINGS, MARKER, TEXT, InputsError, parse, problems, sha256  # noqa: E402
 from check_inputs import lines as check_lines  # noqa: E402
 from check_inputs import listing_sha256, listing_text, matching, parse_listing, patterns  # noqa: E402
+from code_scan import (CALL, READER_FILES, classify, git_names, kits_reader, library_folders, lines_of,  # noqa: E402
+                       literals, own_path, parse_python, split_comment, top_level_definitions)
 from kitlib import KitError, find_project, git, load_config  # noqa: E402
 
 MANIFEST = Path("analysis") / "inputs.yml"
@@ -258,11 +265,14 @@ def written_name(c: str, cb: str, start: int, end: int) -> str | None:
     return None
 
 
-def input_writes(project: Path, texts: dict[str, str], entries: list[dict], params: dict[str, str]) -> list[tuple]:
+def input_writes(project: Path, texts: dict[str, str], entries: list[dict], params: dict[str, str],
+                 makers: bool = False) -> list[tuple]:
     """(file, line, param) where a code file writes a declared input (declared inputs spec §5): the input's path,
     as param_path("<param>"), a variable assigned from a path expression of it (until it is reassigned or a function
     starts), or a literal equal to its path, is the target of a write; the file its entry's made_by names may write
-    it, and a line ending # input-ok: <reason> is allowed."""
+    it, as may a file a path in it names and the files that one runs (input makers spec, after its code review), and
+    a line ending # input-ok: <reason> is allowed. makers: for the maker checks (input makers spec §8), nothing is
+    allowed, and a literal is also read from the writer's folder and each one above, as the graph does."""
     root = project.resolve()
     by_path = {}                                 # resolved path -> param
     for e in entries:
@@ -272,7 +282,24 @@ def input_writes(project: Path, texts: dict[str, str], entries: list[dict], para
             by_path[(q if q.is_absolute() else root / q).resolve()] = e["param"]
     names = {q.name for q in by_path}            # a literal is resolved only when its file name is an input's
     declared = {e["param"] for e in entries}
-    made_by = {e["param"]: posixpath.normpath(e["made_by"]) for e in entries}
+    made_by, exempt, runs = {e["param"]: e["made_by"] for e in entries}, {}, []
+
+    def maker_of(param: str, f: str) -> bool:
+        """The file the entry's made_by names (its whole text, or a path in it), or one such a file runs; never a
+        file the paper's pipeline runs."""
+        if param not in exempt:
+            if not runs:
+                cfg = load_config(project)
+                library = library_folders(project, cfg)
+                names = [g for g in git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+                         if (project / g).is_file()]
+                code = {g: t for g in pipeline.code_files(names, cfg) if (t := _read(project / g)) is not None}
+                starts = pipeline.run_alls(cfg, sorted(code), library)
+                runs.extend([pipeline.Runs(code, code.get),
+                             pipeline.run_reach(code, starts, library, cfg) if starts else set()])
+            paths = made_by_paths(project, made_by[param])
+            exempt[param] = ({posixpath.normpath(made_by[param]), *paths} | runs[0].reach(paths)) - runs[1]
+        return f in exempt[param]
     from check_inputs import pattern_regex
     folder_rx = {}                               # a folder entry: a write counts when its name matches or is unknown
     for e in entries:
@@ -283,10 +310,12 @@ def input_writes(project: Path, texts: dict[str, str], entries: list[dict], para
                 folder_rx[e["param"]] = []
     out = []
     for f, text in sorted(texts.items()):
-        if not f.endswith((".R", ".r", ".py")):
-            continue
+        if not f.endswith((".R", ".r", ".py")) or not any(x in text for x in declared | names):
+            continue                             # it names no input: it writes none
         raw = text.splitlines()
         body = pipeline.without_docstrings(text) if f.endswith(".py") else text
+        folder = PurePosixPath(f).parent
+        bases = [root / d for d in [folder, *folder.parents]] if makers else [root]
         held: dict[str, str] = {}                # variable -> the input param its path expression names
         for n, c in pipeline.statements(f, body):
             if FUNCTION.search(c):
@@ -299,7 +328,8 @@ def input_writes(project: Path, texts: dict[str, str], entries: list[dict], para
                 text_ = m.group()[1:-1]
                 if text_ and PurePosixPath(text_).name in names:
                     lit = Path(text_).expanduser()
-                    if hit := by_path.get((lit if lit.is_absolute() else root / lit).resolve()):
+                    tried = [lit] if lit.is_absolute() else [b / lit for b in bases]
+                    if hit := next((by_path[q] for q in map(Path.resolve, tried) if q in by_path), None):
                         spots.append((m.start(), m.end(), hit))
             target = (m.group(1) if (m := pipeline.ASSIGN.match(cb)) else None)
             if target is not None:
@@ -314,15 +344,413 @@ def input_writes(project: Path, texts: dict[str, str], entries: list[dict], para
                 spots += [(m.start(), m.end(), param)
                           for m in re.finditer(r"(?<![\w.$])" + re.escape(var) + r"(?![\w.])(?!\s*=(?!=))", cb)
                           if m.start() != (cb.index(var) if target == var else -1)]
-            if n <= len(raw) and ALLOWED in raw[n - 1]:
+            if not makers and n <= len(raw) and ALLOWED in raw[n - 1]:
                 continue
             for start, end, param in spots:
-                if _target(c, cb, start, end) and made_by[param] != f:
+                if _target(c, cb, start, end) and (makers or not maker_of(param, f)):
                     if param in folder_rx and (name := written_name(c, cb, start, end)) is not None \
                             and not any(r.fullmatch(name) for r in folder_rx[param]):
                         continue                 # a file the folder input's patterns don't take
                     out.append((f, n, param))
     return sorted(set(out))
+
+
+# --- a declared input's maker (input makers spec) ---------------------------------------------------------------------
+
+MAKER_CODE = (".R", ".r", ".py", ".sh", ".ipynb", ".Rmd", ".qmd")   # the code a made_by may name
+MAKER_FIX = ("a declared input is made by a build that one command reruns, outside explore, scratch and archive "
+             "folders, or comes from outside the project; move the maker into such a build, or the step into the "
+             "paper's pipeline")
+RUN_CAUSE = "which the paper's pipeline runs"
+RUN_FIX = ("the pipeline would make its own input; drop the entry and let the pipeline make the file, or move the "
+           "maker into a build of its own")
+KINDS = {"explore": "explore or scratch code", "archive": "archived code"}
+STARTS, ENDS = "([{<'\"`", ")]}>'\"`.,;:"          # stripped from a made_by word's ends: (dir), x.py,
+ABSOLUTE = re.compile(r"(?:/|~|[A-Za-z]:[\\/])")
+
+
+def maker_files(project: Path, cfg: dict) -> list[str]:
+    """The project's own code files a made_by may name: R, Python and shell files, notebooks and R Markdown."""
+    return sorted(f for f in git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+                  if f.endswith(MAKER_CODE) and own_path(f, cfg) and (project / f).is_file())
+
+
+def made_by_paths(project: Path, made_by: str) -> list[str]:
+    """The paths a made_by holds, from the project root: each word with a / or a code suffix, its surrounding
+    punctuation stripped, an absolute path inside the project made relative; not a URL or a path outside it."""
+    root, out = project.resolve(), []
+    for word in made_by.split():
+        word = word.lstrip(STARTS).rstrip(ENDS)
+        if not word or "://" in word or ("/" not in word and not word.endswith(MAKER_CODE)):
+            continue
+        if word.startswith(("/", "~")):
+            p = Path(word).expanduser().resolve()
+            if root not in p.parents:
+                continue                         # another repo, or another machine's path
+            word = p.relative_to(root).as_posix()
+        rel = posixpath.normpath(word)
+        if rel not in (".", "..") and not rel.startswith("../"):
+            out.append(rel)
+    return out
+
+
+def named_files(project: Path, made_by: str, files: list[str]) -> list[tuple[list[str], bool]]:
+    """The project's code files a made_by names (input makers spec §8), for each path in it, and whether the path
+    names its file exactly from the project root; one that doesn't is matched by its ending, then by its bare name.
+    A folder is named_folders'."""
+    known, out = set(files), []
+    for rel in made_by_paths(project, made_by):
+        if rel in known:
+            out.append(([rel], True))
+        elif not (project / rel).is_dir():
+            name = PurePosixPath(rel).name
+            hits = [f for f in files if f.endswith("/" + rel)] or [f for f in files if PurePosixPath(f).name == name]
+            if hits:
+                out.append((hits, False))
+    return out
+
+
+def made_by_problems(project: Path, library: list[str], made_by: str, files: list[str], runs: pipeline.Runs,
+                     run: set[str] | None) -> tuple[list[tuple[str, str]], set[str], set[str]]:
+    """Check 2 (input makers spec §3, §8, and its code review) for one entry: (what made_by names, why it is a
+    finding) for an explore or archive folder; files of that kind (a path that doesn't name its file exactly only
+    when every file it matches is); a file the paper's pipeline runs (run: what it runs, None without a run-all);
+    a file that runs explore or archived code (runs: what scripts run). With the files the findings name, and the
+    makers: the files a path names exactly."""
+    found, said, makers = [], set(), set()
+    for rel in made_by_paths(project, made_by):
+        if (project / rel).is_dir() and (kind := classify(f"{rel}/x", library)) in KINDS:
+            found.append((f"{rel}/", KINDS[kind]))
+    for hits, exact in named_files(project, made_by, files):
+        kinds = {f: classify(f, library) for f in hits}
+        if all(k in KINDS for k in kinds.values()):
+            found += [(f, KINDS[kinds[f]]) for f in hits]
+            said |= set(hits)
+            makers |= set(hits) if exact else set()
+            continue
+        if not exact:
+            continue                             # a bare name or an ending, not all explore: no finding, no maker
+        f = hits[0]
+        makers.add(f)
+        if run is not None and f in run:
+            found.append((f, RUN_CAUSE))
+            said.add(f)
+            continue
+        reached = runs.reach([f]) - {f}
+        if run is not None and (ours := sorted(g for g in (runs.reach([f], imports=False) - {f}) & run
+                                               if classify(g, library) != "library" and g not in READER_FILES)):
+            found.append((f, f"which runs {', '.join(near(g, f) for g in ours)}, "
+                             f"{'a step' if len(ours) == 1 else 'steps'} of the paper's pipeline"))
+            said |= {f, *ours}
+        if (bad := sorted(g for g in reached if classify(g, library) in KINDS)):
+            found.append((f, f"which runs {', '.join(near(g, f) for g in bad)}, {KINDS[classify(bad[0], library)]}"))
+            said |= {f, *bad}
+    return list(dict.fromkeys(found)), said, makers
+
+
+def near(path: str, base: str) -> str:
+    """A path as a line about base shows it: from base's folder when it lies inside it."""
+    folder = PurePosixPath(base).parent.as_posix()
+    return path[len(folder) + 1:] if folder != "." and path.startswith(folder + "/") else path
+
+
+def named_line(params: list[str], named: str, cause: str) -> str:
+    pipeline_ = cause == RUN_CAUSE or cause.endswith("of the paper's pipeline")
+    return (f"{MANIFEST.as_posix()}: {', '.join(params)}: made_by names {named}, {cause}: "
+            f"{RUN_FIX if pipeline_ else MAKER_FIX}")
+
+
+def check_made_by(project: Path, cfg: dict, param: str, made_by: str) -> None:
+    """Refuse a made_by that check 2 flags (input makers spec §3.4), with its text."""
+    library = library_folders(project, cfg)
+    names = [f for f in git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+             if (project / f).is_file()]
+    texts = {f: (project / f).read_text(encoding="utf-8", errors="replace") for f in pipeline.code_files(names, cfg)}
+    runs = pipeline.Runs(texts, texts.get)
+    starts = pipeline.run_alls(cfg, sorted(texts), library)
+    run = None if starts is None else pipeline.run_reach(texts, starts, library, cfg)
+    found, _, _ = made_by_problems(project, library, made_by, maker_files(project, cfg), runs, run)
+    if found:
+        raise KitError("; ".join(named_line([param], named, cause) for named, cause in found))
+
+
+def library_code(texts: dict[str, str], library: list[str], own_r: str | None) -> dict:
+    """The paper's library as check 4 reads it: "defs", each Python module of the library (its path from the
+    project root, dotted) -> the names it defines at its top level or takes in from the library there (a package's
+    __init__.py re-exports); "lib", each Python module that isn't a test or archived -> whether it is the library's;
+    "r", the names the library's R files define; and the project's R package and the library's folders."""
+    code = {"defs": {}, "lib": {}, "r": set(), "own_r": own_r, "library": library}
+    trees = []
+    for f, text in texts.items():
+        cls = classify(f, library)
+        lib = cls == "library" and not kits_reader(f, text)
+        names = {n for _, n in top_level_definitions(f, text)} if lib else set()
+        if f.endswith(".py") and cls not in ("test", "archive"):
+            mod = f.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+            code["lib"][mod] = code["lib"].get(mod, True) and lib
+            code["defs"][mod] = code["defs"].get(mod, set()) | names
+            if lib and (tree := parse_python(text)) is not None:
+                trees.append((f, mod, tree))
+        elif f.endswith((".R", ".r")):
+            code["r"] |= names
+    for f, mod, tree in trees:                       # from .rows import load_rows, in lib/__init__.py
+        for node in (n for n in tree.body if isinstance(n, ast.ImportFrom)):
+            src, exact = _imported(f, node)
+            if src is not None and (taken := library_names(code, src, exact)) is not None:
+                code["defs"][mod] |= {a.asname or a.name for a in node.names if a.name != "*"}
+                code["defs"][mod] |= taken if any(a.name == "*" for a in node.names) else set()
+    return code
+
+
+def _imported(f: str, node: ast.ImportFrom) -> tuple[str | None, bool]:
+    """The module a from-import names: a relative one as a path from the root (exact), else as written."""
+    if not node.level:
+        return node.module or "", False
+    base = pipeline._relative(f, "." * node.level + (node.module or ""))
+    return (None, True) if base is None else (base.replace("/", "."), True)
+
+
+def library_names(code: dict, dotted: str, exact: bool) -> set[str] | None:
+    """What an imported module defines, when every module the import may name is the library's; else None."""
+    found = [m for m in code["lib"] if m == dotted or (not exact and m.endswith("." + dotted))]
+    return set().union(*(code["defs"][m] for m in found)) if found and all(code["lib"][m] for m in found) else None
+
+
+def library_calls(f: str, text: str, code: dict) -> list[tuple[int, str]]:
+    """Where a code file calls the paper's library (code: library_code's): (line, function), each function once, in
+    order. Python, by the syntax tree: a name imported from a library module, or module.name through a library
+    module it imports; an import that may name a module outside the library doesn't count. R: a function a library
+    file defines, once the file sources a library file or loads the project's package (library(), require(),
+    requireNamespace()), not after $ or @; and <package>::<function> of the project's package. Neither counts a
+    name the file defines itself."""
+    hits = _r_library_calls(f, text, code) if f.endswith((".R", ".r")) else \
+        _py_library_calls(f, text, code) if f.endswith(".py") else []
+    out, seen = [], set()
+    for n, name in sorted(hits):
+        if name not in seen:
+            seen.add(name)
+            out.append((n, name))
+    return out
+
+
+def _r_library_calls(f: str, text: str, code: dict) -> list[tuple[int, str]]:
+    own_pkg, root_lib = code["own_r"], code["library"]
+    folder = PurePosixPath(f).parent
+
+    def in_library(s: str) -> bool:
+        return any((rel := posixpath.normpath(f"{d}/{s}")) == lib or rel.startswith(lib + "/")
+                   for d in [folder.as_posix(), *(x.as_posix() for x in folder.parents)] for lib in root_lib)
+
+    lines = [split_comment(line)[0] for line in lines_of(text)]
+    load = re.compile(r"(?<![\w.])(?:library|require|requireNamespace)\s*\(\s*[\"']?" + re.escape(own_pkg) + r"\b") \
+        if own_pkg else None
+    loaded = any((load and load.search(c)) or (re.search(r"(?<![\w.$])(?:sys\.)?source\b", c)
+                                               and any(in_library(s) for s in literals(c))) for c in lines)
+    wanted = code["r"] - {name for _, name in top_level_definitions(f, text)}
+    out = []
+    for n, line in enumerate(lines, 1):
+        c = pipeline.QUOTED.sub('""', line)
+        for m in CALL.finditer(c):
+            before = c[:m.start()]
+            if (pkg := re.search(r"([A-Za-z][\w.]*):::?$", before)):
+                if pkg.group(1) == own_pkg and m.group(1) in code["r"]:
+                    out.append((n, m.group(1)))
+            elif loaded and m.group(1) in wanted and not before.endswith(("$", "@")):
+                out.append((n, m.group(1)))
+    return out
+
+
+def _py_library_calls(f: str, text: str, code: dict) -> list[tuple[int, str]]:
+    if (tree := parse_python(text)) is None:
+        return []
+    own = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    bound, funcs, star = {}, {}, set()             # name -> (module, exact); name -> function; from m import *
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bound |= {a.asname or a.name: (a.name, False) for a in node.names
+                      if library_names(code, a.name, False) is not None}
+        elif isinstance(node, ast.ImportFrom):
+            mod, exact = _imported(f, node)
+            if mod is None:
+                continue
+            for a in node.names:
+                sub = f"{mod}.{a.name}" if mod else a.name
+                if a.name == "*":
+                    star |= library_names(code, mod, exact) or set()
+                elif library_names(code, sub, exact) is not None:
+                    bound[a.asname or a.name] = (sub, exact)
+                elif a.name in (library_names(code, mod, exact) or ()):
+                    funcs[a.asname or a.name] = a.name
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        parts, x = [], node.func
+        while isinstance(x, ast.Attribute):
+            parts.insert(0, x.attr)
+            x = x.value
+        if not isinstance(x, ast.Name):
+            continue
+        parts.insert(0, x.id)
+        if len(parts) == 1:
+            if x.id not in own and (x.id in funcs or x.id in star):
+                out.append((node.lineno, funcs.get(x.id, x.id)))
+            continue
+        for k in range(len(parts) - 1, 0, -1):     # the longest bound prefix: lib.rows.load_rows, R.load_rows
+            if (head := ".".join(parts[:k])) in bound:
+                mod, exact = bound[head]
+                if parts[-1] in (library_names(code, ".".join([mod, *parts[k:-1]]), exact) or ()):
+                    out.append((node.lineno, parts[-1]))
+                break
+    return out
+
+
+def built_outside(stmts: list, n: int, root: Path) -> bool:
+    """The statement at line n builds its path on an absolute path outside the project: one written in it, or in an
+    earlier assignment to a name it uses (RAW = Path("/srv/raw"), then RAW / "x.csv")."""
+    inside = (str(root), str(root.resolve()))
+
+    def outside(c: str) -> bool:
+        for q in pipeline.QUOTED.findall(c):
+            s = q[1:-1]
+            if ABSOLUTE.match(s) and not any(s == r or s.startswith(r + "/") for r in inside):
+                return True
+        return False
+
+    at = dict(stmts)
+    if n not in at:
+        return False
+    if outside(at[n]):
+        return True
+    used = set(re.findall(r"(?<![\w.$])[A-Za-z_.][\w.]*", pipeline.QUOTED.sub('""', at[n])))
+    return any(k < n and (m := pipeline.ASSIGN.match(c)) and m.group(1) in used and outside(c[m.end():])
+               for k, c in stmts)
+
+
+def maker_problems(project: Path, cfg: dict, library: list[str], texts: dict[str, str], entries: list[dict],
+                   params: dict[str, str], starts: list[str] | None = None, graph=None) -> list[str]:
+    """What the release audit and the code map say of the declared inputs' makers (input makers spec §3, §8, and
+    its code review): 2 what made_by names; 1 an explore file that writes an input, the files 2 names aside; 3 a
+    maker (found by 1, or a path made_by names exactly) or a script it runs that reads a file the paper's pipeline
+    makes, or one only explore or archived code makes, other than a declared input or one read from outside the
+    project; 4 a maker or a script it runs that calls the paper's library. One line per file and cause, naming every
+    input it concerns, in the order found. params: the pipeline's parameters; starts: the run-all scripts (None: no
+    run-all, so no check 3 and no run-all clause in 2); graph: builds the pipeline's graph with these parameters,
+    called only when check 3 has a file to read. No line is cleared by # input-ok: or release_ok:."""
+    if not entries:
+        return []
+    files = maker_files(project, cfg)
+    runs = pipeline.Runs(texts, texts.get)
+    run = None if starts is None else pipeline.run_reach(texts, starts, library, cfg)
+    explore = {f: t for f, t in texts.items() if classify(f, library) == "explore"}
+    writes = defaultdict(list)
+    for f, n, param in input_writes(project, explore, entries, params, makers=True):
+        writes[param].append((f, n))
+    root = str(project.resolve())
+    declared = [d for e in entries if "files" not in e and isinstance(params.get(e["param"]), str)
+                and (d := pipeline.data_name(params[e["param"]], root))]
+    folders = folder_entries(project, entries, params)
+    built, reads, calls = {}, {}, {}
+    found = {}                                    # a finding's key -> the inputs it concerns, in the order found
+    first_write = {}
+    direct, via = defaultdict(list), defaultdict(dict)   # file -> inputs it makes; file -> {input: makers running it}
+
+    def made_from(c: str) -> dict:
+        """Check 3 for one file: "pipeline" and "explore" -> [(line, file as its writer writes it, writer, line)]."""
+        if c not in reads:
+            if "g" not in built:
+                g = built["g"] = graph()
+                built["strict"] = [(w, n, m) for w, u in g.uses.items() for m, at in u.writes.items() for n in at]
+            g, strict, reads[c] = built["g"], built["strict"], {}
+            for name, at in sorted((g.uses[c].reads if c in g.uses else {}).items()):
+                at = [n for n in at if not built_outside(g.stmts.get(c, []), n, project)]
+                if not at or any(pipeline.same(name, d) for d in declared) or (folders and declares(folders, name)):
+                    continue
+                ws = sorted((w, n, m) for w, n, m in strict if w != c and pipeline.same(m, name))
+                ours = [x for x in ws if x[0] in run]
+                kind = "pipeline" if ours else "explore" if ws and all(g.cls.get(w) in KINDS for w, _, _ in ws) \
+                    else None
+                if kind:
+                    w, n, m = (ours or ws)[0]
+                    item = (min(at), pipeline.resolve(project, w, m), w, n)
+                    if not any(x[1:] == item[1:] for x in reads[c].get(kind, [])):
+                        reads[c].setdefault(kind, []).append(item)
+                    if kind == "explore" and any(g.cls.get(x) == "explore" for x, _, _ in ws):
+                        reads[c]["explore kind"] = KINDS["explore"]
+            if "explore" in reads[c]:
+                reads[c].setdefault("explore kind", KINDS["archive"])
+        return reads[c]
+
+    for e in entries:
+        param = e["param"]
+        named, said, makers = made_by_problems(project, library, e["made_by"], files, runs, run)
+        for item in named:
+            found.setdefault(("2", *item), []).append(param)
+        for f, n in writes.get(param, []):
+            makers.add(f)
+            if f not in said:
+                first_write[f] = min(first_write.get(f, n), n)
+                if param not in found.setdefault(("1", f), []):
+                    found[("1", f)].append(param)
+        for m in sorted(makers):
+            for c in sorted(runs.reach([m]) | {m}, key=lambda x: (x != m, x)):
+                if c != m and classify(c, library) == "library":
+                    continue                     # the library is check 4's
+                if c == m and param not in direct[c]:
+                    direct[c].append(param)
+                elif c != m:
+                    via[c].setdefault(param, set()).add(m)
+                for kind in (("pipeline", "explore") if run is not None else ()):
+                    if kind in made_from(c):
+                        found.setdefault(("3", c, kind), [])
+                if c not in calls:
+                    if "library" not in built:
+                        built["library"] = library_code(texts, library, cfg.get("packages", {}).get("r"))
+                    calls[c] = library_calls(c, texts[c], built["library"]) if c in texts else []
+                if calls[c]:
+                    found.setdefault(("4", c), [])
+
+    def subject(c: str) -> tuple[str, int]:
+        """What the file is to the inputs (makes A; also run by M, which makes B), and how many inputs."""
+        d, v = direct[c], [p for p in via[c] if p not in direct[c]]
+        ms = [near(m, c) for m in sorted({m for p in v for m in via[c][p]})]
+        run_by = f"run by {' and '.join(ms)}, which make{'' if len(ms) > 1 else 's'} {', '.join(v)}" if v else ""
+        text = "; also ".join(x for x in (f"makes {', '.join(d)}" if d else "", run_by) if x)
+        return text, len(d) + len(v)
+
+    out = []
+    for key, params_ in found.items():
+        if key[0] == "2":
+            out.append(named_line(params_, key[1], key[2]))
+        elif key[0] == "1":
+            whose = (f"{params_[0]}'s file, a declared input" if len(params_) == 1 else
+                     f"the files of {', '.join(params_)}, declared inputs")
+            out.append(f"{key[1]}:{first_write[key[1]]}: writes {whose}, from explore or scratch code: {MAKER_FIX}")
+        elif key[0] == "3":
+            c, kind = key[1], key[2]
+            who, count = subject(c)
+            items = made_from(c)[kind]
+            what = ", ".join(f"{near(name, c)} ({near(w, c)}:{n})" for _, name, w, n in items)
+            if kind == "pipeline":
+                why = (f"which the paper's pipeline makes: an input can't be made from the paper's own outputs; build "
+                       f"{'this input' if count == 1 else 'these inputs'} in the paper's pipeline")
+            else:
+                why = (f"which only {made_from(c)['explore kind']} makes: an input's build can't start from explore "
+                       f"or scratch output; move {'that step' if len(items) == 1 else 'those steps'} into the build")
+            out.append(f"{c}:{min(x[0] for x in items)} ({who}): reads {what}, {why}")
+        else:
+            c = key[1]
+            who, count = subject(c)
+            out.append(f"{c}:{calls[c][0][0]} ({who}): calls the paper's library ({', '.join(n for _, n in calls[c])})"
+                       f": build {'this input' if count == 1 else 'these inputs'} in the paper's pipeline")
+    return out
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def ignored(project: Path, rel: str) -> bool:
@@ -436,6 +864,7 @@ def add(project: Path, param: str, made_by: str, why: str, access: str,
     except (KeyError, TypeError) as e:
         raise KitError(e.args[0]) from None
     cfg = load_config(project)
+    check_made_by(project, cfg, param, made_by)
     written: list[str] = []
     entries, head = load(project)
     entry = {"param": param, "made_by": " ".join(made_by.split()), "why": " ".join(why.split()),
@@ -679,7 +1108,8 @@ def main(argv: list[str] | None = None) -> int:
     a_ = sub.add_parser("add")
     a_.add_argument("param")
     a_.add_argument("--files", help="for a folder: the files in it the paper reads, as patterns separated by ' | '")
-    a_.add_argument("--made-by", required=True)
+    a_.add_argument("--made-by", required=True, help="what makes the file: a build that one command reruns, another "
+                    "repo, or an outside source; never explore, scratch or archived code")
     a_.add_argument("--why", required=True)
     a_.add_argument("--access", required=True)
     c_ = sub.add_parser("accept")
