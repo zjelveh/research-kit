@@ -35,7 +35,7 @@ import pipeline  # noqa: E402
 from code_scan import (CALL, CODE_SUFFIXES, ENTRY_POINTS, classify, code_files, kits_reader,  # noqa: E402
                        library_folders, git_names, lines_of, literals, parse_python, py_functions, r_functions,
                        split_comment)
-from kitlib import CONFIG_REL, KitError, find_project, load_config, paper_folders  # noqa: E402
+from kitlib import CONFIG_REL, KitError, find_project, load_config  # noqa: E402
 
 REPEAT_LINES = 6
 LEVELS = near_copy.BLOCK + near_copy.LIST          # what the map lists; the gate blocks at near_copy.BLOCK
@@ -158,24 +158,30 @@ def block_repeats(sigs: dict[str, list[tuple[int, str]]], classes: dict[str, str
 
 
 def output_writers(project: Path, cfg: dict, lits: dict[str, list[tuple[int, str]]], params: dict,
-                   users: dict) -> dict | None:
-    """Paper figures and tables whose name appears in two or more files: as a string literal, or as the value
-    of a parameter those files read."""
-    paper = (project / cfg["paper_dir"]).resolve()
-    if not paper.is_dir():
+                   users: dict, included, counted: set | None = None) -> dict | None:
+    """The paper's results whose name appears in two or more files: as a string literal, or as the value of a
+    parameter those files read. included: pipeline.paper_included's results (None: no paper folder); lits and
+    users hold no tests or archived files; counted: the files that may count (with a run-all, the files the
+    pipeline runs and explore files), None: all. Each by its path in the paper folder, or from the project root
+    outside it."""
+    if included is None:
         return None
-    *_, figures, tables = paper_folders(project, cfg, paper)
+    if counted is not None:
+        lits = {f: found for f, found in lits.items() if f in counted}
+        users = {name: set(fs) & counted for name, fs in users.items()}
+    paper = (project / cfg["paper_dir"]).resolve()
     tails = {f: {t for _, s in found for t in (s, s.rsplit("/", 1)[-1])} for f, found in lits.items()}
     named = [(name, v.rsplit("/", 1)[-1]) for name, (v, *_) in params.items() if isinstance(v, str) and
              not is_label(name)]
     out = {}
-    for d in (figures, tables):
-        for p in sorted(d.iterdir()) if d.is_dir() else []:
-            if p.is_file() and not p.name.startswith("."):
-                who = {f for f, t in tails.items() if p.name in t or p.stem in t}
-                who |= {f for name, tail in named if tail in (p.name, p.stem) for f in users.get(name, ())}
-                if len(who) > 1:
-                    out[p.relative_to(paper).as_posix()] = sorted(who)
+    for x in included.files:
+        if x.rel is None:                         # outside the project and the paper folder
+            continue
+        p = x.path
+        who = {f for f, t in tails.items() if p.name in t or p.stem in t}
+        who |= {f for name, tail in named if tail in (p.name, p.stem) for f in users.get(name, ())}
+        if len(who) > 1:
+            out[p.relative_to(paper).as_posix() if paper in p.parents else x.rel] = sorted(who)
     return out
 
 
@@ -255,6 +261,11 @@ def build(project: Path, near: str | None = None) -> dict:
     plain = lambda ps: {n: v for n, (v, *_) in ps.items() if isinstance(v, str) and not is_label(n)}  # noqa: E731
     core = [b for cls, b in bodies if cls in ("library", "pipeline")]
     groups = _clusters([(a, b) for _, a, b in near_copy.pairs(core, LEVELS)]) if near == "all" else None
+    paper = project / cfg["paper_dir"]           # the manuscript, walked once for both paper sections
+    included = pipeline.paper_included(project, cfg, paper) if paper.is_dir() else None
+    pl = pipeline_report(project, cfg, library, plain(params), plain(pipe), None if included is None else included.doc)
+    g = pl["graph"]                              # with a run-all, a result's writers are pipeline or explore files
+    counted = None if g is None else {f for f in lits if f in g.run or classes[f] == "explore"}
     return {"library": library, "ignored": ignored, "classes": classes, "funcs": funcs, "callers": callers,
             "params": params,
             "param_problems": param_problems, "foreign": kit_params.foreign(project), "users": users,
@@ -262,22 +273,24 @@ def build(project: Path, near: str | None = None) -> dict:
             "name_repeats": name_repeats, "blocks": blocks,
             "bodies": bodies, "core": core, "near": None if groups is None else sorted(groups, key=lambda g: (
                 not any(classes[b.file] == "library" for b in g), -len(g), min((b.file, b.line) for b in g))),
-            "writers": output_writers(project, cfg, lits, params, users), "reads": reads, "unparsed": unparsed,
-            "pipeline": pipeline_report(project, cfg, library, plain(params), plain(pipe))}
+            "writers": output_writers(project, cfg, lits, params, users, included, counted), "reads": reads,
+            "unparsed": unparsed, "pipeline": pl}
 
 
 def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[str, str],
-                    pipe_params: dict[str, str]) -> dict:
-    """What the pipeline runs, the files it reads but doesn't make, and the frozen and input entries to check.
-    params: the pipeline's and explore parameters; pipe_params: the pipeline's own, which decide the paper's
-    results' writers as in the release audit."""
+                    pipe_params: dict[str, str], doc=None) -> dict:
+    """What the pipeline runs, the files it reads but doesn't make, and the frozen and input entries to check;
+    and its graph (None with no run-all). params: the pipeline's and explore parameters; pipe_params: the
+    pipeline's own, which decide the paper's results' writers as in the release audit; doc: the manuscript, when
+    already read."""
     names = [f for f in git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
              if (project / f).is_file()]
     files = pipeline.code_files(names, cfg)
     out = {"run": None, "unmade": [], "paper": [], "missing": [f for f in cfg.get("run_all", [])
                                                                 if not (project / f).is_file()],
            "frozen": None if not (project / frozen.FROZEN).is_file() else 0, "frozen_problems": [],
-           "frozen_error": None, "inputs": None, "input_problems": [], "input_error": None, "run_all_rules": []}
+           "frozen_error": None, "inputs": None, "input_problems": [], "input_error": None, "run_all_rules": [],
+           "graph": None}
     declared, found_inputs = [], []              # the declared inputs' paths, as params.yml writes them
     if (project / inputs.MANIFEST).is_file():
         try:
@@ -311,7 +324,7 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
     if starts is None:
         out["input_problems"] += inputs.maker_problems(project, cfg, library, texts, found_inputs, pipe_params)
         return out
-    g = pipeline.graph(texts, starts, library, params, numbers, root)
+    g = out["graph"] = pipeline.graph(texts, starts, library, params, numbers, root)
     out["input_problems"] += inputs.maker_problems(     # as the audit reads them: the pipeline's parameters only
         project, cfg, library, texts, found_inputs, pipe_params, starts, lambda: pipeline.reparam(
             g, texts, pipe_params, root, {n for n, v in params.items() if pipe_params.get(n) != v}))
@@ -321,7 +334,7 @@ def pipeline_report(project: Path, cfg: dict, library: list[str], params: dict[s
     for x in out["unmade"]:                      # show the file as a path from the project root, when it exists
         x.name = next((r for f, _ in x.writers if (project / (r := pipeline.resolve(project, f, x.name))).is_file()),
                       x.name)
-    out["paper"] = pipeline.paper_unmade(project, cfg, texts, g, pipe_params, params)
+    out["paper"] = pipeline.paper_unmade(project, cfg, texts, g, pipe_params, params, doc)
     out["run_all_rules"] = pipeline.run_all_rules(project, cfg, texts, starts, library,
                                                   (project / inputs.MANIFEST).is_file())
     return out

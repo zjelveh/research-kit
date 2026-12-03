@@ -872,10 +872,20 @@ class PaperResults:
 
 
 def paper_results(project: Path, cfg: dict, paper: Path, g: Graph, run: list[str], texts: dict[str, str],
-                  params: dict[str, str]) -> PaperResults:
+                  params: dict[str, str], doc=None) -> PaperResults:
+    """paper_included's files, each with its pipeline writers. run: the pipeline files that aren't tests or
+    archived; params: the pipeline's parameters; doc: the manuscript, when already read."""
+    found = paper_included(project, cfg, paper, doc)
+    for x in found.files:
+        if x.rel is not None:
+            x.writers, x.note = paper_writers(g, run, texts, params, x.path, x.rel)
+    return found
+
+
+def paper_included(project: Path, cfg: dict, paper: Path, doc=None) -> PaperResults:
     """The files the manuscript includes, archive folders skipped, but the main files, numbers.tex, the notation
-    file and a .tex that includes others; each with its pipeline writers; and the includes the kit can't follow.
-    run: the pipeline files that aren't tests or archived; params: the pipeline's parameters."""
+    file and a .tex that includes others; and the includes the kit can't follow. Their writers aren't looked for.
+    doc: the manuscript, when already read (an earlier call's .doc), so a map walks it once."""
     import check_bib
     root, real = project.resolve(), paper.resolve()      # the paper folder may be a link elsewhere
     pdir = PurePosixPath(cfg["paper_dir"]).as_posix().rstrip("/")
@@ -900,7 +910,8 @@ def paper_results(project: Path, cfg: dict, paper: Path, g: Graph, run: list[str
 
     globs = cfg["lint"]["paper"]["globs"]
     skip = frozenset(ARCHIVE_DIRS)
-    doc = check_bib.manuscript(paper, globs, skip)
+    if doc is None:
+        doc = check_bib.manuscript(paper, globs, skip)
     roots = {q.resolve() for gl in globs for q in paper.glob(gl)
              if q.is_file() and not check_bib.in_dirs(q.relative_to(paper), skip)}
     kit = {(project / cfg[k]).resolve() for k in ("numbers_tex", "notation_tex")}
@@ -911,7 +922,6 @@ def paper_results(project: Path, cfg: dict, paper: Path, g: Graph, run: list[str
             continue                                    # manuscript: a section, or a float around a body
         x = PaperFile(f, rel_of(f), [(r, n) for q, n in doc.included_at.get(f, []) if (r := rel_of(q))])
         if x.rel is not None:
-            x.writers, x.note = paper_writers(g, run, texts, params, f, x.rel)
             x.kept = x.rel in ok or any(cleared(q, n) for q, n in x.at)
         files.append(x)
     unfollowed = [(name, r or str(f), n, name in ok or bool(r and cleared(r, n)))
@@ -952,17 +962,18 @@ def naming(g: Graph, texts: dict[str, str], params: dict[str, str], files, f: Pa
 
 
 def paper_unmade(project: Path, cfg: dict, texts: dict[str, str], g: Graph, params: dict[str, str],
-                 every: dict[str, str]) -> list[Unmade]:
+                 every: dict[str, str], doc=None) -> list[Unmade]:
     """What the release audit says of the paper's results that the pipeline doesn't make (the paper folder need
     not be a clone): each file no pipeline file writes and nothing clears, but one outside the project and the
     paper folder; and each include the kit can't follow that nothing clears. params: the pipeline's parameters,
     which decide the pipeline's writers as in the audit. A file's writers are the files outside the pipeline, not
-    tests or archived, that name it, also through an explore parameter (every: the pipeline's and explore's)."""
+    tests or archived, that name it, also through an explore parameter (every: the pipeline's and explore's).
+    doc: the manuscript, when already read."""
     paper = project / cfg["paper_dir"]
     if not paper.is_dir():
         return []
     run = sorted(f for f in g.run if g.cls.get(f) not in ("test", "archive"))
-    found = paper_results(project, cfg, paper, g, run, texts, params)
+    found = paper_results(project, cfg, paper, g, run, texts, params, doc)
     others = [f for f in texts if f not in g.run and g.cls.get(f) not in ("test", "archive")]
     out = []
     for x in found.files:

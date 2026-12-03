@@ -92,6 +92,12 @@ start = param("q_start")
 '''
 
 
+def paper_main(*lines):
+    """The fixture's manuscript: it includes tables/t1 and figures/f1, and these lines."""
+    return ("\\documentclass{article}\n\\begin{document}\n\\input{tables/t1}\n\\includegraphics{figures/f1}\n"
+            + "".join(f"{x}\n" for x in lines) + "\\end{document}\n")
+
+
 @pytest.fixture
 def project(tmp_path):
     p = minimal_project(tmp_path, LIB_CONFIG)
@@ -104,6 +110,7 @@ def project(tmp_path):
     write(p / "analysis" / "explore" / "2026-11-24-cases.py", EXPLORE_PY)
     write(p / "analysis" / "archive" / "old.R", BLOCK)
     write(p / "analysis" / "tests" / "test_paths.py", "from paths import load\n\ndef test_load():\n    load()\n")
+    write(p / "paper" / "main.tex", paper_main())
     write(p / "paper" / "tables" / "t1.tex", "x\n")
     write(p / "paper" / "figures" / "f1.pdf", "x\n")
     write(p / ".gitignore", "paper/\n")
@@ -231,6 +238,7 @@ def test_parameter_file_problems_are_warnings(project, capsys):
 def test_paper_not_attached(project, capsys):
     shutil.rmtree(project / "paper")
     assert "paper not attached" in out_of(capsys, project, "--all").splitlines()[0]
+    assert code_map.build(project)["writers"] is None
 
 
 def test_empty_library_means_none(tmp_path, capsys):
@@ -309,6 +317,7 @@ def test_review_section_survives_any_error(project, monkeypatch):
 
 def test_writers_are_found_through_parameters(project, capsys):
     write(project / "analysis" / "params.yml", PARAMS + "# The headline table.\ntable_t2: 'paper/tables/t2.tex'\n")
+    write(project / "paper" / "main.tex", paper_main("\\input{tables/t2}"))
     write(project / "paper" / "tables" / "t2.tex", "x\n")
     write(project / "analysis" / "t2_a.R", 'write(tab, param("table_t2"))\n')
     write(project / "analysis" / "t2_b.R", 'write(tab, param("table_t2"))\n')
@@ -726,3 +735,84 @@ def test_the_summary_no_longer_counts_archive_copies(project, capsys):
     first = out_of(capsys, project).splitlines()[0]
     assert (project / "analysis" / "archive" / "old.R").is_file() and "archive" not in first
     assert "2 repeats in pipeline code (0 in explore)," in first
+
+
+# The several-writers section reads the manuscript's results (several writers spec, 0.17.4): the files the
+# manuscript includes, as the paper list reads them; archived files and tests are never writers.
+
+def test_a_result_outside_the_kits_folders_named_by_two_scripts_has_several_writers(project):
+    write(project / "paper" / "main.tex", paper_main("\\includegraphics{results/fig_y.pdf}",
+                                                     "\\includegraphics{../output/fig_z}"))
+    write(project / "paper" / "results" / "fig_y.pdf", "%PDF\n")
+    write(project / "output" / "fig_z.pdf", "%PDF\n")
+    write(project / "analysis" / "fig_a.R", 'ggsave("paper/results/fig_y.pdf")\nggsave("output/fig_z.pdf")\n')
+    write(project / "analysis" / "fig_b.R", 'pdf("fig_y.pdf")\npdf(file.path(out, "fig_z"))\n')
+    writers = code_map.build(project)["writers"]
+    assert writers["results/fig_y.pdf"] == ["analysis/fig_a.R", "analysis/fig_b.R"]
+    assert writers["output/fig_z.pdf"] == ["analysis/fig_a.R", "analysis/fig_b.R"]   # from the project root
+
+
+def test_a_file_the_manuscript_doesnt_include_has_no_writers_listed(project):
+    write(project / "paper" / "figures" / "f2.pdf", "%PDF\n")
+    write(project / "paper" / "tables" / "t1.tex.bak", "x\n")       # its stem, t1.tex, is named by two scripts
+    write(project / "analysis" / "fig_a.R", 'pdf("figures/f2.pdf")\n')
+    write(project / "analysis" / "fig_b.R", 'pdf("f2.pdf")\n')
+    assert code_map.build(project)["writers"] == {"tables/t1.tex": ["analysis/run_a.R", "analysis/run_b.R"]}
+
+
+def test_archived_scripts_and_tests_are_never_writers(project):
+    write(project / "analysis" / "archive" / "old_fig.R", 'pdf("figures/f1.pdf")\n')
+    write(project / "analysis" / "tests" / "test_fig.py", 'def test_f():\n    assert open("paper/figures/f1.pdf")\n')
+    assert "figures/f1.pdf" not in code_map.build(project)["writers"]      # run_b.R is its one writer
+
+
+def test_the_manuscript_is_walked_once_per_map(tmp_path, monkeypatch):
+    import check_bib
+    calls, walk = [], check_bib.manuscript
+    monkeypatch.setattr(check_bib, "manuscript", lambda *a, **k: calls.append(a) or walk(*a, **k))
+    code = {"analysis/make_old.py": 'write_out(t, "paper/tables/old.tex")\n',
+            "analysis/run_all.py": runs("analysis/make_old.py"),
+            "analysis/explore/old.py": 'write_out(t, "old.tex")\n'}
+    paper = {"main.tex": including("\\input{tables/old}", "\\input{tables/new}"), "tables/old.tex": TABLE,
+             "tables/new.tex": TABLE}
+    m = code_map.build(release_project(tmp_path, code=code, paper=paper))
+    assert len(calls) == 1
+    assert m["writers"] == {"tables/old.tex": ["analysis/explore/old.py", "analysis/make_old.py"]}
+    assert [x.name for x in m["pipeline"]["paper"]] == ["paper/tables/new.tex"]
+
+
+# With a run-all, a result's writers are the files the pipeline runs and explore files (review of 0.17.4): a check
+# the pipeline doesn't run that quotes the tables' names isn't one.
+
+def test_with_a_run_all_a_check_the_pipeline_doesnt_run_isnt_a_writer(tmp_path):
+    code = {"bin/artifact_audit.py": 'DECLARED = {"fig.pdf": "analyst_fig.pdf"}\n'
+                                     'for name in DECLARED:\n    print(open("paper/figures/" + name, "rb").read())\n',
+            "analysis/check_fig.py": 'assert os.path.exists("paper/figures/fig.pdf")\n'}
+    m = code_map.build(release_project(tmp_path, code=code))
+    assert m["pipeline"]["run"] and "bin/artifact_audit.py" not in m["pipeline"]["graph"].run
+    assert m["writers"] == {}                    # make_fig.py, which the pipeline runs, is its one writer
+
+
+def test_with_a_run_all_a_pipeline_and_an_explore_script_quoting_a_figure_are_its_writers(tmp_path):
+    code = {"analysis/make_x.py": 'plt.savefig("paper/figures/fig_x.pdf")\n',
+            "analysis/run_all.py": runs("analysis/make_x.py"),
+            "analysis/explore/x.py": 'save_figure(f, "fig_x.pdf")\n'}
+    paper = {"main.tex": including("\\includegraphics{figures/fig_x}"), "figures/fig_x.pdf": "%PDF\n"}
+    writers = code_map.build(release_project(tmp_path, code=code, paper=paper))["writers"]
+    assert writers == {"figures/fig_x.pdf": ["analysis/explore/x.py", "analysis/make_x.py"]}
+
+
+def test_with_a_run_all_two_pipeline_scripts_through_one_parameter_are_its_writers(tmp_path):
+    params = RELEASE_PARAMS + "# The x table\nx_table_file: 'table_x.tex'\n"
+    write_x = 'write_tex(x_table(pd.read_csv(param_path("summary"))), param("x_table_file"))\n'
+    code = {"analysis/make_x.py": write_x, "analysis/make_x2.py": write_x, "analysis/unrun.py": write_x,
+            "analysis/run_all.py": runs("analysis/make_x.py", "analysis/make_x2.py")}
+    paper = {"main.tex": including("\\input{tables/table_x}"), "tables/table_x.tex": TABLE}
+    writers = code_map.build(release_project(tmp_path, code=code, paper=paper, params=params))["writers"]
+    assert writers == {"tables/table_x.tex": ["analysis/make_x.py", "analysis/make_x2.py"]}
+
+
+def test_without_a_run_all_every_file_quoting_a_result_counts(project):
+    write(project / "bin" / "artifact_audit.py", 'DECLARED = {"f1.pdf": "analyst_f1.pdf"}\n')
+    assert code_map.build(project)["pipeline"]["run"] is None
+    assert code_map.build(project)["writers"]["figures/f1.pdf"] == ["analysis/run_b.R", "bin/artifact_audit.py"]
