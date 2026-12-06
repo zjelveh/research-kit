@@ -237,3 +237,35 @@ def test_paper_folders_lives_in_kitlib(tmp_path):
     cfg = load_config(p)
     paper = (p / "paper").resolve()
     assert paper_folders(p, cfg, paper)[-2:] == [paper / "figures", paper / "tables"]
+
+
+# --- report mode spec §2.1: the reports key -------------------------------------------------------------------------
+def test_reports_key_is_optional_and_a_list_of_md_globs(tmp_path):
+    assert "reports" not in load_config(minimal_project(tmp_path / "a"))
+    cfg = load_config(minimal_project(tmp_path / "b", CONFIG + "reports: [docs/*.md, 'notes/**/summary_?.md']\n"))
+    assert cfg["reports"] == ["docs/*.md", "notes/**/summary_?.md"]            # nothing matches yet: fine
+    assert load_config(minimal_project(tmp_path / "c", CONFIG + "reports: ['./docs/x.md ']\n"))["reports"] == [
+        "docs/x.md"]
+    assert load_config(minimal_project(tmp_path / "d", CONFIG + "reports: []\n"))["reports"] == []
+
+
+@pytest.mark.parametrize("bad", ["reports: docs/x.md\n", "reports: [docs/x.md, 3]\n", "reports: ['']\n",
+                                 "reports: {docs: x.md}\n", "reports: [/abs/x.md]\n", "reports: [../x.md]\n",
+                                 "reports: [docs/../x.md]\n", "reports: ['docs/[ab].md']\n",
+                                 "reports: ['docs/{a,b}.md']\n", "reports: [docs/x.txt]\n", "reports: [docs/**]\n",
+                                 "reports: ['docs/a**.md']\n", "reports: ['C:/docs/x.md']\n"])
+def test_a_bad_reports_value_is_a_config_error_naming_the_key(tmp_path, bad):
+    with pytest.raises(KitError, match=r"'reports' must be a list of globs from the project root ending in \.md"):
+        load_config(minimal_project(tmp_path, CONFIG + bad))
+
+
+def test_report_files_match_the_globs_and_skip_provenance_files(tmp_path):
+    from kitlib import report_files
+    p = minimal_project(tmp_path, CONFIG + "reports: [docs/*.md, 'notes/**/brief.md']\n")
+    for rel in ("docs/a.md", "docs/a_provenance.md", "docs/b.md", "docs/sub/c.md", "docs/n.txt",
+                "notes/brief.md", "notes/x/y/brief.md", "notes/x/other.md", "notes/.git/brief.md"):
+        write(p / rel, "x\n")
+    got = [f.relative_to(p).as_posix() for f in report_files(p, load_config(p))]
+    assert got == ["docs/a.md", "docs/b.md", "notes/brief.md", "notes/x/y/brief.md"]
+    q = minimal_project(tmp_path / "none")
+    assert report_files(q, load_config(q)) == []

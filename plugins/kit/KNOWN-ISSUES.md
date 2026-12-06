@@ -62,6 +62,17 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - **Visibility.** OpenAlex and arXiv see the machine's IP address alongside the list of titles, which together describe the paper's topic. Nothing from the draft is sent, and private entries (`@unpublished`, a mimeo, a draft) are never looked up.
 - **OpenAlex's daily budget.** Without a key, OpenAlex gives a small free budget a day, shared by everyone on the same network address (a university's network shares one). When it runs out, the lookup stops asking, names it, and exits 2; the cache keeps what finished. A free key of your own (help.openalex.org/api/authentication), set as `OPENALEX_API_KEY` in the environment, has its own budget.
 
+## Reports (`check_report.py`)
+
+- **Reports are not results to the release audit:** the audit, the build and the clean rerun read the paper's tables, figures and numbers, never a report's.
+- **The release build leaves `docs/` out** as working material, so a report kept outside `docs/` goes into the replication package.
+- **One row covers every equal number in its scope:** a constant and a count with the same value share a row (a 10-point scale and 10 sites under one heading), and a `table N` row covers every prose number under its heading that equals one of the table's.
+- **Counts from 1800 to 2099 need a thousands separator** (`1,950`): written `1950`, they are read as years and not checked.
+- **Spelled-out quantities aren't read** ("twelve", "a third"). A number in a name after a hyphen is read (`wave-2` gives 2); one right after a letter (`x2`) isn't.
+- **A plural reference word's comma list takes a following integer:** in `Tables 2, 45 sites` the 45 is read as a reference. A list ends at its `and`, `or`, `to` or dash, and a number with `%`, a minus or a thousands comma is never a reference.
+- **Only `#` headings are headings:** a heading underlined with `===` or `---` is read as prose, so provenance rows can't name it.
+- **Only inline images are checked** (`![alt](path)`); a reference-style image or an HTML `<img>` isn't. A path starting with `/` is read from the project root.
+
 ## Scaffold (`scaffold.py`)
 
 - A failed `attach-paper` leaves `research.yml` with the detected branch. Rerunning `attach-paper` sets it again, so this is harmless.

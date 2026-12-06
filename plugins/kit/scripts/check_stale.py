@@ -3,8 +3,9 @@
 
 Whitespace-insensitive, so a phrase wrapped across .tex lines is still found.
 Scans the paper's manuscript (the files lint.paper.globs match, what they \\input, the .bib files they name, and the
-.tex and .bib files directly beside them, such as a title page), slides/ and notes/, excluding notes/memos/ and
-notes/lit/searches/. Frozen copies in other folders of the clone are skipped.
+.tex and .bib files directly beside them, such as a title page), the reports `reports:` matches and their
+provenance files, slides/ and notes/, excluding notes/memos/ and notes/lit/searches/. Frozen copies in other folders
+of the clone are skipped.
 Exit: 0 all clean, 1 something still present, 2 usage or config error.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_bib import manuscript  # noqa: E402
-from kitlib import KitError, load_config  # noqa: E402
+from kitlib import KitError, load_config, provenance_file, report_files  # noqa: E402
 
 EXTS = {".tex", ".md", ".bib"}
 EXCLUDE = ("notes/memos/", "notes/lit/searches/")
@@ -45,6 +46,9 @@ def scan_files(project: Path, cfg: dict) -> list[Path]:
             elif p.is_relative_to(project):
                 found.add(p)
         files += sorted(found)
+    for r in report_files(project, cfg):          # report mode spec §2.6
+        files += [r] + [f for f in (provenance_file(r),) if f.is_file()]
+    seen = set(files)
     for d in ("slides", "notes"):
         base = project / d
         if not base.is_dir():
@@ -52,7 +56,7 @@ def scan_files(project: Path, cfg: dict) -> list[Path]:
         for p in sorted(base.rglob("*")):
             rel = p.relative_to(project).as_posix()
             if p.is_file() and p.suffix in EXTS and not rel.startswith(EXCLUDE) \
-                    and "/.git/" not in f"/{rel}":
+                    and "/.git/" not in f"/{rel}" and p not in seen:
                 files.append(p)
     return files
 

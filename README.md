@@ -78,7 +78,7 @@ flowchart TB
 - **Figures.** `/kit:figures` records each figure's data, the reader's task and the chosen idiom in a short spec, checks the design against a catalogue of 52 visualization idioms, and only then writes the plotting code, as a library function whose sizes and other numbers are parameters.
 - **Tables.** `/kit:tables` settles the paper's table conventions and variable labels once, agrees with you what each table compares and what it says (and whether a figure would say it better), picks a layout from a catalogue of table idioms with exemplars from top journals, and renders the table with the manuscript's own preamble so Claude and you can look at it.
 - **References.** `/kit:lit` builds each `.bib` entry from a retrieved source, never from memory, and `check_bib.py` flags a cited key the `.bib` lacks or an entry with no DOI or URL. `check_bib.py --lookup` also checks each cited entry against OpenAlex and arXiv: a DOI that leads to another work, a title, author or year that disagrees, or an article missing from a journal OpenAlex covers. It reports and never edits the `.bib`, and entries marked unpublished are never sent.
-- **Prose.** `/kit:writing` works from the paper's argument down: a short argument file, a section outline you approve, the whole section drafted and read in context, and line edits last. For a finished draft, a fresh subagent gives a referee's read: it checks each claim against its evidence and ranks the issues a referee would raise, each with a fix, and you decide them in one batch.
+- **Prose.** `/kit:writing` works from the paper's argument down: a short argument file, a section outline you approve, the whole section drafted and read in context, and line edits last. For a finished draft, a fresh subagent gives a referee's read: it checks each claim against its evidence and ranks the issues a referee would raise, each with a fix, and you decide them in one batch. A Markdown report (`reports:` in `.claude/research.yml`) goes through the same levels, with each number written out and its source in a provenance file beside it (`<stem>_provenance.md`), which `check_report.py` checks.
 - **Release.** `/kit:release` lists everything that stands in the way of a replication package, one line each with its fix: uncommitted work, the run-all's rules, the paper's tables and figures that no pipeline script writes, data the package wouldn't hold, paths that exist only on this machine, an environment the lockfiles don't describe, and private material such as a credential, a home folder path or an email address (`kit release.py audit`); then builds the package (`release.py build`) and reruns it from a clean copy, comparing its tables and numbers with the paper's (`release.py check`).
 - **Checkpoints.** `/kit:checkpoint` updates `CURRENT_STATE.md` before a session ends, so the next session starts where this one stopped.
 - **Code review.** With the Codex CLI installed, `/kit:review` has Codex review a code change. Claude then checks each finding against the code and proposes fixes for your approval.
@@ -118,7 +118,7 @@ Later, `kit scaffold.py add-language r|python` adds a language to the project (o
 
 ```
 my-paper/
-├── .claude/research.yml      languages, paper folder, venue, and optionally the library and the run-all scripts
+├── .claude/research.yml      languages, paper folder, venue, and optionally the library, the run-all scripts and the reports
 ├── CLAUDE.md                 rules for this project only
 ├── analysis/                 code
 │   ├── params.yml            every number, date and path the code uses
@@ -133,6 +133,7 @@ my-paper/
 │   ├── tables/, figures/     written by the analysis code, never typed
 │   └── .lint_baseline, .lint_baseline_tables   the paper checks' baselines
 ├── slides/                   Beamer talks
+├── docs/                     Markdown reports and their provenance files, if any
 ├── notes/                    argument, outlines, research questions, memos, notation, literature, figure specs
 └── state/                    CURRENT_STATE.md, DECISIONS.md, CLAIMS_LEDGER.md
 ```
@@ -151,7 +152,7 @@ my-paper/
 | `/kit:tables` | Settles the paper's table conventions and labels, records what each table compares and says, picks a layout from the table idioms, writes it with the table writer and renders it to check; also critiques one table or reviews them all | Making or reviewing a table, or adding the table writer |
 | `/kit:release` | Lists what stands in the way of a replication package (the release audit), each with its fix, and helps fix them with your approval | Before a submission, or to see how far a project is from a release |
 | `/kit:code` | Reads the project's code map first, keeps definitions in the project's library and every number, date and path in its parameter files, and answers quick questions with dated explore scripts; a pre-commit check blocks typed values and functions in pipeline scripts | Writing or changing analysis code, or a commit blocked by the code gate |
-| `/kit:writing` | Works from the paper's argument to a section outline, a whole-section draft and line edits, with the voice, writing patterns and venue rules; a fresh subagent gives a referee's read of a draft | Drafting or editing manuscript prose, or before a submission |
+| `/kit:writing` | Works from the paper's argument to a section outline, a whole-section draft and line edits, with the voice, writing patterns and venue rules; writes Markdown reports too, each number with a provenance row that `check_report.py` checks; a fresh subagent gives a referee's read of a draft | Drafting or editing manuscript prose or a report, or before a submission |
 | `/kit:slides` | Beamer talks from the kit's template, slide by slide | Creating or revising a talk |
 | `/kit:review` | Codex reviews the change; Claude checks every finding and proposes fixes for approval | Before reporting a change to 2+ code files as done |
 

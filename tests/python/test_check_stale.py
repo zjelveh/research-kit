@@ -88,3 +88,24 @@ def test_unresolved_input_is_warned_about(tmp_path, capsys):
     p = sub_proj(tmp_path, {"main.tex": "\\input{\\secdir/intro}\n"}, '["main.tex"]')
     assert main(["--project", str(p), "The old claim."]) == 0
     assert "\\secdir/intro" in capsys.readouterr().err
+
+
+def test_reports_and_their_provenance_files_are_scanned(tmp_path, capsys):
+    from build_fixture import CONFIG
+    p = minimal_project(tmp_path, CONFIG + "reports: [docs/*.md]\n")       # no paper/: a report-only project
+    write(p / "docs" / "survey.md", "The old\nclaim.\n")
+    write(p / "docs" / "survey_provenance.md", "The old claim.\n")
+    write(p / "docs" / "other.txt", "The old claim.\n")
+    write(p / "notes" / "argument.md", "The old claim.\n")
+    assert main(["--project", str(p), "The old claim."]) == 1
+    out = capsys.readouterr().out
+    assert "STILL PRESENT (1x) docs/survey.md" in out and "STILL PRESENT (1x) docs/survey_provenance.md" in out
+    assert "other.txt" not in out and out.count("notes/argument.md") == 1
+
+
+def test_a_report_under_notes_is_scanned_once(tmp_path, capsys):
+    from build_fixture import CONFIG
+    p = minimal_project(tmp_path, CONFIG + "reports: [notes/reports/*.md]\n")
+    write(p / "notes" / "reports" / "r.md", "The old claim.\n")
+    assert main(["--project", str(p), "The old claim."]) == 1
+    assert "STILL PRESENT (1x) notes/reports/r.md" in capsys.readouterr().out

@@ -277,3 +277,86 @@ def test_research_desk_credit_and_licence_ship_with_the_plugin():
     assert "`referee-checklist`" in readme
     issues = (KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
     assert "## Reference lookup (`check_bib.py --lookup`)" in issues
+
+
+# --- report mode spec (0.18.0): reports in /kit:writing, the opening rule, the pronoun rule -----------------------------
+DEFAULTS_DIR = KIT / "plugins" / "kit" / "defaults"
+TEMPLATES = KIT / "plugins" / "kit" / "templates"
+
+
+def test_writing_has_report_mode():
+    path = SKILLS / "writing" / "SKILL.md"
+    fm, text = frontmatter(path)
+    assert "Markdown report" in fm["description"]
+    assert "a report (a file `reports:` matches)" in text and "`<report stem>_provenance.md`" in text
+    assert '"${CLAUDE_PLUGIN_ROOT}/bin/kit" check_report.py --project "${CLAUDE_PROJECT_DIR}"' in text
+    assert "notes/reports/<stem>/argument.md" in text and "notes/reports/<stem>/outlines/" in text
+    assert "A number with no source stops the work, as a missing macro does in a paper." in text
+    assert ("A voice departure the user approves for one document is recorded at the top of its argument file and "
+            "applies to that document only.") in text
+    draft = section(text, "### 5.3 Section draft")
+    assert 'git -C "${CLAUDE_PROJECT_DIR}" restore <report> <provenance>' in draft
+    assert "each paragraph's point (where the paragraph lands)" in draft and "first sentences" not in draft
+    read = section(text, "### 5.7 Referee read")
+    assert "notes/reviews/<YYYY-MM-DDTHHMM>-referee-<report stem>-<code repo head>/" in read
+    assert "provenance row" in read and "no `.bib`" in read
+    checks = section(text, "## 8. Pre-send checks", end="\n## Done")
+    assert "check_report.py` passes" in checks
+    assert "`check_report.py` lists nothing in the section being written" in text[text.index("## Done when"):]
+
+
+def test_report_mode_after_review():
+    text = (SKILLS / "writing" / "SKILL.md").read_text()
+    draft = section(text, "### 5.3 Section draft")
+    assert "naming only the tracked ones" in draft and "(such as a new provenance file)" in draft
+    assert "the venue part of the first stop-and-ask item" in section(text, "## 3. Venue slot")
+    done = text[text.index("## Done when"):text.index("## Stop and ask")]
+    assert "in the section being written" in done and "filled in now or deferred" in done
+    assert "section 8) still needs exit 0" in done
+    assert "### 5.1 Argument: `notes/argument.md` (a report's: section 9)" in text
+    assert "### 5.2 Section outline: `notes/outlines/<section>.md` (a report's: section 9)" in text
+    assert "using the section patterns for a paper" in section(text, "### 5.1 Argument")
+    read = section(text, "### 5.7 Referee read")
+    assert "for a report" not in read.lower() and read.count("a Markdown report") >= 5
+    voice = (DEFAULTS_DIR / "writing-voice.md").read_text()
+    assert "the place the argument file gives it (`notes/argument.md`, or a report's own" in voice
+    patterns = (DEFAULTS_DIR / "writing-patterns.md").read_text()
+    assert ("Paragraphs whose job is to preview or restate findings (the introduction's preview, a synthesis, the "
+            "discussion's recap, the abstract) may state them.") in patterns
+    assert "none states its finding before the evidence, except a preview or a restatement?" in patterns
+
+
+def test_the_default_patterns_open_by_carrying_the_story_on():
+    patterns = (DEFAULTS_DIR / "writing-patterns.md").read_text()
+    assert "**Open by carrying the story on.**" in patterns
+    assert "It never states the finding the paragraph is about to show" in patterns
+    assert "Open with the paragraph's job" not in patterns and "Open with the table or figure and the finding" not in patterns
+    assert "Open with what the table or figure compares and why it comes next" in patterns
+    assert "opens with why the checks are run, walks through them, and ends with what they find and any caution" in patterns
+    assert "A synthesis restates findings already shown, so its opening may state them." in patterns
+    assert "each number would be a macro in a paper, or written out with a provenance row in a report" in patterns
+    assert ("- [ ] Each paragraph opens by carrying the story on, and none states its finding before the evidence, "
+            "except a preview or a restatement?") in patterns
+    assert "- [ ] Results paragraphs: the finding after its evidence," in patterns
+
+
+def test_the_defaults_carry_the_pronoun_and_report_number_rules():
+    voice = (DEFAULTS_DIR / "writing-voice.md").read_text()
+    assert "Use the authors' pronoun for what the work does: we for several authors, I (or none) for one." in voice
+    assert 'Use "we" for what the paper does' not in voice
+    assert voice.count("as a macro in a paper, or written out with a provenance row in a report") == 2
+    assert "; in a report, written out with a provenance row" in (DEFAULTS_DIR / "rules.md").read_text()
+    argument = (TEMPLATES / "project" / "notes" / "argument.md").read_text()
+    assert "\nAuthors: " in argument and "provenance row" in argument
+    assert "\n# reports: [docs/*.md]" in (TEMPLATES / "project" / ".claude" / "research.yml").read_text()
+
+
+def test_readme_and_known_issues_cover_reports():
+    readme = (KIT / "README.md").read_text()
+    assert "check_report.py" in readme and "`reports:`" in readme and "_provenance.md" in readme
+    issues = (KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
+    reports = section(issues, "## Reports (`check_report.py`)", end="\n## ")
+    for line in ("Reports are not results to the release audit", "a report kept outside `docs/` goes into the replication "
+                 "package", "a constant and a count with the same value share a row", "need a thousands separator",
+                 "Spelled-out quantities"):
+        assert line in reports, line

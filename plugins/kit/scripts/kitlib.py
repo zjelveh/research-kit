@@ -161,8 +161,57 @@ def load_config(project: Path) -> dict:
                            f"(both strings), got {ra!r}")
         data["run_all_args"] = {PurePosixPath(k.strip()).as_posix().removeprefix("./"): v.strip()
                                 for k, v in ra.items()}
+    if "reports" in data:                         # report mode spec §2.1: Markdown reports /kit:writing writes
+        rp = data["reports"]
+        if not isinstance(rp, list) or not all(isinstance(g, str) and _report_glob_ok(g.strip()) for g in rp):
+            raise KitError(f"{path}: 'reports' must be a list of globs from the project root ending in .md "
+                           f"(strings), got {rp!r}")
+        data["reports"] = [PurePosixPath(g.strip()).as_posix() for g in rp]
     _check_languages(path, data)
     return data
+
+
+def _report_glob_ok(g: str) -> bool:
+    """The text of a `reports:` glob: from the project root, no '..', the last segment ending in .md."""
+    pp = PurePosixPath(g)
+    if not g or pp.is_absolute() or ".." in pp.parts or g[1:3] in (":/", ":\\") or not pp.name.endswith(".md"):
+        return False
+    try:
+        glob_to_regex(pp.as_posix())
+    except KitError:
+        return False
+    return True
+
+
+def report_files(project: Path, cfg: dict) -> list[Path]:
+    """The files `reports:` matches, from the project root; a `<stem>_provenance.md` file is never a report.
+    Each glob is walked from its folder part before the first wildcard; .git folders are skipped."""
+    project = Path(project)
+    found = set()
+    for g in cfg.get("reports") or []:
+        rx, parts = glob_to_regex(g), g.split("/")
+        fixed = []
+        for seg in parts[:-1]:
+            if "*" in seg or "?" in seg:
+                break
+            fixed.append(seg)
+        base = project.joinpath(*fixed)
+        depth = None if "**" in g else len(parts) - 1 - len(fixed)   # folders below base a match can sit in
+        if not base.is_dir():
+            continue
+        for d, dirs, names in os.walk(base):
+            level = len(Path(d).relative_to(base).parts)
+            dirs[:] = [] if depth is not None and level >= depth else [x for x in dirs if x != ".git"]
+            for name in names:
+                rel = (Path(d) / name).relative_to(project).as_posix()
+                if rx.match(rel) and not name.removesuffix(".md").endswith("_provenance"):
+                    found.add(project / rel)
+    return sorted(found)
+
+
+def provenance_file(report: Path) -> Path:
+    """A report's provenance file: `<report stem>_provenance.md` beside it (report mode spec §2.2)."""
+    return report.with_name(f"{report.stem}_provenance.md")
 
 
 def paper_folders(project: Path, cfg: dict, paper: Path) -> list[Path]:

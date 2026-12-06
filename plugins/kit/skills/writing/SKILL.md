@@ -1,11 +1,13 @@
 ---
 name: writing
-description: Use when drafting, editing or line-editing any manuscript prose (paper sections, abstract, captions, response letters), or for a referee's read of a draft before a submission, in a research-kit project.
+description: Use when drafting, editing or line-editing any manuscript prose (paper sections, abstract, captions, response letters, a Markdown report), or for a referee's read of a draft before a submission, in a research-kit project.
 ---
 
 # Manuscript prose
 
 Work from the argument down: settle the paper's argument, outline a section, draft the whole section, and do sentence work last. Read this whole file first, then load the voice and the patterns (section 1) and the venue file (section 3).
+
+The document is the paper, or a report (a file `reports:` matches): Markdown in the code repo, with each number written out and its source in a provenance file beside it. Section 9 has report mode; the steps below say where a report differs.
 
 Rules marked **(hard rule)** are never set aside. The others filter good prose; they don't replace it. If applying an ordinary rule makes a sentence worse, the prose wins: write the better sentence and name the rule you set aside. If a hard rule seems to make a sentence worse, stop and ask. Never fix stilted prose by adding prohibitions: look at the structure and the patterns first.
 
@@ -18,6 +20,8 @@ Each is its own file, so each user can set their own. Find the ones in effect an
 ```
 The voice says how sentences sound. Its rules apply to all prose, captions and slide text, and its **(hard rule)** marks are hard rules as defined above. The patterns say how paragraphs and sections are built; they guide outlines and section drafts.
 
+A voice departure the user approves for one document is recorded at the top of its argument file and applies to that document only.
+
 ## 2. Methods-paper rules
 - Every assumption has a name (for example, "Assumption 2 (Exchangeability)"), and later text refers to it by that name, never as "the assumption above".
 - Each formal result (theorem, proposition, lemma, corollary) is followed by a paragraph of intuition.
@@ -25,8 +29,11 @@ The voice says how sentences sound. Its rules apply to all prose, captions and s
   ```
   "${CLAUDE_PLUGIN_ROOT}/bin/kit" notation_tex.py --project "${CLAUDE_PROJECT_DIR}"
   ```
+  A report has no `notation.tex`: it writes the `notation.md` symbols in Markdown math or plain text.
 
 ## 3. Venue slot
+A report skips this section, its every-level pre-send check (section 8) and the venue part of the first stop-and-ask item; `venue` stays in `research.yml`.
+
 At the start of every writing task:
 1. Read `venue` from `${CLAUDE_PROJECT_DIR}/.claude/research.yml`.
 2. Read the venue file in effect, `"${CLAUDE_PLUGIN_ROOT}/bin/kit" which venue <venue>`, and apply it on top of the voice and the patterns.
@@ -46,61 +53,61 @@ The kit ships the venue `undecided`; `"${CLAUDE_PLUGIN_ROOT}/bin/kit" customize 
 
 ## 5. The levels
 
-Before any level, pull from Overleaf: `git -C "${CLAUDE_PROJECT_DIR}/paper" pull`. If it fails or conflicts, stop and ask. If it prints `research-kit: the merge went ahead anyway`, the pull brought bare numbers or table problems (usually a coauthor's): fix them as `/kit:numbers` says before the next commit. Then read `notes/argument.md` if it exists: the voice's magnitude rule finds a claim's home there.
+Before any level, pull from Overleaf: `git -C "${CLAUDE_PROJECT_DIR}/paper" pull`. If it fails or conflicts, stop and ask. If it prints `research-kit: the merge went ahead anyway`, the pull brought bare numbers or table problems (usually a coauthor's): fix them as `/kit:numbers` says before the next commit. A report has no pull and no coauthor merge. Then read the argument file (`notes/argument.md`, or a report's, section 9) if it exists: the voice's magnitude rule finds a claim's home there.
 
-### 5.1 Argument: `notes/argument.md`
+### 5.1 Argument: `notes/argument.md` (a report's: section 9)
 Read it in full. It holds the argument in four to eight sentences, each section's job and claims (with IDs C1, C2, …), and the redundancy map, which gives each repeated claim, number or definition one home.
-- If it is missing, or still the template (its `Approved:` line reads `(not yet)`), offer to write it with the user from the kit's template (`${CLAUDE_PLUGIN_ROOT}/templates/project/notes/argument.md`), using the section patterns. Show it in full and wait for approval. Then set that line to `Approved: YYYY-MM-DD` and commit it in the code repo.
+- If it is missing, or still the template (its `Approved:` line reads `(not yet)`), offer to write it with the user from the kit's template (`${CLAUDE_PLUGIN_ROOT}/templates/project/notes/argument.md`), using the section patterns for a paper. Show it in full and wait for approval. Then set that line to `Approved: YYYY-MM-DD` and commit it in the code repo.
 - If the user declines, only line edits (5.4) are available. Say so.
 - A change to the argument file, including a claim's home, is shown as a before/after and approved before section work depends on it; then update the `Approved:` date.
 
-### 5.2 Section outline: `notes/outlines/<section>.md`
+### 5.2 Section outline: `notes/outlines/<section>.md` (a report's: section 9)
 `<section>` is the section's slug: lowercase letters, digits and hyphens, such as `results` or `data-and-approach`.
 1. Write one sentence per paragraph, each naming the paragraph's job in the pattern and listing the claim IDs it uses. Read in order, the sentences argue the section's point. Note any departure from the section pattern, and why.
 2. Show it in full and wait for approval. Then mark it `Approved: YYYY-MM-DD` at the top and commit it in the code repo.
 3. A changed outline is approved again before the draft changes.
 
 ### 5.3 Section draft
-1. The paper repo must have no uncommitted changes in the files the section touches. Otherwise stop and ask.
+1. The paper repo must have no uncommitted changes in the files the section touches; for a report, the code repo must have none in the report or its provenance file. Otherwise stop and ask.
 2. Draft the section in one pass from the approved outline, with the neighbouring sections open. Draft a long section a subsection at a time.
-3. Write the draft into the paper's working tree only to build it (5.6), and read the section in the PDF with its neighbours.
-4. Reverse outline: list the paragraphs' first sentences in order. If they don't argue the section's point, fix the structure before the wording.
+3. Write the draft into the paper's working tree only to build it (5.6), and read the section in the PDF with its neighbours. A report's draft goes straight into the report, with its provenance rows; read it there with its neighbours.
+4. Reverse outline: list each paragraph's point (where the paragraph lands), in order. If they don't argue the section's point, fix the structure before the wording.
 5. Section sweep: within the section, each claim, number and definition appears once, either in its home or as a back-reference or planned recap listed in the redundancy map.
 6. Run the pre-send checks for a section (section 8).
-7. Show the user the section (the PDF pages and the source), the reverse outline, and any departures from the outline. **The user approves the section as a unit.**
+7. Show the user the section (the PDF pages and the source; for a report, the Markdown and its provenance rows), the reverse outline, and any departures from the outline. **The user approves the section as a unit.**
 8. If the user asks for changes, revise and repeat steps 3–7; if the change alters the outline, approve the outline again first (5.2).
-9. If the user rejects the draft, restore the touched files from the paper repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}/paper" restore <files>`) and delete any new files the draft added; nothing was committed.
-10. On approval: the boundary sweep and the knock-on sweep (section 6). Items the user takes up are made in the section and shown with it, so they are committed together. Then commit in the paper repo and push to Overleaf with approval.
+9. If the user rejects the draft, restore the touched files from the paper repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}/paper" restore <files>`; for a report, `git -C "${CLAUDE_PROJECT_DIR}" restore <report> <provenance>`, naming only the tracked ones) and delete any new files the draft added (such as a new provenance file); nothing was committed.
+10. On approval: the boundary sweep and the knock-on sweep (section 6). Items the user takes up are made in the section and shown with it, so they are committed together. Then commit in the paper repo and push to Overleaf with approval. A report: run `check_report.py` (section 9), then commit the report and its provenance file in the code repo.
 
 ### 5.4 Line edits
 1. Show the exact block: file, line range and the current text.
 2. Show the full before and after within its paragraph, with a short analysis of the problem and the options where there is a real choice. Wait for approval. Show several line edits together only when the user asks for a batch.
 3. Apply the approved text exactly, and run the knock-on sweep (section 6) after each. If a line edit adds, drops or reorders paragraphs of an outlined section, update the outline to match and show that change too.
-4. Build (5.6), then commit in the paper repo and push to Overleaf with approval. If the numbers or table check blocks the commit, see `/kit:numbers`.
+4. Build (5.6), then commit in the paper repo and push to Overleaf with approval. If the numbers or table check blocks the commit, see `/kit:numbers`. A report: run `check_report.py`, then commit in the code repo.
 
 ### 5.5 Paper sweep
-At two milestones: once the core sections are drafted, before the introduction, discussion and abstract are written; and before submission. List, by section, where each claim ID, results macro, key term and citation appears. Each repeat is kept as a planned recap (listed in the redundancy map), cut, or turned into a back-reference. Update the map when a claim's home moves. Report the list; each change goes through 5.4.
+At two milestones: once the core sections are drafted, before the introduction, discussion and abstract are written; and before submission. List, by section, where each claim ID, results macro (a report's numbers), key term and citation appears. Each repeat is kept as a planned recap (listed in the redundancy map), cut, or turned into a back-reference. Update the map when a claim's home moves. Report the list; each change goes through 5.4.
 
 ### 5.6 Build
-Build each main file from its own folder: `latexmk -pdf -cd <main file>`. A main file is a `.tex` with `\documentclass` among the files that `lint.paper.globs` in `.claude/research.yml` match; it may sit in a subfolder of `paper/`, such as `paper/draft/`. If one main file names another in `\externaldocument`, build that one first. Never use `-draftmode` for a PDF anyone will see. If the build fails, stop and report; don't commit.
+Build each main file from its own folder: `latexmk -pdf -cd <main file>`. A main file is a `.tex` with `\documentclass` among the files that `lint.paper.globs` in `.claude/research.yml` match; it may sit in a subfolder of `paper/`, such as `paper/draft/`. If one main file names another in `\externaldocument`, build that one first. Never use `-draftmode` for a PDF anyone will see. If the build fails, stop and report; don't commit. A report has no build.
 
 ### 5.7 Referee read
 Adapted from Research Desk's paper-critique skill (github.com/najikay/claude-research-skills), Copyright 2026 Naji Kayal, Apache License 2.0; changed for the kit's levels, notes and checklist.
 
 A read of the draft the way a careful referee would read it. Use it when the user asks for one ("review my draft", "what will referees say?"), before a submission, or at the paper sweep's milestones (5.5) when the user wants one. A subagent with a fresh context does the read, so the session that drafted the prose doesn't grade it. The read changes nothing: each accepted issue goes through the level that owns it.
 
-1. Pull from Overleaf. If the paper repo has uncommitted changes, stop and ask. Build every main file (5.6), so each PDF is current.
+1. Pull from Overleaf. If the paper repo has uncommitted changes, stop and ask. Build every main file (5.6), so each PDF is current. For a Markdown report, skip the pull and the build; if it or its provenance file has uncommitted changes, stop and ask.
 2. Check the references, with a 600-second timeout (see `/kit:lit`):
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" check_bib.py --project "${CLAUDE_PROJECT_DIR}" --lookup
    ```
-   If it exits 2, the read goes on: the lines are listed as usual, and the report's References section names the entries not checked, with the reason.
-3. Make the report folder, `notes/reviews/<YYYY-MM-DDTHHMM>-referee-<paper head>/` in the code repo. `<paper head>` is the first seven characters of the paper repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}/paper" rev-parse --short=7 HEAD`); if the folder exists, add `-2`, `-3` and so on. Write the brief there as `brief.md`. It holds:
-   - the manuscript's files (the files `lint.paper.globs` matches and every file they `\input` or `\include`, as `check_bib.py` reads them) and every main file's PDF;
-   - `notes/argument.md` when it is approved, `notes/lit/map.md`, the list of files in `notes/lit/pdfs/`, and `numbers.tex`;
-   - the checklist in effect (`"${CLAUDE_PLUGIN_ROOT}/bin/kit" which referee-checklist`) and the venue file;
+   If it exits 2, the read goes on: the lines are listed as usual, and the report's References section names the entries not checked, with the reason. A Markdown report has no `.bib`: skip this step, and the referee's References section says so.
+3. Make the report folder, `notes/reviews/<YYYY-MM-DDTHHMM>-referee-<paper head>/` in the code repo. `<paper head>` is the first seven characters of the paper repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}/paper" rev-parse --short=7 HEAD`); if the folder exists, add `-2`, `-3` and so on. For a Markdown report, the folder is `notes/reviews/<YYYY-MM-DDTHHMM>-referee-<report stem>-<code repo head>/`, with the code repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}" rev-parse --short=7 HEAD`). Write the brief there as `brief.md`. It holds:
+   - the manuscript's files (the files `lint.paper.globs` matches and every file they `\input` or `\include`, as `check_bib.py` reads them) and every main file's PDF; for a Markdown report, the document and its provenance file;
+   - the argument file when it is approved, `notes/lit/map.md`, the list of files in `notes/lit/pdfs/`, and `numbers.tex` (not for a Markdown report);
+   - the checklist in effect (`"${CLAUDE_PLUGIN_ROOT}/bin/kit" which referee-checklist`) and the venue file (not for a Markdown report);
    - the output of step 2;
-   - the previous read's `Decisions` section, from the newest `*-referee-*` folder in `notes/reviews/`;
+   - the previous read's `Decisions` section, from the newest `*-referee-*` folder in `notes/reviews/` for the same document (a Markdown report's from its stem's folders);
    - the report's parts and the rules for the read, below.
 
    Show the user the brief's list of files. The read starts once the user approves it.
@@ -110,8 +117,8 @@ A read of the draft the way a careful referee would read it. Use it when the use
 7. Commit the report folder in the code repo. The read changes no prose, code or reference.
 
 **The report's parts**, in order:
-1. **How it reads:** three sentences on what the paper claims and why it matters, as a reader takes it. When this differs from `notes/argument.md`, that is the first major issue.
-2. **Claims against evidence:** a table `claim · where (file:line) · evidence (table, figure, macro or citation) · verdict · fix`. It covers every claim in the abstract, the stated contributions and the conclusion, and each claim ID in the argument file. The verdicts are `supported`; `partly`, saying what is missing; `unsupported`; and `overstated`, giving the weaker wording the evidence supports. A claim that rests on a citation is `supported` only when the cited source was read (`read` in `map.md`, or its PDF in `notes/lit/pdfs/`); otherwise it is `unverified`.
+1. **How it reads:** three sentences on what the paper claims and why it matters, as a reader takes it. When this differs from the argument file, that is the first major issue.
+2. **Claims against evidence:** a table `claim · where (file:line) · evidence (table, figure, macro or citation; in a Markdown report, a provenance row in place of a macro) · verdict · fix`. It covers every claim in the abstract, the stated contributions and the conclusion, and each claim ID in the argument file. The verdicts are `supported`; `partly`, saying what is missing; `unsupported`; and `overstated`, giving the weaker wording the evidence supports. A claim that rests on a citation is `supported` only when the cited source was read (`read` in `map.md`, or its PDF in `notes/lit/pdfs/`); otherwise it is `unverified`.
 3. **Major issues,** ranked. Each is tied to the line or section it concerns, with a fix the author can make: an analysis, a robustness check, a rewording or a cut.
 4. **Minor issues:** clarity, terms used before they are defined, a table or figure that doesn't show what the text says.
 5. **Questions a referee will ask:** the five most likely.
@@ -134,7 +141,7 @@ A read of the draft the way a careful referee would read it. Use it when the use
 - [ ] Every issue has a decision.
 - [ ] The folder is committed.
 
-**Stop and ask** when the paper repo has uncommitted changes, a build fails, or the user rejects the brief.
+**Stop and ask** when the paper repo (for a Markdown report, the document or its provenance file) has uncommitted changes, a build fails, or the user rejects the brief.
 
 ## 6. Sweeps after a change
 - **Knock-on sweep** (after each approved line edit, and when a section is approved). Change nothing during the sweep; report a list (file, line, reason), and each item the user takes up goes back through 5.4.
@@ -151,20 +158,21 @@ A read of the draft the way a careful referee would read it. Use it when the use
 - A result in prose is always a macro from `numbers.tex` (the `numbers_tex` path in `.claude/research.yml`), including integers in math (`$N = \nObs$`), which the lint can't see. See `/kit:numbers`.
 - If the macro doesn't exist, add it through `/kit:numbers` first, then write the sentence.
 - Never hand-edit the paper's `generated/` folder. Change the source (a `make_numbers` script in `analysis/numbers/`, or `notes/notation.md`) and regenerate.
-- The pre-commit numbers check blocks a commit that adds a bare number.
+- The pre-commit numbers check blocks a commit that adds a bare number. A report has no commit check: its numbers follow section 9, and `check_report.py` runs before each commit.
 
 ## 8. Pre-send checks
 Run before showing anything, at its level.
 
 **Every level**
-- [ ] Venue file read and applied?
+- [ ] Venue file read and applied? (Not for a report.)
 
 **Outline and section**
 - [ ] The checks under the patterns file's `### Pre-send checks` heading pass? If it has no such heading, check each of its patterns.
 
 **Section and line edit**
 - [ ] The checks under the voice file's `### Pre-send checks` heading pass? If it has no such heading, check each of its rules.
-- [ ] Every assumption referred to by its name; every formal result followed by an intuition paragraph; every symbol typeset through a `notation.md` macro?
+- [ ] Every assumption referred to by its name; every formal result followed by an intuition paragraph; every symbol from `notation.md`, typeset through its macro (in a report, written as section 9 says)?
+- [ ] A report: `check_report.py` passes (each number covered, tables well formed, images present)?
 
 **Outline**
 - [ ] One sentence per paragraph, each naming its job and its claim IDs? In order, do they argue the section's point?
@@ -176,20 +184,34 @@ Run before showing anything, at its level.
 **Line edit**
 - [ ] Shown as a full before/after within its paragraph?
 
+## 9. Reports
+A report is a Markdown file in the code repo that `reports:` in `.claude/research.yml` matches. The levels, sweeps, voice and paragraph patterns apply to it, on the report file; the paper's macros, build, Overleaf and venue don't.
+- **Provenance file:** `<report stem>_provenance.md` beside the report. Its headings repeat the report's (a leading number such as `2.3` is ignored). Under a heading, Markdown tables with the columns `Number` and `Source` give the sources of the numbers written under the report heading with the same text and the headings below it; rows before the first heading cover the whole report. A `Number` cell holds one number as the report writes it, or `table N`: the Nth table in that heading's own text, which also covers the same numbers in prose under the heading. `Source` names the script and output file with the row, cell or line, or the run; for a definition, the document and section. Other text is notes and isn't read.
+- **Numbers:** every empirical number is written out, and its home statement is covered by a provenance row before the sentence is written. A number with no source stops the work, as a missing macro does in a paper. Recaps point back to the home, as in papers.
+- **Notes:** `notes/argument.md` and `notes/outlines/` when the report is the project's only document; otherwise `notes/reports/<stem>/argument.md` and `notes/reports/<stem>/outlines/`.
+- **Structure:** the paragraph patterns apply; the section patterns, made for papers that estimate effects, don't. The outline the user approves sets the structure.
+- **Pronoun:** "I", or none, for a single author; "we" for several. The argument file's `Authors:` line records which. This rule and the numbers rule hold whatever voice file is in effect.
+- **Notation:** symbols from `notes/notation.md`, written in Markdown math or plain text.
+- **The check**, after each approved section and in the pre-send checks:
+  ```
+  "${CLAUDE_PLUGIN_ROOT}/bin/kit" check_report.py --project "${CLAUDE_PROJECT_DIR}" <report>
+  ```
+  Exit 1 lists numbers without a covering row, stale rows, table rows with the wrong cell count and missing images. Fix those in the section being written, and show the fixes. List those elsewhere (in a report adopted part-way) for the user, who decides whether their rows are filled in now or deferred. Exit 2 names what it couldn't read (a config error, no provenance file, a provenance table it can't use): stop and ask. It isn't a commit hook.
+
 ## Done when
 - [ ] For section work, the argument file is approved (its `Approved:` line has a date). Line edits need no argument file.
 - [ ] Each outline, section and line edit was approved as shown and applied exactly.
 - [ ] Each sweep was reported, and each item handled or explicitly deferred by the user.
-- [ ] `latexmk -pdf` builds without errors.
-- [ ] The prose is committed in the paper repo and, with the user's approval, pushed to Overleaf; the argument file and outlines are committed in the code repo.
+- [ ] `latexmk -pdf` builds without errors. For a report, `check_report.py` lists nothing in the section being written, and the user has decided whether rows for its findings elsewhere are filled in now or deferred; the pre-send check (section 8) still needs exit 0.
+- [ ] The prose is committed in the paper repo and, with the user's approval, pushed to Overleaf (a report and its provenance file: committed in the code repo); the argument file and outlines are committed in the code repo.
 
 ## Stop and ask
-- `research.yml` is missing, has no `venue` key, or the venue file doesn't exist.
+- `research.yml` is missing, has no `venue` key, or the venue file doesn't exist (for a report, only a missing `research.yml`).
 - A venue rule contradicts a voice rule.
 - `git pull` fails or conflicts.
-- The paper repo has uncommitted changes in files a section draft would touch.
+- The paper repo has uncommitted changes in files a section draft would touch, or the code repo in a report or its provenance file.
 - An outline or a draft would contradict the argument file.
 - A hard rule seems to make a sentence worse.
-- A result has no macro, or a symbol has no `notation.md` entry.
+- A result has no macro (in a report, no source for its provenance row), or a symbol has no `notation.md` entry.
 - A citation hasn't been verified against a retrieved source (use `/kit:lit`).
-- `check_stale.py` exits 2, `latexmk` fails, or the numbers or table check blocks a commit.
+- `check_stale.py` or `check_report.py` exits 2, `latexmk` fails, or the numbers or table check blocks a commit.
