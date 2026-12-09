@@ -77,7 +77,7 @@ flowchart TB
 - **Generated numbers and tables.** Each language's `make_numbers` script writes `numbers.tex`, one LaTeX macro per result, and the claims ledger records which script produced each one. A script also runs on its own, without the kit, so a replication package rebuilds `numbers.tex` from the code alone. The paper and the talks use the macros. A git hook blocks a commit that adds a hand-typed number to the paper or the slides, and, in the paper, a table that prints a negative number with a hyphen, uses stars without a legend, or gives a star a different threshold from the paper's other tables. See [The paper's checks](#the-papers-checks).
 - **Figures.** `/kit:figures` records each figure's data, the reader's task and the chosen idiom in a short spec, checks the design against a catalogue of 52 visualization idioms, and only then writes the plotting code, as a library function whose sizes and other numbers are parameters.
 - **Tables.** `/kit:tables` settles the paper's table conventions and variable labels once, agrees with you what each table compares and what it says (and whether a figure would say it better), picks a layout from a catalogue of table idioms with exemplars from top journals, and renders the table with the manuscript's own preamble so Claude and you can look at it.
-- **References.** `/kit:lit` builds each `.bib` entry from a retrieved source, never from memory, and `check_bib.py` flags a cited key the `.bib` lacks or an entry with no DOI or URL. `check_bib.py --lookup` also checks each cited entry against OpenAlex and arXiv: a DOI that leads to another work, a title, author or year that disagrees, or an article missing from a journal OpenAlex covers. It reports and never edits the `.bib`, and entries marked unpublished are never sent.
+- **References.** `/kit:lit` builds each `.bib` entry from a retrieved source, never from memory, and `check_bib.py` flags a cited key the `.bib` lacks or an entry with no DOI or URL. `check_bib.py --lookup` also checks each cited entry against OpenAlex and arXiv: a DOI that leads to another work, a title, author or year that disagrees, or an article missing from a journal OpenAlex covers. It reports and never edits the `.bib`, and entries marked unpublished are never sent. The lookup runs in lit, the marketplace's second plugin, which also searches the literature: `/lit:search` runs strands on OpenAlex, Crossref, Semantic Scholar, PubMed and arXiv, sends agents after the reports, chapters and books the indexes miss, checks a list of known papers, merges records into papers, and keeps a record of every call, with OpenAlex's limits caught and calls queued.
 - **Prose.** `/kit:writing` works from the paper's argument down: a short argument file, a section outline you approve, the whole section drafted and read in context, and line edits last. For a finished draft, a fresh subagent gives a referee's read: it checks each claim against its evidence and ranks the issues a referee would raise, each with a fix, and you decide them in one batch. A Markdown report (`reports:` in `.claude/research.yml`) goes through the same levels, with each number written out and its source in a provenance file beside it (`<stem>_provenance.md`), which `check_report.py` checks.
 - **Release.** `/kit:release` lists everything that stands in the way of a replication package, one line each with its fix: uncommitted work, the run-all's rules, the paper's tables and figures that no pipeline script writes, data the package wouldn't hold, paths that exist only on this machine, an environment the lockfiles don't describe, and private material such as a credential, a home folder path or an email address (`kit release.py audit`); then builds the package (`release.py build`) and reruns it from a clean copy, comparing its tables and numbers with the paper's (`release.py check`).
 - **Checkpoints.** `/kit:checkpoint` updates `CURRENT_STATE.md` before a session ends, so the next session starts where this one stopped.
@@ -87,11 +87,13 @@ flowchart TB
 ## Prerequisites
 
 - Claude Code, git and [uv](https://docs.astral.sh/uv/).
+- Python 3.11 or later as `python3`, for lit (or set `LIT_PYTHON` to one).
 - For R projects: R, with renv in your user library (`install.packages("renv")`).
 - TeX with `latexmk`, to build the paper and the talks.
 - An Overleaf project with Git access (Overleaf menu, Git), for the paper.
 - Optional: the [Codex CLI](https://github.com/openai/codex), signed in, for `/kit:review`.
-- Optional: a free [OpenAlex API key](https://help.openalex.org/api/authentication/), set as `OPENALEX_API_KEY` in your shell, for the reference lookup on a long bibliography. Without one, OpenAlex gives a small daily budget shared by everyone on your network, and the lookup stops when it runs out.
+- Optional: poppler (`pdftotext`, `pdftoppm`), for lit's retrieval from lit 0.2.0: `apt install poppler-utils`, or `brew install poppler`.
+- Optional: a free [OpenAlex API key](https://help.openalex.org/api/authentication/), set as `OPENALEX_API_KEY` in your shell, for the reference lookup on a long bibliography and for lit's searches. Without one, OpenAlex gives a small daily budget shared by everyone on your network, and the lookup stops when it runs out.
 
 Tested on Linux. Windows is not supported.
 
@@ -100,11 +102,14 @@ Tested on Linux. Windows is not supported.
 ```
 claude plugin marketplace add zjelveh/research-kit
 claude plugin install kit@research-kit
+claude plugin install lit@research-kit
 ```
+
+lit's skills are available where lit is enabled; the kit's project template enables it. The kit's reference lookup needs lit installed, not enabled. `/lit:search` runs `lit setup` the first time, which writes lit's settings template to `~/.config/lit/settings.toml` (fill in `contact_email` only if you want it sent to OpenAlex and Crossref).
 
 The `/kit:` skills are available in every project. The session-start hook runs only in kit projects (folders with `.claude/research.yml`) and is silent everywhere else.
 
-To update: `claude plugin marketplace update research-kit`, then `claude plugin update kit@research-kit`. After an update:
+To update: `claude plugin marketplace update research-kit`, then `claude plugin update kit@research-kit` and `claude plugin update lit@research-kit`. After an update:
 - A project made before the parameter files gets them, and the code gate, with `kit scaffold.py add-params`. Running it again refreshes the kit's readers; see [Analysis code and parameters](#analysis-code-and-parameters).
 - A paper attached before 0.5.0 needs nothing for the table check: its first paper commit sets the table baseline from the last commit's count.
 
@@ -155,10 +160,11 @@ my-paper/
 | `/kit:writing` | Works from the paper's argument to a section outline, a whole-section draft and line edits, with the voice, writing patterns and venue rules; writes Markdown reports too, each number with a provenance row that `check_report.py` checks; a fresh subagent gives a referee's read of a draft | Drafting or editing manuscript prose or a report, or before a submission |
 | `/kit:slides` | Beamer talks from the kit's template, slide by slide | Creating or revising a talk |
 | `/kit:review` | Codex reviews the change; Claude checks every finding and proposes fixes for approval | Before reporting a change to 2+ code files as done |
+| `/lit:search` | Plans a search with you, verifies known papers, runs index and web strands, fills abstracts and merges records into papers, with a record of every call | A literature review, a meta-analysis or a reading list |
 
 `/kit:figures` builds on Tamara Munzner's framework in *Visualization Analysis & Design* (2014) and her lecture decks: each idiom file cites the deck pages it rests on, and idioms marked `origin: kit` are the kit's own, built in her terms. Idioms you add are marked `origin: own`.
 
-The reference lookup (`check_bib.py --lookup`) and `/kit:writing`'s referee read are adapted from Research Desk (github.com/najikay/claude-research-skills) by Naji Kayal, under the Apache License 2.0; its licence and notice ship in `plugins/kit/licenses/research-desk/`.
+The reference lookup (`lit lookup`, which `check_bib.py --lookup` runs) and `/kit:writing`'s referee read are adapted from Research Desk (github.com/najikay/claude-research-skills) by Naji Kayal, under the Apache License 2.0; its licence and notice ship in `plugins/kit/licenses/research-desk/` and `plugins/lit/licenses/research-desk/`.
 
 `/kit:tables` draws on Gelman, Pasarica and Dodhia, "Let's Practice What We Preach: Turning Tables into Graphs" (*The American Statistician*, 2002), and Wainer, *A Study of Display Methods for NAEP Results: I. Tables* (ETS Research Report RR-95-10, 1995), each cited by page. Its idioms come from the tables of recent papers in top journals of economics, political science, sociology and demography, criminology, public health and medicine, statistics, and computing. Each idiom cites published exemplar tables by article and table number, and none is reproduced.
 
@@ -249,21 +255,25 @@ Where new projects go is a setting: put `projects_root: /path/to/projects` in `~
 
 Inside Claude Code, ask Claude to run the `kit` commands in this README. In a terminal, after `kit setup`, the launcher is `~/.local/share/research-kit/plugin/bin/kit`. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` move both folders, and `KIT_PERSONAL_DIR` sets the personal folder directly.
 
+lit's launcher in a terminal is `~/.local/share/lit/plugin/bin/lit` (the fixed path, set by `lit setup` and by lit's session-start hook). `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` move lit's folders, and `LIT_CONFIG_DIR`, `LIT_DATA_DIR`, `LIT_CACHE_DIR` and `LIT_STATE_DIR` set them directly.
+
 `/kit:learn` edits these personal files for you. If the personal folder is a git repository, it commits each change.
 
 ## Uninstall
 
 ```
 claude plugin uninstall kit@research-kit
+claude plugin uninstall lit@research-kit
 claude plugin marketplace remove research-kit
 rm -rf ~/.local/share/research-kit
+rm -rf ~/.local/share/lit ~/.cache/lit ~/.local/state/lit
 ```
 
-Your personal folder, `~/.config/research-kit`, is left alone. Kit projects keep working as plain git repositories, except their commit hooks: remove `.git/hooks/pre-commit` in the project and in its `paper/` clone. The parameter files and their readers are ordinary project files and keep working.
+Your personal folder, `~/.config/research-kit`, is left alone. lit's settings, `~/.config/lit`, are left alone too. Kit projects keep working as plain git repositories, except their commit hooks: remove `.git/hooks/pre-commit` in the project and in its `paper/` clone. The parameter files and their readers are ordinary project files and keep working.
 
 ## Known issues
 
-See [plugins/kit/KNOWN-ISSUES.md](plugins/kit/KNOWN-ISSUES.md).
+See [plugins/kit/KNOWN-ISSUES.md](plugins/kit/KNOWN-ISSUES.md) and [plugins/lit/KNOWN-ISSUES.md](plugins/lit/KNOWN-ISSUES.md).
 
 ## Development
 
@@ -271,4 +281,4 @@ See [plugins/kit/KNOWN-ISSUES.md](plugins/kit/KNOWN-ISSUES.md).
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Code and text adapted from Research Desk are under the Apache License 2.0; see [plugins/kit/licenses/research-desk](plugins/kit/licenses/research-desk/).
+MIT; see [LICENSE](LICENSE). Code and text adapted from Research Desk are under the Apache License 2.0; see [plugins/kit/licenses/research-desk](plugins/kit/licenses/research-desk/) and [plugins/lit/licenses/research-desk](plugins/lit/licenses/research-desk/).

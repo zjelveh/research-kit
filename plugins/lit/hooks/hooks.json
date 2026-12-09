@@ -1,0 +1,17 @@
+{
+  "description": "lit SessionStart (lit spec §3): points the fixed path at this plugin; shell only and silent.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/lit\" session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -422,3 +422,34 @@ def test_the_session_id_is_written_before_git_runs(tmp_path):
             record_session(p, p / "paper", "s9", "startup")
     assert (p / "state" / ".session_id").read_text() == "s9\n"
     assert not (p / "state" / ".sessions" / "s9.json").exists()
+
+
+def test_a_missing_lit_is_one_status_line(tmp_path, monkeypatch):
+    p = cmd_new("demo", tmp_path, ["r"])
+    assert "lit: not found" not in build_context(p, {}, LIMITS, RULES)
+    monkeypatch.setenv("LIT_HOME", str(tmp_path / "no-lit"))
+    out = build_context(p, {}, LIMITS, RULES)
+    assert out.count("lit: not found; check_bib.py --lookup needs the lit plugin") == 1
+
+
+def test_lit_home_in_an_unreadable_folder_is_lit_not_found(tmp_path, monkeypatch):
+    p = cmd_new("demo", tmp_path, ["r"])
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    monkeypatch.setenv("LIT_HOME", str(locked / "lit"))
+    locked.chmod(0)
+    try:
+        out = build_context(p, {}, LIMITS, RULES)
+    finally:
+        locked.chmod(0o755)
+    assert out.count("lit: not found; check_bib.py --lookup needs the lit plugin") == 1
+
+
+def test_an_error_looking_for_lit_is_a_status_line(tmp_path, monkeypatch):
+    import session_start
+    p = cmd_new("demo", tmp_path, ["r"])
+
+    def boom():
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(session_start, "find_lit", boom)
+    assert "ERROR lit: [Errno 5] Input/output error" in build_context(p, {}, LIMITS, RULES)

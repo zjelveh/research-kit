@@ -11,12 +11,12 @@ and must not be a shallow clone (which can hide shared history). The release tre
 checked files, byte for byte: each is hashed raw into a throwaway index, bypassing git's filters, line-ending
 conversion and attributes, and every blob of the tree is checked against the checked bytes, so nothing in the
 public repo (its files, its ignore rules, its config, its attributes) can add to it or change it. A release that
-changes plugins/kit without a new version in plugin.json is refused, because installed copies update only when
-the version changes. So is one that puts a path where the public repo has an ignored file (the same path, or one
-inside the other), because the reset would overwrite or delete that file. The commit is made with git
-commit-tree (no hooks run), HEAD moves to it only from the value read before, and the public repo's index and
-files are reset to it; its other ignored files stay. If the reset fails after HEAD moved, it says how to finish
-by hand. It never pushes. Exit 0 committed or nothing to release, 1 leak check failed, 2 refused or failed.
+changes plugins/kit or plugins/lit without a new version in its plugin.json is refused, because installed copies
+update only when the version changes. So is one that puts a path where the public repo has an ignored file (the
+same path, or one inside the other), because the reset would overwrite or delete that file. The commit is made
+with git commit-tree (no hooks run), HEAD moves to it only from the value read before, and the public repo's
+index and files are reset to it; its other ignored files stay. If the reset fails after HEAD moved, it says how
+to finish by hand. It never pushes. Exit 0 committed or nothing to release, 1 leak check failed, 2 refused or failed.
 """
 from __future__ import annotations
 
@@ -38,8 +38,11 @@ import leak_check  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 EXCLUDE = ("docs", "private", "bin/measure_hook_limit.py")
 TERMS = "private/leak_terms.txt"
-PLUGIN_DIR = "plugins/kit"
-PLUGIN_JSON = "plugins/kit/.claude-plugin/plugin.json"
+PLUGINS = ("plugins/kit", "plugins/lit")   # each refused when it changed without a new version (lit spec §3)
+
+
+def plugin_json(plugin: str) -> str:
+    return f"{plugin}/.claude-plugin/plugin.json"
 
 
 class Refused(Exception):
@@ -207,20 +210,22 @@ def check_ignored(pub: Path, release: list[str]) -> None:
 
 
 def check_version(pub: Path, parent: str, tree: str) -> None:
-    """Refuse a change to plugins/kit (content, mode, a file added or removed) under the parent's version. A
-    parent without plugin.json (a repo created with only a README) makes this a first release."""
-    old = run_git(pub, "show", f"{parent}:{PLUGIN_JSON}")
-    if old.returncode:
-        return
-    new = version(git(pub, "show", f"{tree}:{PLUGIN_JSON}"), f"{PLUGIN_JSON} in this release")
-    if version(old.stdout, f"{PLUGIN_JSON} at {pub}'s HEAD") != new:
-        return
-    r = run_git(pub, "diff-tree", "--quiet", parent, tree, "--", PLUGIN_DIR)
-    if r.returncode == 1:
-        raise Refused(f"{PLUGIN_DIR} changed but its version is still {new}; bump version in {PLUGIN_JSON} "
-                      "and commit, or installed copies will not update")
-    if r.returncode:
-        raise Refused(f"git diff-tree in {pub} failed: {r.stderr.strip()}")
+    """Refuse a change to a plugin (content, mode, a file added or removed) under the parent's version. A plugin the
+    parent lacks (or whose plugin.json it lacks) makes this the plugin's first release."""
+    for plugin in PLUGINS:
+        pj = plugin_json(plugin)
+        old = run_git(pub, "show", f"{parent}:{pj}")
+        if old.returncode:
+            continue
+        new = version(git(pub, "show", f"{tree}:{pj}"), f"{pj} in this release")
+        if version(old.stdout, f"{pj} at {pub}'s HEAD") != new:
+            continue
+        r = run_git(pub, "diff-tree", "-r", "--quiet", parent, tree, "--", plugin)   # -r: only this plugin's files
+        if r.returncode == 1:
+            raise Refused(f"{plugin} changed but its version is still {new}; bump version in {pj} "
+                          "and commit, or installed copies will not update")
+        if r.returncode:
+            raise Refused(f"git diff-tree in {pub} failed: {r.stderr.strip()}")
 
 
 def export(pub: Path, message: str, src: Path = ROOT) -> int:

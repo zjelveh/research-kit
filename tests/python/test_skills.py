@@ -268,8 +268,8 @@ def test_research_desk_credit_and_licence_ship_with_the_plugin():
     import json
     lic = KIT / "plugins" / "kit" / "licenses" / "research-desk"
     assert "Apache License" in (lic / "LICENSE").read_text() and "Naji Kayal" in (lic / "NOTICE").read_text()
-    head = (SCRIPTS / "bib_lookup.py").read_text()[:3000]
-    assert "Research Desk" in head and "Copyright 2026 Naji Kayal" in head and "licenses/research-desk/LICENSE" in head
+    writing = (SKILLS / "writing" / "SKILL.md").read_text()
+    assert "Research Desk" in writing and "Copyright 2026 Naji Kayal" in writing   # the referee checklist's credit
     plugin = json.loads((KIT / "plugins" / "kit" / ".claude-plugin" / "plugin.json").read_text())
     assert plugin["license"] == "MIT AND Apache-2.0"
     readme = (KIT / "README.md").read_text()
@@ -360,3 +360,12 @@ def test_readme_and_known_issues_cover_reports():
                  "package", "a constant and a count with the same value share a row", "need a thousands separator",
                  "Spelled-out quantities"):
         assert line in reports, line
+
+
+def test_kit_lit_hands_searches_to_lit():
+    fm, text = frontmatter(SKILLS / "lit" / "SKILL.md")
+    assert fm["description"] == ("Use when adding, citing or organizing references, or editing the .bib or map.md, "
+                                 "in a research-kit project; to search for papers, use /lit:search.")
+    assert "`/lit:search`" in text and "notes/lit/searches/<YYYY-MM-DD-topic>/" in text
+    assert "never edited by hand" in text and "lit@research-kit" in text and "contact_email" in text
+    assert "notes/lit/pdfs/<key>.pdf" in text

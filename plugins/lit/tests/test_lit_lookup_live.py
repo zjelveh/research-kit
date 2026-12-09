@@ -6,8 +6,9 @@ from urllib.parse import urlparse
 
 import pytest
 
-import bib_lookup
-from test_bib_lookup import Net, judge, online, project, run, source_id, summary, work  # noqa: F401
+import lit_kit  # noqa: F401 - the kit's scripts and test helpers on sys.path
+import lit_lookup as bib_lookup
+from test_lit_lookup import Net, judge, online, project, run, source_id, summary, work  # noqa: F401
 
 TITLE = "Compelling Appearance in Court: Administration of Bail in Philadelphia"
 FOOTE = ("@article{foote_1954, author = {Foote, Caleb}, title = {%s}, journal = {University of Pennsylvania Law "

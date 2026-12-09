@@ -6,8 +6,9 @@ from urllib.parse import unquote, urlparse
 
 import pytest
 
-import bib_lookup
-from test_bib_lookup import Net, judge, online, parse, project, run, work  # noqa: F401
+import lit_kit  # noqa: F401 - the kit's scripts and test helpers on sys.path
+import lit_lookup as bib_lookup
+from test_lit_lookup import Net, judge, online, parse, project, run, work  # noqa: F401
 
 KNOWN = ("Criminology", "American Economic Review", "Journal of Public Economics", "The Lancet")
 

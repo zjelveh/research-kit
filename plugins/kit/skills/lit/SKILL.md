@@ -1,6 +1,6 @@
 ---
 name: lit
-description: Use when searching, adding, citing or organizing literature, or editing the .bib, in a research-kit project.
+description: Use when adding, citing or organizing references, or editing the .bib or map.md, in a research-kit project; to search for papers, use /lit:search.
 ---
 
 # Literature
@@ -27,7 +27,9 @@ A second check, after the hard rule's own verification: it looks the cited entri
 ```
 "${CLAUDE_PLUGIN_ROOT}/bin/kit" check_bib.py --project "${CLAUDE_PROJECT_DIR}" --lookup
 ```
-Run it with a 600-second timeout, or in the background when the bibliography has more than 300 cited entries. Without a key, OpenAlex allows a small free daily budget shared by everyone on the same network, and it can run out partway: the lookup then says so and exits 2. A free key of the user's own (help.openalex.org/api/authentication) has its own budget; the user sets it as `OPENALEX_API_KEY` in the environment. Never print the key or write it into the project. If it times out, rerun: the cache keeps the finished entries. Before the first run in a project, tell the user what leaves the machine: each looked-up entry's DOI, arXiv id, title and year, and the cited journals' names, sent to `api.openalex.org` and `export.arxiv.org`. Those services also see the machine's IP address alongside the list of titles, which together describe the paper's topic. Nothing from the draft is sent. An `@unpublished` entry, or one whose note, howpublished, type, journal, pubstate, addendum or annotation says mimeo, manuscript, draft, preliminary, in preparation, in progress, under review, submitted, revise and resubmit, R&R, unpublished, do not cite or do not circulate, is never looked up; `--skip <key>` leaves out another. Verdicts are cached outside the project (for up to 180 days); `--refresh` looks every entry up again, and `--refresh <key> ...` only those.
+The lookup runs in the lit plugin, which must be installed (not enabled): `claude plugin install lit@research-kit`. Without lit, it exits 2 and says so; say that to the user.
+
+Run it with a 600-second timeout, or in the background when the bibliography has more than 300 cited entries. Without a key, OpenAlex allows a small free daily budget shared by everyone on the same network, and it can run out partway: the lookup then says so and exits 2. A free key of the user's own (help.openalex.org/api/authentication) has its own budget; the user sets it as `OPENALEX_API_KEY` in the environment. Never print the key or write it into the project. If it times out, rerun: the cache keeps the finished entries. Before the first run in a project, tell the user what leaves the machine: each looked-up entry's DOI, arXiv id, title and year, and the cited journals' names, sent to `api.openalex.org` and `export.arxiv.org`, and, when the user has set `contact_email` in lit's settings, that address as `mailto` to OpenAlex. Those services also see the machine's IP address alongside the list of titles, which together describe the paper's topic. Nothing from the draft is sent. An `@unpublished` entry, or one whose note, howpublished, type, journal, pubstate, addendum or annotation says mimeo, manuscript, draft, preliminary, in preparation, in progress, under review, submitted, revise and resubmit, R&R, unpublished, do not cite or do not circulate, is never looked up; `--skip <key>` leaves out another. Verdicts are cached outside the project (for up to 180 days); `--refresh` looks every entry up again, and `--refresh <key> ...` only those.
 
 What each line asks:
 - `mismatch` or `partial`: the record disagrees with the entry. Show the user the entry and the record. For `year differs`, find which version the text cites: a working paper cited at its own year is right. Fix the entry from the retrieved source, never from the record alone, with approval.
@@ -48,9 +50,9 @@ Entries are grouped by strand (`##` headings). One line per reference:
 
 Every key in the map is in the `.bib`. A new strand is added with approval.
 
-## Searches: `notes/lit/searches/YYYY-MM-DD-topic.md`
+## Searches: `notes/lit/searches/`
 
-Save each deep-research run (the `deep-research` skill, or a search done here) with the question, the date and every source with its URL. Search files are records and are never rewritten. A reference moves from a search file into `map.md` and the `.bib` only after the user has reviewed it, and only after it is verified as above.
+Searches for papers run through `/lit:search` (the lit plugin), one run folder per search: `notes/lit/searches/<YYYY-MM-DD-topic>/`. A run's store is never edited by hand, and its views (`status.md`, `recall.md`) are generated: edit its `plan.md`, `known.csv`, `selected.txt` or `notes.md` instead. A deep-research run (the `deep-research` skill) is saved as `notes/lit/searches/YYYY-MM-DD-topic.md`, with the question, the date and every source with its URL, and is never rewritten. A reference moves from a search into `map.md` and the `.bib` only after the user has reviewed it, and only after it is verified against a retrieved source as above.
 
 ## PDFs
 

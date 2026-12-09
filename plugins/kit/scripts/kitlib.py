@@ -302,6 +302,47 @@ def link_stable(plugin: Path = PLUGIN_ROOT) -> None:
         raise
 
 
+def _version_key(name: str) -> tuple[int, ...] | None:
+    return tuple(int(p) for p in name.split(".")) if re.fullmatch(r"\d+(\.\d+)*", name) else None
+
+
+def lit_fixed_path() -> Path | None:
+    """lit's fixed path, <lit data>/plugin (lit spec §3): LIT_DATA_DIR, else $XDG_DATA_HOME/lit, else
+    ~/.local/share/lit. None when LIT_DATA_DIR is relative."""
+    if os.environ.get("LIT_DATA_DIR"):
+        p = Path(os.environ["LIT_DATA_DIR"]).expanduser()
+        return p / "plugin" if p.is_absolute() else None
+    base = os.environ.get("XDG_DATA_HOME")
+    return (Path(base) if base and Path(base).is_absolute() else Path.home() / ".local" / "share") / "lit" / "plugin"
+
+
+def _has_lit(cand: Path | None) -> bool:
+    """Whether cand/bin/lit exists; a folder that can't be read is not here."""
+    try:
+        return cand is not None and (cand / "bin" / "lit").is_file()
+    except OSError:
+        return False
+
+
+def find_lit(kit_root: Path = PLUGIN_ROOT) -> Path | None:
+    """The lit plugin (lit spec §3), or None: LIT_HOME when set, and then nowhere else; a checkout beside the kit
+    (<kit>/../lit); Claude Code's plugin cache (<kit>/../../lit/<highest version, compared as numbers>); the fixed
+    path. The first whose bin/lit exists wins; a place that can't be read is passed over."""
+    if os.environ.get("LIT_HOME"):
+        home = Path(os.environ["LIT_HOME"]).expanduser()
+        return home if _has_lit(home) else None
+    cache = kit_root.parent.parent / "lit"
+    try:
+        versions = sorted((d for d in cache.iterdir() if _version_key(d.name)), key=lambda d: _version_key(d.name),
+                          reverse=True) if cache.is_dir() else []
+    except OSError:
+        versions = []
+    for cand in (kit_root.parent / "lit", *versions, lit_fixed_path()):
+        if _has_lit(cand):
+            return cand
+    return None
+
+
 def item_rel(item: str, name: str | None = None) -> Path:
     """An overridable item's file name, relative to the defaults and the personal folder."""
     if item in NAMED_ITEMS:

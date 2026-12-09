@@ -1,35 +1,37 @@
 #!/usr/bin/env python3
-"""Look up the .bib entries a manuscript cites in OpenAlex and arXiv, for `check_bib.py --lookup` (references
-spec §3). It reports; it never edits a .bib. `verified` means an index agrees on the title, the first author and
-the year, not that the source was retrieved and read.
+"""Look up the .bib entries a manuscript cites in OpenAlex and arXiv, for the kit's `check_bib.py --lookup`
+(references spec §3), which runs `lit lookup` with one JSON object on stdin (lit spec §7). It reports; it never
+edits a .bib. `verified` means an index agrees on the title, the first author and the year, not that the source
+was retrieved and read.
 
 Adapted from Research Desk's servers/reference_lookup/server.py (github.com/najikay/claude-research-skills,
 commit 38a618d), Copyright 2026 Naji Kayal, licensed under the Apache License 2.0
-(plugins/kit/licenses/research-desk/LICENSE; its NOTICE is beside it). Changes for the kit:
+(plugins/lit/licenses/research-desk/LICENSE; its NOTICE is beside it). Changes for the kit:
 - removed: the MCP layer, the search and citation-neighbour tools, the 60-entry cap and the 150-second deadline;
 - added: the folding and matching rules (subtitles, Unicode dashes and apostrophes, HTML in record titles, name
   order and spelling, wrapped author fields, institutional authors and editors, a year gap as `partial`, a
   search's namesake, a wrong DOI that the title search hides); DOIs and arXiv ids read from URLs and from
   journal/note/eprinttype; biblatex date/journaltitle and crossref; @type(...) entries; the `not confirmed`
   verdict and the split by type, venue and forthcoming; the venue source lookup; the retry policy; the cache;
-  the kit's user agent; OPENALEX_API_KEY and KIT_NO_NETWORK.
+  the kit's user agent; OPENALEX_API_KEY and KIT_NO_NETWORK;
+- moved to lit (lit spec §7): the matching rules into lit_match.py; the cache under lit's cache folder, copied once
+  from the kit's; the user agent research-kit-lit/<version>; OpenAlex's 429s through lit_limits; the contact email
+  as mailto when set; the stdin contract.
 
 Nothing from the draft is sent: only an entry's DOI, arXiv id, title and year, and a cited venue's name.
 """
 from __future__ import annotations
 
 import contextlib
-import difflib
 import hashlib
-import html
 import http.client
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
-import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,7 +41,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kitlib import PLUGIN_ROOT, _env_dir  # noqa: E402
+from lit_match import (RANK, _balanced, _dict, _text, _venue_key, delatex, fold, institutional,  # noqa: E402,F401
+                       judge, record_of, split_names, title_similarity, titles_agree, year_of)
+import lit_limits  # noqa: E402
+from lit_paths import LitError, cache_dir as lit_cache_dir, settings, user_agent as lit_user_agent  # noqa: E402
 
 OPENALEX_HOST, ARXIV_HOST = "api.openalex.org", "export.arxiv.org"
 OPENALEX = f"https://{OPENALEX_HOST}/works"
@@ -62,15 +67,6 @@ KEEP_DAYS = {"verified": 180, "partial": 180, "mismatch": 180, "not found": 14, 
 INDEXED_TYPES = {"article", "inproceedings", "conference"}
 MISSES = ("not found", "not confirmed")
 ORDER = ("mismatch", "not found", "not confirmed", "partial", "unchecked", "not looked up")
-SUBTITLE = "subtitle differs"
-INSTITUTIONAL = "institutional author, not compared"
-EDITORS = "editors only, not compared"
-PERSON_SURNAMES = {"banks", "board", "nation", "nations", "center", "office"}  # institution words that are surnames
-INSTITUTION_RE = re.compile(r"\b(?:bureau[sx]?|departments?|offices?|agency|agencies|institutes?|cent(?:er|re)s?|"
-                            r"councils?|commissions?|organi[sz]ations?|associations?|ministry|ministries|"
-                            r"foundations?|boards?|surveys?|census|statistics?|services?|administrations?|banks?|"
-                            r"collaborators?|collaborations?|groups?|consortium|consortia|corporations?|nations?|"
-                            r"academy|academies|projects?|networks?)\b")
 PRIVATE_RE = re.compile(r"\b(mimeo\w*|manuscript|draft|in ?preparation|in ?progress|under ?review|submitted|unpublished|"
                         r"revise and resubmit|r\s*&\s*r|preliminary|do not (?:cite|circulate))(?!\w)", re.I)
 PRIVATE_FIELDS = ("note", "howpublished", "type", "journal", "journaltitle", "pubstate", "addendum", "annotation")
@@ -79,9 +75,6 @@ FORTHCOMING_FIELDS = ("year", "note", "pubstate")
 NS = {"a": "http://www.w3.org/2005/Atom"}
 UNREAD = "unread"             # a venue whose source answer couldn't be read
 PART = "part"                 # a venue OpenAlex knows but covers only in part (no works with a DOI that year)
-PLACEHOLDER_AUTHORS = {"editor", "editors", "the editor", "the editors", "anonymous", "anon", "unknown",
-                       "unknown author", "no author", "no authors", "none", "n a", "na", "various",
-                       "various authors", "et al"}  # record author names that name no one
 
 
 def _now() -> datetime:
@@ -93,320 +86,49 @@ def _sleep(seconds: float) -> None:
 
 
 def user_agent() -> str:
-    """research-kit-check-bib/<kit version>: no address, name or URL (spec §3.6)."""
-    try:
-        version = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
-    except (OSError, ValueError, KeyError):
-        version = "unknown"
-    return f"research-kit-check-bib/{version}"
+    """research-kit-lit/<lit version> (lit spec §7): no address, name or URL."""
+    return lit_user_agent()
 
 
 def cache_dir() -> Path:
-    """KIT_CACHE_DIR, else $XDG_CACHE_HOME/research-kit, else ~/.cache/research-kit; then bib_lookup/."""
-    return _env_dir("KIT_CACHE_DIR", "XDG_CACHE_HOME", Path.home() / ".cache") / "bib_lookup"
+    """lit's cache folder (LIT_CACHE_DIR, else $XDG_CACHE_HOME/lit, else ~/.cache/lit), then bib_lookup/."""
+    return lit_cache_dir() / "bib_lookup"
 
 
 # -- HTTP (replaced in tests) -------------------------------------------------------------------------------------
+class Response(tuple):
+    """(status, body), unpacked as before, with the answer's headers as .headers (names in lower case)."""
+
+    def __new__(cls, status: int, body: str, headers=None):
+        self = super().__new__(cls, (status, body))
+        self.headers = {str(k).lower(): v for k, v in (headers or {}).items()}
+        return self
+
+
 def fetch(url: str, params: dict[str, str], headers: dict[str, str]) -> tuple[int, str]:
-    """One GET -> (status, body). A network error is (0, message); it never raises. Refused under KIT_NO_NETWORK."""
-    if os.environ.get("KIT_NO_NETWORK"):
-        return 0, "KIT_NO_NETWORK is set"
+    """One GET -> (status, body), with .headers. A network error is (0, message); it never raises. Refused under
+    KIT_NO_NETWORK or LIT_NO_NETWORK."""
+    for switch in ("KIT_NO_NETWORK", "LIT_NO_NETWORK"):
+        if os.environ.get(switch):
+            return Response(0, f"{switch} is set")
     full = f"{url}?{urllib.parse.urlencode(params)}" if params else url
     try:
         req = urllib.request.Request(full, headers=headers)
         with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as r:  # noqa: S310 - https to two known hosts
-            return r.status, r.read().decode("utf-8", errors="replace")
+            return Response(r.status, r.read().decode("utf-8", errors="replace"), dict(getattr(r, "headers", {})))
     except urllib.error.HTTPError as e:
-        return e.code, ""
+        try:
+            body = e.read(4096).decode("utf-8", errors="replace")
+        except (OSError, http.client.HTTPException):
+            body = ""
+        return Response(e.code, body, dict(e.headers or {}))
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as e:
-        return 0, f"{type(e).__name__}: {e}"[:160]
+        return Response(0, f"{type(e).__name__}: {e}"[:160])
 
 
 def doi_path(doi: str) -> str:
     """A DOI as it goes into the OpenAlex URL: spaces removed, reserved characters escaped."""
     return urllib.parse.quote(doi.replace(" ", ""), safe="/")
-
-
-# -- text ---------------------------------------------------------------------------------------------------------
-ACCENTS = {'"': "\u0308", "'": "\u0301", "`": "\u0300", "^": "\u0302", "~": "\u0303", "=": "\u0304", ".": "\u0307",
-           "c": "\u0327", "v": "\u030c", "u": "\u0306", "H": "\u030b", "r": "\u030a", "k": "\u0328"}
-SYMBOL_ACCENT_RE = re.compile(r"""\\(["'`^~=.])\s*(?:\{\s*(\\i|[A-Za-z])\s*\}|(\\i|[A-Za-z]))""")
-LETTER_ACCENT_RE = re.compile(r"\\([cvuHrk])(?:\s*\{\s*(\\i|[A-Za-z])\s*\}|\s+(\\i|[A-Za-z]))")
-LETTERS = {"ss": "ß", "o": "ø", "O": "Ø", "ae": "æ", "AE": "Æ", "oe": "œ", "OE": "Œ", "l": "ł", "L": "Ł",
-           "aa": "å", "AA": "Å", "i": "i", "j": "j"}
-LETTER_RE = re.compile(r"\\(ss|ae|AE|oe|OE|aa|AA|o|O|l|L|i|j)(?![A-Za-z])\s*")
-PLAIN = str.maketrans({"ß": "ss", "ø": "o", "Ø": "O", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ł": "l",
-                       "Ł": "L", "đ": "d", "Đ": "D", "ı": "i", "þ": "th"})
-UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
-DASH_RE = re.compile("[\u2010-\u2015\u2212]|-{2,}")
-APOSTROPHE_RE = re.compile("[\u2018\u2019\u02bc`]")
-
-
-def _accent(m: re.Match) -> str:
-    letter = m.group(2) or m.group(3)
-    return ("i" if letter == "\\i" else letter) + ACCENTS[m.group(1)]
-
-
-def delatex(t: str) -> str:
-    """LaTeX to plain text: accents ({\\"u}, \\'e, \\c{c}) and letters ({\\ss}, \\o) to characters, escaped
-    specials kept, other commands (\\emph, \\textit) dropped with their argument kept, braces and $ removed."""
-    out = SYMBOL_ACCENT_RE.sub(_accent, t)
-    out = LETTER_ACCENT_RE.sub(_accent, out)
-    out = LETTER_RE.sub(lambda m: LETTERS[m.group(1)], out)
-    out = re.sub(r"\\([&%$#_{}])", r"\1", out)
-    out = re.sub(r"\\\\|~", " ", out)
-    out = re.sub(r"\\[A-Za-z]+\*?\s*", "", out)
-    return unicodedata.normalize("NFC", re.sub(r"[{}$]", "", out))
-
-
-def fold(t: str, umlauts: bool = False) -> str:
-    """Folded for comparison (spec §3.3): accents removed (with `umlauts`, ä, ö and ü spelled ae, oe and ue
-    first), every dash to -, every apostrophe to ', & (and LaTeX's \\&) to 'and', lower case, whitespace (line
-    breaks too) collapsed."""
-    t = delatex(t)
-    t = unicodedata.normalize("NFKD", t.translate(UMLAUTS) if umlauts else t)
-    t = "".join(c for c in t if not unicodedata.combining(c)).translate(PLAIN)
-    t = APOSTROPHE_RE.sub("'", DASH_RE.sub("-", t)).replace("&", " and ")
-    return " ".join(t.lower().split())
-
-
-def _words(t: str) -> list[str]:
-    return [w for w in re.sub(r"[^\w ]+", " ", fold(t)).replace("_", " ").split() if len(w) > 1]
-
-
-def title_similarity(a: str, b: str) -> float:
-    """Token overlap of two titles in [0, 1]; letters-only similarity rescues hyphen and spelling variants."""
-    la, lb = _words(a), _words(b)
-    ta, tb = set(la), set(lb)
-    if not ta or not tb:
-        return 0.0
-    joined = difflib.SequenceMatcher(None, "".join(la), "".join(lb), autojunk=False).ratio()
-    return max(len(ta & tb) / len(ta | tb), joined if joined >= 0.9 else 0.0)
-
-
-MAIN_CUT_RE = re.compile(r":|\?| - |\.(?=\s|$)")
-ABBREVIATIONS = {"inc", "ltd", "corp", "dept", "univ", "etc", "vol", "eds", "fig", "nos", "est"}
-
-
-def main_title(t: str) -> str:
-    """The title up to its first :, ?, ' - ' or a period that ends a sentence: not the period of a short
-    abbreviation (vs., St., U.S.)."""
-    f = fold(t)
-    for m in MAIN_CUT_RE.finditer(f):
-        if m.group() == ".":
-            word = re.search(r"[\w']*$", f[:m.start()]).group()
-            if len(word) < 3 or word in ABBREVIATIONS or f[:m.start() - len(word)].endswith("."):
-                continue
-        return f[:m.start()]
-    return f
-
-
-def titles_agree(a: str, b: str, by_identifier: bool = False) -> tuple[bool, str | None]:
-    """(agree, note): similar titles; or similar main titles (of three words or more, unless the record was
-    reached through the entry's DOI or arXiv id), or one title's words a prefix of the other's with at least
-    three words (a dropped subtitle), noted."""
-    if title_similarity(a, b) >= 0.9:
-        return True, None
-    ma, mb = main_title(a), main_title(b)
-    long_enough = by_identifier or min(len(_words(ma)), len(_words(mb))) >= 3
-    if (ma, mb) != (fold(a), fold(b)) and long_enough and title_similarity(ma, mb) >= 0.9:
-        return True, SUBTITLE
-    short, long_ = sorted((_words(a), _words(b)), key=len)
-    if len(short) >= 3 and len(long_) > len(short) and long_[:len(short)] == short:
-        return True, SUBTITLE
-    return False, None
-
-
-def year_of(v) -> int | None:
-    """The four-digit year in 2021, '2021', '2021-05' or '2021/22' (None when none)."""
-    m = re.search(r"(?<!\d)(1[6-9]\d\d|20\d\d)(?!\d)", str(v or ""))
-    return int(m.group(1)) if m else None
-
-
-def split_names(raw: str) -> list[str]:
-    """A BibTeX name list split at ' and ' (any case) outside braces, after collapsing whitespace, so a field
-    wrapped mid-name stays one name."""
-    s = " ".join(raw.split())
-    low, out, depth, start, i = s.lower(), [], 0, 0, 0
-    while i < len(s):
-        c = s[i]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth = max(0, depth - 1)
-        elif depth == 0 and low.startswith(" and ", i):
-            out.append(s[start:i])
-            i = start = i + 5
-            continue
-        i += 1
-    out.append(s[start:])
-    names: list[str] = []
-    for n in (n.strip() for n in out if n.strip()):
-        prev = names[-1] if names else None
-        if prev is not None and not any(_braced(x) or _comma_person(x) for x in (prev, n)) and \
-                (_institution_piece(prev) or _institution_piece(n)):
-            names[-1] = f"{prev} and {n}"        # Centers for Disease Control and Prevention: one name
-        else:
-            names.append(n)
-    return names
-
-
-def _braced(name: str) -> bool:
-    return name.startswith("{") and _balanced(name, 0) == len(name)
-
-
-def _institution_words(f: str) -> list[str]:
-    return [m.group() for m in INSTITUTION_RE.finditer(f)]
-
-
-def _plain_words(f: str) -> list[str]:
-    return [w for w in f.split() if len(w.strip(".,")) > 1]          # initials not counted
-
-
-def _person(name: str) -> bool:
-    """A person's name although it holds an institution word that is also a surname (PERSON_SURNAMES):
-    'Banks, James' ('Last, First' whose institution words are all such surnames, in the surname), or 'James
-    Banks' (two words, no comma, the last such a surname; not nation or nations: United Nations). A name with no
-    institution word written 'Last, First' is a person too."""
-    f = fold(name)
-    words = _institution_words(f)
-    if f.count(",") == 1 and len(f.split()) <= 4:
-        surname = f.split(",")[0].split()
-        return all(w in PERSON_SURNAMES and w in surname for w in words)
-    plain = _plain_words(f)
-    return "," not in f and len(plain) == 2 and words == [plain[-1]] and \
-        plain[-1] in PERSON_SURNAMES - {"nation", "nations"}
-
-
-def _comma_person(name: str) -> bool:
-    f = fold(name)
-    return f.count(",") == 1 and len(f.split()) <= 4 and _person(name)
-
-
-def _institution_piece(name: str) -> bool:
-    return bool(_institution_words(fold(name))) and not _person(name)
-
-
-SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "phd", "md"}
-
-
-def name_words(name: str) -> set[str]:
-    return {w for n in (fold(name), fold(name, umlauts=True)) for w in re.split(r"[\s\-.,]+", n) if w}
-
-
-def author_agrees(name: str, record_names: list[str]) -> bool:
-    """Whether the entry's first author is among the record's authors (spec §3.3). 'Last, First': any word of the
-    surname (two letters or more, split at spaces and hyphens) is a word of a record author's name. A name with
-    no comma: any word but the first (two letters or more); the first word only when it is the last word of a
-    record author's name (family name first: 'Zhang Wei' and 'W. Zhang'). ä, ö and ü also match ae, oe and ue."""
-    theirs = set().union(*(name_words(a) for a in record_names))
-    lasts = {v.split()[-1].strip(".") for a in record_names for v in (fold(a), fold(a, umlauts=True)) if v.split()}
-    for n in dict.fromkeys((fold(name), fold(name, umlauts=True))):
-        if "," in n:
-            words = [w for w in re.split(r"[\s\-.]+", n.split(",")[0]) if w]
-            if any(w in theirs for w in [w for w in words if len(w) >= 2] or words):
-                return True
-            continue
-        tokens = [t for t in n.split() if t.strip(".") not in SUFFIXES]
-        rest = [w for t in tokens[1:] for w in re.split(r"[\-.]+", t) if len(w) >= 2]
-        if any(w in theirs for w in rest) or (tokens and tokens[0].strip(".") in lasts):
-            return True
-    return False
-
-
-def institutional(raw_first: str) -> bool:
-    """A braced whole name ({Pew Research}); a name with a word such as Bureau, Council or Nations, unless it is
-    a person's (_person: 'Banks, James', 'James Banks'), so an export's 'Organization, World Health' is one;
-    or a name of four or more words (initials not counted) with no comma."""
-    raw = raw_first.strip()
-    if _braced(raw):
-        return True
-    f = fold(raw)
-    if _institution_words(f):
-        return not _person(raw)
-    return "," not in f and len(_plain_words(f)) >= 4
-
-
-# -- records and verdicts ------------------------------------------------------------------------------------------
-def _dict(v) -> dict:
-    return v if isinstance(v, dict) else {}
-
-
-def _text(v) -> str:
-    return v if isinstance(v, str) else "" if v is None else str(v)
-
-
-def placeholder(name: str) -> bool:
-    """A record author's name that names no one: Editors, The Editors, [Anonymous], Unknown, No author."""
-    return " ".join(re.sub(r"[^\w ]+", " ", fold(name)).split()) in PLACEHOLDER_AUTHORS
-
-
-def record_of(work: dict) -> dict:
-    """The record's title (its HTML markup, such as <scp> or &amp;, removed), authors (from authorships; a
-    placeholder such as 'Editors,' left out), year, venue (from primary_location), DOI and URL. A field of an
-    unexpected shape reads as empty."""
-    loc = _dict(work.get("primary_location"))
-    authorships = work.get("authorships") if isinstance(work.get("authorships"), list) else []
-    title = _text(work.get("title") or work.get("display_name"))
-    return {"title": " ".join(html.unescape(re.sub(r"<[^>]+>", "", title)).split()),
-            "authors": [n for n in (_text(_dict(_dict(a).get("author")).get("display_name")) for a in authorships)
-                        if n.strip() and not placeholder(n)],
-            "year": year_of(work.get("publication_year")),
-            "venue": _text(_dict(loc.get("source")).get("display_name")) or None,
-            "doi": re.sub(r"^https?://(dx\.)?doi\.org/", "", _text(work.get("doi"))) or None,
-            "url": _text(loc.get("landing_page_url") or work.get("id")) or None}
-
-
-def judge(ref: dict, work: dict, how: str) -> dict | None:
-    """Compare an entry with one record (spec §3.3). None when the titles are unrelated; verdict 'another work'
-    when a record reached through the entry's DOI or arXiv id has another title and another first author or a
-    year off by more than one (the same work under another title is `partial`)."""
-    rec = record_of(work)
-    ident = {"doi": "DOI", "arxiv": "arXiv id"}.get(how)
-    out = {"by": how, "record": rec, "reasons": [], "notes": [], "score": 0.0}
-    if not ref.get("title"):
-        return {**out, "verdict": "partial", "notes": ["the entry has no title"]} if ident else None
-    agree, title_note = titles_agree(ref["title"], rec["title"], by_identifier=bool(ident))
-    out["score"] = title_similarity(ref["title"], rec["title"])
-    out["title_agrees"] = agree
-    year, rec_year = ref.get("year"), rec["year"]
-    year_ok = None if not (year and rec_year) else abs(year - rec_year) <= 1
-    names = ref.get("authors") or []
-    if not names:
-        author, author_note = None, "the entry has no authors"
-    elif ref.get("editors_only"):
-        author, author_note = None, EDITORS
-    elif institutional(ref.get("first_author") or names[0]):
-        author, author_note = None, INSTITUTIONAL
-    elif not any(rec["authors"]):
-        author, author_note = None, "the record lists no authors, not compared"
-    else:
-        author, author_note = author_agrees(names[0], rec["authors"]), None
-    if not agree:
-        if not ident:
-            return None
-        if author is False or year_ok is False:        # another author, or another year: another work
-            return {**out, "verdict": "another work"}
-        return {**out, "verdict": "partial", "notes": [f"the {ident}'s record has another title: “{rec['title']}”"]}
-    if not ident and author is False and year_ok is False:
-        return None                                # a search's namesake: another work by another author
-    if title_note:
-        out["notes"].append(title_note)
-    same_work = bool(ident) and year_ok is not False   # the identifier's record, its title and year agreeing
-    if author is False and same_work:
-        out["notes"].append(f"the record lists other authors: {', '.join(rec['authors'][:2])}")
-    elif author is False:
-        out["reasons"].append(f"first author “{names[0]}” is not among the record's authors")
-    if year_ok is False:
-        out["notes"].append("year differs: check which version is cited")
-    if author_note:
-        out["notes"].append(author_note)
-    partial = year_ok is False or not names or (author is False and same_work)
-    out["verdict"] = "mismatch" if out["reasons"] else "partial" if partial else "verified"
-    return out
-
-
-RANK = {"verified": 3, "partial": 2, "mismatch": 1}
 
 
 def _rank(v: dict) -> tuple:
@@ -441,24 +163,6 @@ DOI_URL_RE = re.compile(r"doi\.org/(10\.\d{4,9}/\S+)", re.I)
 ARXIV_URL_RE = re.compile(r"arxiv\.org/abs/([^\s?#]+)", re.I)
 ARXIV_NOTE_RE = re.compile(r"arxiv:\s*(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[a-z]{2})?/\d{7})", re.I)
 ARXIV_NEW_RE = re.compile(r"\d{4}\.\d{4,5}(v\d+)?")
-
-
-def _balanced(text: str, start: int) -> int:
-    """Index just past the brace block that opens at text[start] == '{', or -1."""
-    depth, i = 0, start
-    while i < len(text):
-        c = text[i]
-        if c == "\\":
-            i += 2
-            continue
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return -1
 
 
 def _closing(text: str, start: int) -> int:
@@ -647,10 +351,6 @@ def entry_digest(ref: dict) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
-def _venue_key(s: str) -> str:
-    return " ".join(w for w in re.sub(r"[^\w ]+", " ", fold(s).replace("&", " and ")).split() if w != "the")
-
-
 def same_venue(venue: str, source: dict) -> bool:
     """A journal or conference source whose name, abbreviated title or an alternate title is the venue's."""
     if source.get("type") not in SOURCE_TYPES:
@@ -721,28 +421,65 @@ class Session:
         self.source_ids: dict[str, str] = {}     # folded venue -> its OpenAlex source id
         self.coverage: dict[str, bool | str] = {}
         self.agent = user_agent()
+        self.mailto = settings()["contact_email"] or None     # sent to OpenAlex only when the user set it
+        self.burst_waited = 0.0                                # a run's burst waits, at most lit_limits.BURST_CAP_S
+        self.state_warned = False
+
+    def limits(self, fn, *args):
+        """A lit_limits call whose state folder can't be written: warn once and go on, as the cache does, so the
+        lookup's exit codes stay as they were (lit spec §7)."""
+        try:
+            return fn(*args)
+        except OSError as e:
+            if not self.state_warned:
+                self.state_warned = True
+                print(f"check_bib: warning: lit's state folder can't be written ({e.strerror or e}); going on "
+                      "without OpenAlex's budget record", file=sys.stderr)
+            return None
 
     def get(self, url: str, params: dict[str, str]) -> tuple[int, str]:
         host = urllib.parse.urlparse(url).hostname
         if host in self.down:
             return 0, self.down[host]
+        key = os.environ.get("OPENALEX_API_KEY") or None
+        if host == OPENALEX_HOST and self.limits(lit_limits.sentinel, key):   # the daily limit holds, every run
+            self.down[host] = BUDGET_KEY if key else BUDGET_FREE
+            return 0, self.down[host]
         params = dict(params)
-        if host == OPENALEX_HOST and os.environ.get("OPENALEX_API_KEY"):
-            params["api_key"] = os.environ["OPENALEX_API_KEY"]
+        if host == OPENALEX_HOST and key:
+            params["api_key"] = key
+        if host == OPENALEX_HOST and self.mailto:
+            params["mailto"] = self.mailto
         headers = {"User-Agent": self.agent, "Accept": "application/json, application/atom+xml"}
-        spent = False
-        for attempt in range(len(BACKOFF_S) + 1):
+        attempt = 0
+        while True:
             wait = self.last.get(host, float("-inf")) + PAUSE_S[host] - time.monotonic()
             if wait > 0:
                 _sleep(wait)
             self.last[host] = time.monotonic()
-            status, body = fetch(url, params, headers)
-            # OpenAlex's daily budget (per key, or without one per network address) resets at midnight UTC:
-            # retrying in seconds can't help
-            spent = host == OPENALEX_HOST and status == 429 and "budget" in body.lower()
-            again = not spent and (status == 429 or status >= 500 or (status == 0 and attempt == 0))
+            answer = fetch(url, params, headers)
+            status, body = answer
+            got = getattr(answer, "headers", {})
+            kind = None
+            if host == OPENALEX_HOST:
+                if status == 429:
+                    kind = lit_limits.classify_429(body, got)
+                if 200 <= status < 300 or kind == "daily":       # a burst 429's -remaining isn't the day's budget
+                    kind_of_call = ("single" if "/works/" in url else "list") if 200 <= status < 300 else None
+                    self.limits(lit_limits.note_budget, key, got, kind_of_call)
+            if kind == "burst":
+                pause = lit_limits.burst_wait(body)
+                if self.burst_waited + pause <= lit_limits.BURST_CAP_S:
+                    self.burst_waited += pause
+                    _sleep(pause)
+                    continue                                   # past the cap: rate-limited, the rest unchecked
+            spent = kind == "daily"
+            if spent:
+                self.limits(lit_limits.set_sentinel, key, got)
+            again = kind != "burst" and not spent and (status == 429 or status >= 500 or (status == 0 and attempt == 0))
             if again and attempt < len(BACKOFF_S):
                 _sleep(BACKOFF_S[attempt])
+                attempt += 1
                 continue
             break
         self.fails[host] = self.fails[host] + 1 if status == 0 else 0
@@ -1096,3 +833,62 @@ def run(project: Path, lists: list[list[Path]], cited: set[str], cite_all: bool 
     if outages or no_network:
         return 2
     return 1 if any(serious(ref, res) for ref, res in results) else 0
+
+
+# -- lit's entry (lit spec §7) -------------------------------------------------------------------------------------
+CONTRACT = {"project": str, "lists": list, "cited": list, "cite_all": bool, "skip": list,
+            "refresh": (list, type(None)), "list_uncited": bool, "verbose": bool}
+
+
+def kit_cache() -> Path | None:
+    """The kit's verdict cache before kit 0.19.0: KIT_CACHE_DIR, else $XDG_CACHE_HOME/research-kit, else
+    ~/.cache/research-kit; then bib_lookup/. None when KIT_CACHE_DIR is relative."""
+    if os.environ.get("KIT_CACHE_DIR"):
+        base = Path(os.environ["KIT_CACHE_DIR"]).expanduser()
+        return base / "bib_lookup" if base.is_absolute() else None
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    return (Path(xdg) if xdg and Path(xdg).is_absolute() else Path.home() / ".cache") / "research-kit" / "bib_lookup"
+
+
+def migrate_kit_cache() -> None:
+    """On lit's first lookup, copy the kit's old cache into lit's, if lit's is empty."""
+    new, old = cache_dir(), kit_cache()
+    try:
+        if old is None or not old.is_dir() or (new.is_dir() and any(new.iterdir())):
+            return
+        shutil.copytree(old, new, dirs_exist_ok=True)
+    except OSError as e:                  # an unwritable cache folder: warn, as the cache itself does, and go on
+        print(f"check_bib: warning: the kit's old lookup cache couldn't be copied to {new} ({e.strerror or e}); "
+              "going on without it", file=sys.stderr)
+
+
+def lookup(payload) -> int:
+    """The kit's contract: run() on the payload, with check_bib's error lines and its exit codes 0, 1 and 2."""
+    try:
+        bad = [k for k, kind in CONTRACT.items()
+               if not isinstance(payload, dict) or not isinstance(payload.get(k), kind)]
+        if bad:
+            raise LitError(f"the lookup's input lacks or mistypes {', '.join(bad)}")
+        migrate_kit_cache()
+        return run(Path(payload["project"]), [[Path(f) for f in fs] for fs in payload["lists"]],
+                   set(payload["cited"]), payload["cite_all"], skip=payload["skip"], refresh=payload["refresh"],
+                   list_uncited=payload["list_uncited"], verbose=payload["verbose"])
+    except (LitError, OSError) as e:
+        print(f"check_bib: ERROR: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:  # noqa: BLE001 - an odd answer or entry: one line and exit 2, never a traceback
+        print(f"check_bib: ERROR: the lookup failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+
+
+def cmd_lookup(args: list[str]) -> int:
+    """`lit lookup`: the payload as one JSON object on stdin."""
+    if args:
+        print("check_bib: ERROR: lit lookup takes no arguments; it reads one JSON object on stdin", file=sys.stderr)
+        return 2
+    try:
+        payload = json.loads(sys.stdin.read())
+    except ValueError as e:
+        print(f"check_bib: ERROR: the lookup's input is not JSON: {e}", file=sys.stderr)
+        return 2
+    return lookup(payload)

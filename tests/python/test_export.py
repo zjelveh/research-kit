@@ -399,3 +399,29 @@ def test_a_failure_after_head_moves_says_how_to_recover(repos, capsys):
     assert (pub / "plugins/kit/bin/new").read_text() == "x\n"
     assert export_public.export(pub, "release 2", src=src) == 0
     assert "nothing to release" in capsys.readouterr().out
+
+
+LIT_JSON = "plugins/lit/.claude-plugin/plugin.json"
+
+
+def test_a_lit_change_needs_a_new_lit_version(repos, capsys):
+    src, pub = repos
+    write(src, LIT_JSON, json.dumps({"name": "lit", "version": "0.1.0"}))
+    write(src, "plugins/lit/bin/lit", "#!/bin/sh\necho lit\n", 0o755)
+    commit_all(src)
+    assert export_public.export(pub, "release 1", src=src) == 0
+    write(src, "plugins/lit/bin/lit", "#!/bin/sh\necho lit 2\n", 0o755)
+    commit_all(src)
+    assert export_public.main([str(pub), "-m", "release 2"], src=src) == 2
+    assert "plugins/lit changed but its version is still 0.1.0" in capsys.readouterr().err
+    write(src, LIT_JSON, json.dumps({"name": "lit", "version": "0.1.1"}))
+    commit_all(src)
+    assert export_public.export(pub, "release 2", src=src) == 0
+
+
+def test_lit_added_after_a_release_is_its_first_release(repos):
+    src, pub = repos
+    export_public.export(pub, "release 1", src=src)
+    write(src, LIT_JSON, json.dumps({"name": "lit", "version": "0.1.0"}))
+    commit_all(src)
+    assert export_public.export(pub, "release 2", src=src) == 0

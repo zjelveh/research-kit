@@ -137,3 +137,9 @@ def test_exportable_tree_is_clean():
     terms_file = root / "private" / "leak_terms.txt"
     terms = leak_check.read_terms(terms_file) if terms_file.is_file() else ()
     assert leak_check.scan(root, terms, files) == []
+
+
+def test_the_account_name_is_allowed_in_lits_plugin_json(tmp_path):
+    t = make_tree(tmp_path, {"plugins/lit/.claude-plugin/plugin.json": f"by {OWNER}\n",
+                             "plugins/lit/scripts/x.py": f"# {OWNER}\n"})
+    assert leak_check.scan(t) == [f"plugins/lit/scripts/x.py:1: {OWNER!r}"]

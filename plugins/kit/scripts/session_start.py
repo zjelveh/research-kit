@@ -16,13 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lint_numbers  # noqa: E402
 import codex_review  # noqa: E402
 from check_state_size import allotment  # noqa: E402
-from kitlib import (GitTimeout, KitError, atomic_write, find_project, git, git_deadline, in_effect,  # noqa: E402
-                    link_stable, load_config, load_limits, read_env)
+from kitlib import (GitTimeout, KitError, atomic_write, find_lit, find_project, git, git_deadline,  # noqa: E402
+                    in_effect, link_stable, load_config, load_limits, read_env)
 
 KIT_SCRIPTS = Path(__file__).resolve().parent
 MERGE_HOOKS = KIT_SCRIPTS.parent / "templates" / "hooks"   # the kit's merge hooks, to spot an outdated copy
 HEADER = "=== research-kit session context ==="
 LOG_NOTE = " (full text: state/.hook.log)"
+LIT_MISSING = "lit: not found; check_bib.py --lookup needs the lit plugin (claude plugin install lit@research-kit)"
 
 
 STEP_ERRORS = (KitError, OSError, UnicodeDecodeError)
@@ -213,6 +214,11 @@ def build_context(cwd: Path, hook_input: dict, limits: dict, rules: str | None, 
             parts.append(text.rstrip())
     except STEP_ERRORS as e:
         status.append(f"ERROR state: {e}")
+    try:
+        if find_lit() is None:
+            status.append(LIT_MISSING)
+    except STEP_ERRORS as e:
+        status.append(f"ERROR lit: {e}")
     paper = project / cfg["paper_dir"]
     with git_deadline(limits["git_budget_seconds"]) as budget:
         if hook_input.get("session_id"):

@@ -1,0 +1,264 @@
+"""lit's generated views (lit spec §4, §5.3): status.md and recall.md, rebuilt from the store at the end of every
+command that writes; their first line says so, and they are never edited by hand. `lit status` also prints the
+OpenAlex budget, which changes on every run and so stays out of status.md. Build 2 adds needs_download.md to VIEWS."""
+from __future__ import annotations
+
+import os
+import sys
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lit_limits  # noqa: E402
+import lit_match  # noqa: E402
+import lit_plan  # noqa: E402
+import lit_pubmed  # noqa: E402
+import lit_s2  # noqa: E402
+import lit_store  # noqa: E402
+from lit_paths import LitError  # noqa: E402
+from lit_store import num  # noqa: E402
+
+PAGING_LIMITS = {"s2": ("Semantic Scholar", lit_s2.MAX),     # a search that stops here before its results end
+                 "pubmed": ("PubMed", lit_pubmed.LIMIT)}
+
+
+def _when(text) -> str:
+    try:
+        return f"{datetime.fromisoformat(text):%Y-%m-%d %H:%M} UTC"
+    except (TypeError, ValueError):
+        return str(text)
+
+
+def _plan(store):
+    try:
+        return lit_plan.read_plan(store.run / "plan.md"), None
+    except LitError as e:
+        return {"settings": dict(lit_plan.SETTINGS), "strands": []}, str(e)
+
+
+def _known(store):
+    try:
+        return lit_plan.read_known(store.run / "known.csv"), None
+    except LitError as e:
+        return [], str(e)
+
+
+def _work(work: dict) -> str:
+    return " ".join(str(work[k]) for k in ("command", "strand", "key", "file") if k in work)
+
+
+def _strands_of(paper: dict, records: dict) -> list[str]:
+    return sorted({s for rid in paper["records"].split() for s in records.get(rid, {}).get("strands", [])})
+
+
+def last_outcomes(calls: list[dict]):
+    """(service, purpose, outcome) counts, each request once by its last outcome other than cached or rate-limited;
+    and the totals of cached answers and rate-limited attempts."""
+    last, cached, limited = {}, 0, 0
+    for i, c in enumerate(calls):
+        if c["outcome"] == "cached":
+            cached += 1
+        elif c["outcome"] == "rate-limited":
+            limited += 1
+        else:
+            last[c.get("request") or f"line {i}"] = c
+    return Counter((c["service"], c["purpose"], c["outcome"]) for c in last.values()), cached, limited
+
+
+def out_of_scope(row: dict, settings: dict) -> list[str]:
+    """Why plan.md's settings put a paper out of scope (language, type, year); nothing is ever dropped."""
+    why = []
+    if settings["languages"] and row["language"] and row["language"] not in settings["languages"]:
+        why.append("language")
+    if settings["types"] and row["type"] and row["type"] not in settings["types"]:
+        why.append("type")
+    if settings["years"] and row["year"].isdigit():
+        lo, dash, hi = settings["years"].partition("-")
+        hi = hi if dash else lo
+        year = int(row["year"])
+        if (lo and year < int(lo)) or (hi and year > int(hi)):
+            why.append("year")
+    return why
+
+
+def _paging_limit(strand: dict, mine: list[dict]) -> str:
+    """A done strand whose service stops paging before its results end (Semantic Scholar at 1,000, PubMed at 9,999),
+    when the last page reported more results than that and no cap stopped it first."""
+    limit, cap = PAGING_LIMITS.get(strand["source"]), strand.get("cap")
+    totals = [c["total"] for c in mine if isinstance(c.get("total"), int)]
+    if not limit or not totals or totals[-1] <= limit[1] or (cap is not None and cap <= limit[1]):
+        return ""
+    return (f"; stopped at {limit[0]}'s limit of {limit[1]:,} results ({totals[-1]:,} reported), "
+            "not at the end of the results")
+
+
+def strand_lines(plan: dict, calls: list[dict], records: list[dict], queue: list[dict],
+                 failed: list[dict]) -> list[str]:
+    """One line per strand: queued (with why), failed after its tries, done or not run; whether it went past
+    10,000 results and was paged again from the start by cursor; and whether a service's paging limit stopped it."""
+    queued = {e["work"].get("strand"): e for e in queue if e["work"].get("command") == "search"}
+    gave_up = {e["work"].get("strand"): e for e in failed if e["work"].get("command") == "search"}
+    out = []
+    for s in plan["strands"]:
+        found = sum(s["id"] in r.get("strands", []) for r in records)
+        if s["source"] == "web":
+            said_by = {}
+            for i, c in enumerate(calls):
+                if c["service"] == "web" and c["purpose"] == s["id"] and c.get("agent_status"):
+                    said_by[c.get("request") or f"line {i}"] = c      # a file ingested again: its status once
+            said = Counter(c["agent_status"] for c in said_by.values())
+            used = sum(c.get("count") or 0 for c in said_by.values())
+            out.append(f"- {s['id']} (web): agents: {said['found']} found, {said['nothing']} nothing, "
+                       f"{said['not-searched']} not searched ({used} searches), {found} records")
+            continue
+        mine = [c for c in calls if c["purpose"] == s["id"]]
+        requests = {c.get("request") for c in mine}
+        last = mine[-1]["outcome"] if mine else None
+        if s["id"] in queued:
+            state = f"queued until {_when(queued[s['id']]['due'])} ({queued[s['id']]['reason']})"
+        elif s["id"] in gave_up and last not in ("ok", "cached", "not-found"):
+            e = gave_up[s["id"]]
+            state = f"failed after {e['attempts']} tries ({e['reason']})"
+        else:
+            state = "done" if requests else "not run"
+        note = ("; past 10,000 results, paged again from the start by cursor"
+                if any("cursor=" in (c.get("url") or "") for c in mine) else "")
+        if state == "done":
+            note += _paging_limit(s, mine)
+        out.append(f"- {s['id']} ({s['source']}): {state}, {found} records, {len(requests)} requests{note}")
+    return out or ["(none)"]
+
+
+def call_lines(calls: list[dict]) -> list[str]:
+    counts, cached, limited = last_outcomes(calls)
+    out = []
+    if counts:
+        cols = [o for o in lit_store.OUTCOMES if o not in ("cached", "rate-limited") and any(k[2] == o for k in counts)]
+        out += ["| service | purpose | " + " | ".join(cols) + " |", "|---|---|" + "---|" * len(cols)]
+        for service, purpose in sorted({k[:2] for k in counts}):
+            out.append(f"| {service} | {purpose} | " + " | ".join(str(counts[(service, purpose, o)]) for o in cols) + " |")
+        out.append("")
+    return out + [f"cached answers: {cached}; rate-limited attempts: {limited}"]
+
+
+def to_check(store, works: dict) -> list[str]:
+    import lit_merge
+    sections = (
+        ("Retractions", [f"- {w}: {r['retraction']}" for w, r in works.items() if r["retraction"]]),
+        ("Disagreements", [f"- {w}: {r['disagree']}" for w, r in works.items() if r["disagree"]]),
+        ("Possible versions", [f"- {w} and {v}: the same paper? `lit link <run> {w} {v}`, or "
+                               f"`lit link <run> --distinct {w} {v}`"
+                               for w, r in works.items() for v in r["possible_versions"].split() if num(w) < num(v)]),
+        ("Links refused by --distinct", [f"- {b['record']} ({b['why']}) would link {' and '.join(b['papers'])}"
+                                         for b in lit_merge.group(store).blocked]))
+    out = []
+    for title, lines in sections:
+        if lines:
+            out += [f"### {title}", "", *lines, ""]
+    return out or ["Nothing to check."]
+
+
+def flow(store, plan: dict, records: list[dict], works: dict) -> list[str]:
+    """The flow counts. Identified: the records a strand found, not known.csv's rows or the lookups by verify and
+    abstracts; duplicates: those records less the papers that hold them."""
+    found = {r["id"]: r for r in records if r.get("strands")}
+    by_source = Counter(r["source"] for r in found.values())
+    holding = sum(1 for row in works.values() if any(rid in found for rid in row["records"].split()))
+    scope = Counter(w for row in works.values() for w in out_of_scope(row, plan["settings"]))
+    selected = store.selected()
+    retrieved = sum(1 for w in selected if works.get(w, {}).get("retrieval", "").startswith("ok"))
+    sources = ", ".join(f"{s} {n}" for s, n in sorted(by_source.items()))
+    return [f"- records identified: {len(found)}" + (f" ({sources})" if found else ""),
+            f"- duplicates removed: {len(found) - holding}",
+            f"- papers: {len(works)}",
+            f"- out of scope: {scope['language']} by language, {scope['type']} by type, {scope['year']} by year",
+            f"- selected: {len(selected)}",
+            f"- retrieved: {retrieved}; not retrieved: {len(selected) - retrieved}"]
+
+
+def status_text(store) -> str:
+    plan, error = _plan(store)
+    calls, queue, records, works = store.calls(), store.queue(), store.records(), store.works()
+    out = ["# Status", ""] + ([error, ""] if error else [])
+    out += ["## Strands", ""] + strand_lines(plan, calls, records, queue, store.queue_failed())
+    out += ["", "## Calls", ""] + call_lines(calls)
+    out += ["", "## Queued calls", ""]
+    out += [f"- {e['id']} {e['service']}: {_work(e['work'])}, due {_when(e['due'])} ({e['reason']})"
+            for e in queue] or ["(none)"]
+    out += ["", "## To check", ""] + to_check(store, works)
+    out += ["", "## Flow", ""] + flow(store, plan, records, works)
+    return "\n".join(out) + "\n"
+
+
+def citation_match(row: dict, works: dict, records: dict, exclude: str | None) -> str | None:
+    """For an unresolved known row: a paper of the run that the citation rule matches (lit spec §5.3)."""
+    text = row["citation"] or " ".join(str(x) for x in (row["first_author"], row["year"], row["title"]) if x)
+    for w, paper in works.items():
+        if w == exclude or "unverified" in paper["flags"]:
+            continue
+        fields = {"title": paper["title"], "authors": paper["authors"].split("; ") if paper["authors"] else [],
+                  "year": int(paper["year"]) if paper["year"].isdigit() else None}
+        got = lit_match.citation_verdict(text, fields)
+        if got and got[0] in ("verified", "partial"):
+            return f"{', '.join(_strands_of(paper, records)) or 'a lookup'} found {w} by the citation rule ({got[0]})"
+    return None
+
+
+def recall_text(store) -> str:
+    rows, error = _known(store)
+    out = ["# Recall of known papers", ""] + ([error, ""] if error else [])
+    if not rows:
+        return "\n".join(out + ["No known papers (known.csv has no rows)."]) + "\n"
+    records = {r["id"]: r for r in store.records()}
+    known = {r["source_id"]: r for r in records.values() if r["source"] == "known"}
+    works = store.works()
+    paper_of = {rid: w for w, row in works.items() for rid in row["records"].split()}
+    queued = {e["work"].get("key") for e in store.queue() if e["work"].get("command") == "verify"}
+    for row in rows:
+        rec = known.get(row["key"])
+        if rec is None:
+            out.append(f"- {row['key']}: " + ("waiting for the queue" if row["key"] in queued
+                                              else "not verified yet (run lit verify)"))
+            continue
+        v = rec.get("verify") or {}
+        verdict = v.get("verdict", "?") + (f" ({'; '.join(v['differs'])})" if v.get("differs") else "")
+        w = paper_of.get(rec["id"])
+        paper = works.get(w, {"records": "", "flags": ""})
+        strands = _strands_of(paper, records) if w else []
+        line = (f"- {row['key']}: {verdict}; {w}" + (" (unverified)" if "unverified" in paper["flags"] else "")
+                + f"; {'found by ' + ', '.join(strands) if strands else 'missed'}")
+        if "unverified" in rec.get("flags", []):
+            other = paper_of.get(v.get("candidate_record") or "")
+            if other and other != w:                    # a search's partial, kept apart (lit spec §5.3, §1)
+                line += (f"; candidate {other}" + (f" ({'; '.join(v['differs'])})" if v.get("differs") else "")
+                         + f": `lit link <run> {w} {other}` joins them")
+            else:
+                match = citation_match(row, works, records, w)
+                if match:
+                    line += f"; {match}"
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+VIEWS = {"status.md": status_text, "recall.md": recall_text}
+
+
+def rebuild(store) -> None:
+    for name, render in VIEWS.items():
+        lit_store.atomic(store.run / name, f"{lit_store.HEADER}\n{render(store)}")
+
+
+def print_status(store) -> None:
+    """`lit status`: the OpenAlex budget for this key (never the key), the limit, and the queue."""
+    key = os.environ.get("OPENALEX_API_KEY") or None
+    tag, b = lit_limits.key_tag(key), lit_limits.budget(key)
+    if b:
+        resets = _when(b["reset"]) if b.get("reset") else "at an unknown time"
+        print(f"OpenAlex budget (key {tag}): {b.get('remaining')} of {b.get('limit') or '?'} left; resets {resets} "
+              f"(as of {_when(b.get('checked'))})")
+    else:
+        print(f"OpenAlex budget (key {tag}): unknown until a call")
+    until = lit_limits.sentinel(key)
+    print(f"OpenAlex limit: until {until:%Y-%m-%d %H:%M} UTC" if until else "OpenAlex limit: none")
+    print(f"queued calls: {len(store.queue())}")

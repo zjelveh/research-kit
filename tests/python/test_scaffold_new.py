@@ -219,3 +219,10 @@ def test_cli_new(tmp_path):
     assert main(["new", "demo", "--root", str(tmp_path), "--lang", "r", "--package", "python=colinf"]) == 0
     cfg = load_config(tmp_path / "demo")
     assert cfg["packages"] == {"python": "colinf"} and cfg["languages"] == ["r", "python"]
+
+
+def test_the_template_enables_lit_beside_kit(tmp_path):
+    import json
+    p = cmd_new("demo", tmp_path, ["r"])
+    assert json.loads((p / ".claude" / "settings.json").read_text())["enabledPlugins"] == {
+        "kit@research-kit": True, "lit@research-kit": True}

@@ -1,0 +1,175 @@
+"""lit's folders, version, settings, secrets and fixed path (lit spec §3). Standard library only; Python 3.11+."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import sys
+import tomllib
+import urllib.parse
+from pathlib import Path
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+SETTINGS_DEFAULTS = {"contact_email": "", "library_proxy": "", "library_search": "",
+                     "user_agent_name": "research-kit-lit"}
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
+SECRET_PARAM_RE = re.compile(r"((?:api_key|mailto|email)=)[^&\s\"'<>\\]+", re.I)   # \ ends it: a JSON \" stays
+SETTINGS_TEMPLATE = '''# lit's settings (lit spec §3). lit writes this file once and never changes it; Claude never fills it in.
+
+# Your email, sent as `mailto` to OpenAlex and Crossref only (their polite pools), and by the kit's reference
+# lookup to OpenAlex. Leave it empty to send none.
+contact_email = ""
+
+# A library proxy prefix; DOI links in the library list go through it. For example:
+# library_proxy = "https://proxy.example.edu/login?url="
+library_proxy = ""
+
+# A catalogue search URL with {query}, for papers without a DOI (books, chapters) in the library list.
+library_search = ""
+
+# The user agent's name; lit adds its version. No address goes in it.
+user_agent_name = "research-kit-lit"
+'''
+
+
+class LitError(Exception):
+    """A fail-hard error whose message is meant for the user; exit_code is the command's exit."""
+    exit_code = 2
+
+
+def env_dir(var: str, xdg: str, fallback: Path) -> Path:
+    """$var, which must be absolute; else $xdg/lit when $xdg is absolute (the XDG spec ignores a relative one);
+    else fallback/lit."""
+    if os.environ.get(var):
+        p = Path(os.environ[var]).expanduser()
+        if not p.is_absolute():
+            raise LitError(f"{var}={os.environ[var]!r} must be an absolute path")
+        return p
+    base = os.environ.get(xdg)
+    return (Path(base) if base and Path(base).is_absolute() else fallback) / "lit"
+
+
+def config_dir() -> Path:
+    return env_dir("LIT_CONFIG_DIR", "XDG_CONFIG_HOME", Path.home() / ".config")
+
+
+def data_dir() -> Path:
+    return env_dir("LIT_DATA_DIR", "XDG_DATA_HOME", Path.home() / ".local" / "share")
+
+
+def cache_dir() -> Path:
+    return env_dir("LIT_CACHE_DIR", "XDG_CACHE_HOME", Path.home() / ".cache")
+
+
+def state_dir() -> Path:
+    return env_dir("LIT_STATE_DIR", "XDG_STATE_HOME", Path.home() / ".local" / "state")
+
+
+def version() -> str:
+    try:
+        return json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        return "unknown"
+
+
+def settings() -> dict:
+    """<config>/settings.toml over the defaults; a bad value stops lit with its key."""
+    path = config_dir() / "settings.toml"
+    if not path.is_file():
+        return dict(SETTINGS_DEFAULTS)
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise LitError(f"{path}: {e}") from None
+    out = dict(SETTINGS_DEFAULTS)
+    for key, value in data.items():
+        if key not in SETTINGS_DEFAULTS:
+            raise LitError(f"{path}: {key}: not a setting (settings: {', '.join(SETTINGS_DEFAULTS)})")
+        if not isinstance(value, str):
+            raise LitError(f"{path}: {key}: must be a quoted string")
+        out[key] = value.strip()
+    if out["contact_email"] and not EMAIL_RE.fullmatch(out["contact_email"]):
+        raise LitError(f"{path}: contact_email: not an email address")
+    if not NAME_RE.fullmatch(out["user_agent_name"]):
+        raise LitError(f"{path}: user_agent_name: letters, digits, '.', '_' and '-' only (no address)")
+    if out["library_search"] and "{query}" not in out["library_search"]:
+        raise LitError(f"{path}: library_search: needs {{query}} where the title goes")
+    if out["library_proxy"] and not out["library_proxy"].startswith(("https://", "http://")):
+        raise LitError(f"{path}: library_proxy: a URL prefix starting with https://")
+    return out
+
+
+def user_agent() -> str:
+    """<user_agent_name>/<lit version>: no address, name or URL."""
+    return f"{settings()['user_agent_name']}/{version()}"
+
+
+def write_settings_template() -> Path | None:
+    """Write the commented template once; never overwrite. Returns the path when it wrote it."""
+    path = config_dir() / "settings.toml"
+    if path.exists():
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(SETTINGS_TEMPLATE, encoding="utf-8")
+    return path
+
+
+def secrets() -> list[str]:
+    """The values never written or printed: the keys and the contact email."""
+    found = [os.environ.get("OPENALEX_API_KEY"), os.environ.get("S2_API_KEY")]
+    with contextlib.suppress(LitError):
+        found.append(settings()["contact_email"])
+    return [s for s in found if s and len(s) >= 4]
+
+
+def scrub(text: str, found: list[str] | None = None) -> str:
+    """Every secret (as is and URL-quoted) and every api_key=, mailto= and email= value replaced by `[removed]`, which
+    leaves JSON and XML bodies readable (`<removed>` would break XML)."""
+    for s in sorted(secrets() if found is None else found, key=len, reverse=True):
+        for form in dict.fromkeys((s, urllib.parse.quote(s, safe=""), urllib.parse.quote_plus(s))):
+            text = text.replace(form, "[removed]")
+    return SECRET_PARAM_RE.sub(r"\1[removed]", text)
+
+
+def link_fixed_path(plugin: Path = PLUGIN_ROOT) -> Path:
+    """Point <data>/plugin at `plugin`, atomically (the fixed path, lit spec §3)."""
+    link = data_dir() / "plugin"
+    if link.is_symlink() and Path(os.readlink(link)) == plugin:
+        return link
+    if link.exists() and not link.is_symlink():
+        raise LitError(f"{link} exists and is not a symlink; remove it")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    tmp = link.with_name(f".plugin.{os.getpid()}")
+    with contextlib.suppress(FileNotFoundError):
+        tmp.unlink()
+    os.symlink(plugin, tmp, target_is_directory=True)
+    try:
+        os.replace(tmp, link)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    return link
+
+
+def setup() -> int:
+    """`lit setup`: the settings template (once), the fixed path, and whether poppler is there."""
+    try:
+        written = write_settings_template()
+        link = link_fixed_path()
+    except (LitError, OSError) as e:
+        print(f"lit setup: ERROR: {e}", file=sys.stderr)
+        return 2
+    where = config_dir() / "settings.toml"
+    print(f"lit: settings template written to {where}; the user fills in contact_email, or leaves it empty"
+          if written else f"lit: settings kept at {where}")
+    print(f"lit: {link} -> {PLUGIN_ROOT}")
+    if shutil.which("pdftotext") and shutil.which("pdftoppm"):
+        print("lit: poppler (pdftotext, pdftoppm) found")
+    else:
+        print("lit: poppler (pdftotext, pdftoppm) missing; retrieval (lit 0.2.0) needs it: "
+              "apt install poppler-utils, or brew install poppler")
+    return 0

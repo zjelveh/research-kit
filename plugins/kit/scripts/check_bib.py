@@ -3,10 +3,10 @@
 (spec §5.3). The manuscript is the paper's lint globs plus everything they \\input or \\include; its .bib
 files are the ones it names (\\bibliography, \\addbibresource), else those beside its files.
 
---lookup also looks the cited entries up in OpenAlex and arXiv (bib_lookup.py; references spec §3), on demand
-only: it needs the network, which nothing else here does. --refresh [KEY ...] ignores the lookup's cache (for
-every entry, or those keys), --skip KEY leaves an entry out of it, --list-uncited lists the entries nothing
-cites, and -v also prints verified entries that carry a note.
+--lookup also looks the cited entries up in OpenAlex and arXiv, through the lit plugin's `lit lookup` (lit spec §7;
+references spec §3), on demand only: it needs the network, which nothing else here does. --refresh [KEY ...]
+ignores the lookup's cache (for every entry, or those keys), --skip KEY leaves an entry out of it, --list-uncited
+lists the entries nothing cites, and -v also prints verified entries that carry a note.
 
 Exit: 0 ok; 1 missing keys, or (with --lookup) a cited entry whose DOI or arXiv id leads to another record, or
 a cited article in a journal OpenAlex knows that is a mismatch or not found; 2 error, or a lookup that couldn't
@@ -15,6 +15,7 @@ reach a service or failed.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kitlib import KitError, load_config  # noqa: E402
+from kitlib import KitError, find_lit, load_config  # noqa: E402
 
 CITE_RE = re.compile(r"\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^\]]*\])*\{([^}]*)\}")
 ENTRY_RE = re.compile(r"@(\w+)\s*[{(]\s*([^,\s]+)\s*,")       # @type{key, ...} and @type(key, ...)
@@ -197,6 +198,22 @@ def bib_entries(bibs: list[Path]) -> dict[str, bool]:
     return entries
 
 
+LIT_MISSING = ("check_bib: ERROR: the lookup needs the lit plugin (research-kit marketplace); install it, run "
+               "<lit>/bin/lit setup, or set LIT_HOME")
+
+
+def run_lit(lit_dir: Path, payload: dict) -> int:
+    """Run `lit lookup` (lit spec §7) with the payload on stdin and lit's stderr passed through, then write lit's
+    stdout here, so the order of lines is unchanged. lit's tests replace this function with an in-process call."""
+    sys.stdout.flush()
+    proc = subprocess.run([str(Path(lit_dir) / "bin" / "lit"), "lookup"], input=json.dumps(payload),
+                          stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                          env={**os.environ, "LIT_PYTHON": sys.executable})
+    sys.stdout.write(proc.stdout)
+    sys.stdout.flush()
+    return proc.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--project", type=Path, default=Path.cwd())
@@ -248,18 +265,28 @@ def main(argv: list[str] | None = None) -> int:
     code = 1 if missing else 0
     if not a.lookup:
         return code
-    import bib_lookup  # only here: the lookup needs the network, and nothing else in this script does
     paper_order = doc.bib_order if doc.bibs else sorted(paper_bibs)
     slide_order = talks.bib_order if talks.bibs else paper_order
     try:
-        found = bib_lookup.run(a.project, [paper_order, slide_order], cited_paper | cited_slides,
-                               cites_everything(doc.files) or cites_everything(talks.files), skip=a.skip,
-                               refresh=a.refresh, list_uncited=a.list_uncited, verbose=a.verbose)
-    except (KitError, OSError) as e:
-        print(f"check_bib: ERROR: {e}", file=sys.stderr)
+        lit = find_lit()
+    except OSError as e:
+        print(f"check_bib: ERROR: couldn't look for the lit plugin: {e}", file=sys.stderr)
         return 2
-    except Exception as e:  # noqa: BLE001 - an odd answer or entry: one line and exit 2, never a traceback
-        print(f"check_bib: ERROR: the lookup failed: {type(e).__name__}: {e}", file=sys.stderr)
+    if lit is None:
+        print(LIT_MISSING, file=sys.stderr)
+        return 2
+    payload = {"project": str(Path(a.project).resolve()),
+               "lists": [[str(f) for f in paper_order], [str(f) for f in slide_order]],
+               "cited": sorted(cited_paper | cited_slides),
+               "cite_all": cites_everything(doc.files) or cites_everything(talks.files),
+               "skip": a.skip, "refresh": a.refresh, "list_uncited": a.list_uncited, "verbose": a.verbose}
+    try:
+        found = run_lit(lit, payload)
+    except OSError as e:
+        print(f"check_bib: ERROR: the lookup failed: {e}", file=sys.stderr)
+        return 2
+    if found not in (0, 1, 2):
+        print(f"check_bib: ERROR: the lookup failed: lit exited {found}", file=sys.stderr)
         return 2
     return max(code, found)
 

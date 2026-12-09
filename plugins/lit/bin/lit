@@ -1,0 +1,39 @@
+#!/bin/sh
+# lit launcher (lit spec §3): runs lit's commands with Python 3.11 or later ($LIT_PYTHON, else python3).
+#   lit <command> [args]   `lit help` lists the commands
+#   lit session-start      the SessionStart hook: points the fixed path at this plugin; shell only, always silent
+set -u
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
+plugin=${here%/bin}
+
+if [ "${1:-}" = session-start ]; then
+    {
+        [ -t 0 ] || cat >/dev/null
+        if [ -n "${LIT_DATA_DIR:-}" ]; then
+            data=$LIT_DATA_DIR
+        else
+            case ${XDG_DATA_HOME:-} in   # a relative XDG path is ignored
+                /*) data=$XDG_DATA_HOME/lit ;;
+                *) data=${HOME:-}/.local/share/lit ;;
+            esac
+        fi
+        case $data in
+            /*) if [ -L "$data/plugin" ] || [ ! -e "$data/plugin" ]; then
+                    mkdir -p -- "$data" && ln -sfn -- "$plugin" "$data/plugin"
+                fi ;;
+        esac
+    } >/dev/null 2>&1
+    exit 0
+fi
+
+py=${LIT_PYTHON:-python3}
+if ! command -v "$py" >/dev/null 2>&1; then
+    echo "lit: $py not found; lit needs Python 3.11 or later (set LIT_PYTHON to one)" >&2
+    exit 2
+fi
+ver=$("$py" -I -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(sys.version_info < (3, 11))' 2>/dev/null)
+if [ $? -ne 0 ]; then
+    echo "lit: Python ${ver:-of unknown version} ($py) is too old; lit needs 3.11 or later (set LIT_PYTHON to one)" >&2
+    exit 2
+fi
+exec "$py" -I "$plugin/scripts/lit_cli.py" "$@"

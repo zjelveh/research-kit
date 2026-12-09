@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-import bib_lookup
-from test_bib_lookup import EVERY_VERDICT, Net, every_verdict_net, judge, online, parse, project, run, summary, work  # noqa: F401
+import lit_kit  # noqa: F401 - the kit's scripts and test helpers on sys.path
+import lit_lookup as bib_lookup
+from test_lit_lookup import EVERY_VERDICT, Net, every_verdict_net, judge, online, parse, project, run, summary, work  # noqa: F401
 
 
 # --- B1: markup in record titles, and ampersands ----------------------------------------------------------------
@@ -167,6 +168,7 @@ def test_an_incomplete_read_is_a_network_error(monkeypatch):
         def read(self):
             raise http.client.IncompleteRead(b"partial")
     monkeypatch.delenv("KIT_NO_NETWORK")
+    monkeypatch.delenv("LIT_NO_NETWORK")
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Answer())
     status, body = bib_lookup.fetch("https://api.openalex.org/works", {"search": "x"}, {})
     assert status == 0 and "IncompleteRead" in body

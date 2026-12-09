@@ -35,45 +35,18 @@ def kit_home(tmp_path_factory, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def offline(tmp_path_factory, monkeypatch):
-    """No test reaches the network (references spec §6): the reference lookup's cache is a temporary
-    folder, KIT_NO_NETWORK is set (scripts run as subprocesses inherit it), and in this process an
-    internet socket can neither resolve a name, connect nor send anywhere but this machine (loopback).
-    Lookups are replayed by replacing bib_lookup.fetch."""
-    import ipaddress
+    """No test reaches the network (references spec §6): the caches are temporary folders, KIT_NO_NETWORK is set
+    (scripts run as subprocesses inherit it), and net_guard stops any internet socket in this process. lit's four
+    folders are temporary too (lit spec §10), for the lookup that check_bib --lookup runs through lit."""
+    import net_guard
     monkeypatch.setenv("KIT_CACHE_DIR", str(tmp_path_factory.mktemp("kit-cache")))
     monkeypatch.setenv("KIT_NO_NETWORK", "1")
-    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
-
-    def local(host):
-        if host is None or host in ("localhost", "localhost.localdomain", b"localhost"):
-            return True
-        try:
-            return ipaddress.ip_address(str(host.decode() if isinstance(host, bytes) else host).split("%")[0]).is_loopback
-        except ValueError:
-            return False
-
-    def refuse(what):
-        raise OSError(f"a test tried to reach the network: {what!r}")
-
-    def by_host(real, at=0):
-        def call(*args, **kwargs):
-            host = args[at] if len(args) > at else None
-            host = host[0] if isinstance(host, tuple) else host
-            return real(*args, **kwargs) if local(host) else refuse(host)
-        return call
-
-    def guarded(real):
-        def call(self, *args):
-            address = args[-1]
-            if self.family in (socket.AF_INET, socket.AF_INET6) and not local(address[0]):
-                refuse(address)
-            return real(self, *args)
-        return call
-
-    for name in ("connect", "connect_ex", "sendto"):
-        monkeypatch.setattr(socket.socket, name, guarded(getattr(socket.socket, name)))
-    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr", "getnameinfo"):
-        monkeypatch.setattr(socket, name, by_host(getattr(socket, name)))
+    for var in ("OPENALEX_API_KEY", "S2_API_KEY", "LIT_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    lit = tmp_path_factory.mktemp("lit")
+    for var in ("CONFIG", "DATA", "CACHE", "STATE"):
+        monkeypatch.setenv(f"LIT_{var}_DIR", str(lit / var.lower()))
+    net_guard.install(monkeypatch)
 
 
 def _touch(path, text=""):

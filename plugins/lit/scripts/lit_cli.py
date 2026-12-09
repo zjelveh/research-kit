@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""lit's commands (lit spec §3, §4): `lit <command> [args]`, and main(argv) in-process.
+
+Exit 0 done; 2 usage, configuration or an error (a crash too: one line, never a traceback); 75 an OpenAlex deferral
+(wins over 76); 76 another service's deferral; 77 busy. `lookup` keeps check_bib's 0, 1 and 2, so a crash there is 2
+(the lookup failed), never 1 (a cited entry is wrong)."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # lit's modules are imported inside main's guard
+
+USAGE = """usage: lit <command> [args]
+  setup                           write the settings template once; point the fixed path at this plugin
+  lookup                          the kit's reference lookup: one JSON object on stdin (check_bib --lookup)
+  init <run>                      create a run folder with its templates
+  merge <run>                     group records into papers
+  link <run> [--distinct] W1 W2   merge two papers, or mark them as different
+  search <run> [strand ...]       run index strands (every one when none is named)
+  resume <run>                    run the queued calls that are due
+  verify <run>                    resolve and judge known.csv's papers
+  ingest <run> <file>             record a web strand's agent file and resolve its citations
+  abstracts <run>                 fill missing abstracts: OpenAlex, PubMed, Crossref, S2
+  status <run>                    rebuild status.md and recall.md; print the OpenAlex budget"""
+
+
+def cmd_setup(args: list[str]) -> int:
+    import lit_paths
+    argparse.ArgumentParser(prog="lit setup").parse_args(args)
+    return lit_paths.setup()
+
+
+def cmd_lookup(args: list[str]) -> int:
+    import lit_lookup
+    return lit_lookup.cmd_lookup(args)
+
+
+def _parse(name: str, args: list[str], *more) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(prog=f"lit {name}")
+    ap.add_argument("run", type=Path)
+    for flags, kw in more:
+        ap.add_argument(*flags, **kw)
+    return ap.parse_args(args)
+
+
+def run_on(run: Path, name: str, work, *, network: bool = True) -> int:
+    """Run `work(store, client)` holding the run's lock; print the deferrals; return the exit code."""
+    import lit_store
+    with lit_store.Store.open(run, name) as store:
+        client = None
+        if network:
+            import lit_http
+            import lit_paths
+            client = lit_http.Client(store, lit_paths.settings())
+        work(store, client)
+    for line in store.deferral_lines():
+        print(line)
+    return store.exit_code()
+
+
+def cmd_init(args: list[str]) -> int:
+    import lit_plan
+    a = _parse("init", args)
+    lit_plan.init_run(a.run)
+    code = run_on(a.run, "init", lambda store, client: None, network=False)
+    print(f"lit: run folder ready at {a.run}; write plan.md and known.csv, and get the plan approved")
+    return code
+
+
+def cmd_merge(args: list[str]) -> int:
+    import lit_merge
+    a = _parse("merge", args)
+    return run_on(a.run, "merge", lambda store, client: lit_merge.report(lit_merge.merge(store)), network=False)
+
+
+def cmd_link(args: list[str]) -> int:
+    import lit_merge
+    a = _parse("link", args, (["--distinct"], {"action": "store_true"}), (["a"], {}), (["b"], {}))
+    return run_on(a.run, "link", lambda store, client: lit_merge.link(store, a.a, a.b, a.distinct), network=False)
+
+
+def _plan(store):
+    import lit_plan
+    return lit_plan.read_plan(store.run / "plan.md")
+
+
+def cmd_search(args: list[str]) -> int:
+    import lit_search
+    a = _parse("search", args, (["strands"], {"nargs": "*", "metavar": "strand"}))
+    return run_on(a.run, "search", lambda store, client: lit_search.search(store, client, _plan(store), a.strands))
+
+
+def cmd_resume(args: list[str]) -> int:
+    import lit_search
+    a = _parse("resume", args)
+    return run_on(a.run, "resume", lambda store, client: lit_search.resume(store, client, _plan(store)))
+
+
+def cmd_verify(args: list[str]) -> int:
+    import lit_verify
+    a = _parse("verify", args)
+    return run_on(a.run, "verify", lambda store, client: lit_verify.verify(store, client, _plan(store)))
+
+
+def cmd_ingest(args: list[str]) -> int:
+    import lit_ingest
+    a = _parse("ingest", args, (["file"], {"type": Path}))
+    return run_on(a.run, "ingest", lambda store, client: lit_ingest.ingest(store, client, _plan(store), a.file))
+
+
+def cmd_abstracts(args: list[str]) -> int:
+    import lit_abstracts
+    a = _parse("abstracts", args)
+    return run_on(a.run, "abstracts", lambda store, client: lit_abstracts.abstracts(store, client))
+
+
+def cmd_status(args: list[str]) -> int:
+    import lit_views
+    a = _parse("status", args)
+    code = run_on(a.run, "status", lambda store, client: lit_views.print_status(store), network=False)
+    print(f"lit: status.md and recall.md rebuilt in {a.run}")
+    return code
+
+
+COMMANDS = {"setup": cmd_setup, "lookup": cmd_lookup, "init": cmd_init, "merge": cmd_merge, "link": cmd_link,
+            "search": cmd_search, "resume": cmd_resume, "verify": cmd_verify,
+            "ingest": cmd_ingest, "abstracts": cmd_abstracts,
+            "status": cmd_status}
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if not argv:
+        print(USAGE, file=sys.stderr)
+        return 2
+    name, args = argv[0], argv[1:]
+    if name in ("help", "-h", "--help"):
+        print(USAGE)
+        return 0
+    if name not in COMMANDS:
+        print(f"lit: unknown command {name}\n{USAGE}", file=sys.stderr)
+        return 2
+    try:
+        from lit_paths import LitError           # here, not at load: a broken install is a crash like any other
+        try:
+            return COMMANDS[name](args)
+        except SystemExit as e:                  # argparse's usage errors
+            return e.code if isinstance(e.code, int) else 2
+        except LitError as e:
+            print(f"lit: {e}", file=sys.stderr)
+            return e.exit_code
+        except OSError as e:                     # an unwritable run, state or cache folder: one line, exit 2
+            print(f"lit: {e}", file=sys.stderr)
+            return 2
+    except Exception as e:  # noqa: BLE001 - a crash (a broken install, a bug): one line naming it, exit 2
+        what = crash_text(e)
+        print(f"check_bib: ERROR: the lookup failed: {what}" if name == "lookup" else f"lit: crashed: {what}",
+              file=sys.stderr)
+        return 2
+
+
+def crash_text(e: Exception) -> str:
+    """The exception's type and message, scrubbed of the keys and the contact email. When lit_paths or the settings
+    can't be read, the keys alone are replaced (an email that couldn't be read can't be in the message)."""
+    text = f"{type(e).__name__}: {e}"
+    try:
+        import lit_paths
+        return lit_paths.scrub(text)
+    except Exception:  # noqa: BLE001
+        for key in sorted((s for s in (os.environ.get("OPENALEX_API_KEY"), os.environ.get("S2_API_KEY"))
+                           if s and len(s) >= 4), key=len, reverse=True):
+            text = text.replace(key, "[removed]")
+        return text
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    raise SystemExit(main())

@@ -1,5 +1,6 @@
 {
   "enabledPlugins": {
-    "kit@research-kit": true
+    "kit@research-kit": true,
+    "lit@research-kit": true
   }
 }

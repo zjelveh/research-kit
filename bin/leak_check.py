@@ -22,7 +22,7 @@ from pathlib import Path
 
 FIXED = ("/" + "projects/", "/" + "home/", "(user" + ", 20")  # built from parts, so this file passes its own check
 ACCOUNT_ALLOWED = frozenset({"README.md", "LICENSE", ".claude-plugin/marketplace.json",
-                             "plugins/kit/.claude-plugin/plugin.json"})
+                             "plugins/kit/.claude-plugin/plugin.json", "plugins/lit/.claude-plugin/plugin.json"})
 
 
 class UsageError(Exception):

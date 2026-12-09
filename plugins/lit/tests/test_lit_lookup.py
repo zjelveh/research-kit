@@ -1,5 +1,6 @@
-"""check_bib.py --lookup and bib_lookup.py (references spec §3, §6). Every test is offline: the network is
-replayed by replacing bib_lookup.fetch, and conftest's guard refuses any real socket."""
+"""check_bib.py --lookup through lit's lit_lookup.py (references spec §3, §6; lit spec §7), moved from the kit with
+their output assertions unchanged. Every test is offline: the network is replayed by replacing lit_lookup.fetch,
+check_bib.run_lit runs the lookup in this process (conftest), and conftest's guard refuses any real socket."""
 import json
 import os
 import re
@@ -13,7 +14,8 @@ from urllib.parse import unquote, urlparse
 
 import pytest
 
-import bib_lookup
+import lit_kit  # noqa: F401 - the kit's scripts and test helpers on sys.path
+import lit_lookup as bib_lookup
 from build_fixture import minimal_project, write
 from check_bib import main
 
@@ -496,6 +498,7 @@ def test_the_socket_guard_stops_the_real_fetch(monkeypatch):
     """Without KIT_NO_NETWORK, conftest's guard still stops a request (aimed at TEST-NET-1, an address never
     routed, so a broken guard reaches no service)."""
     monkeypatch.delenv("KIT_NO_NETWORK")
+    monkeypatch.delenv("LIT_NO_NETWORK")
     status, body = bib_lookup.fetch("https://192.0.2.1/works", {"search": "x"}, {"User-Agent": bib_lookup.user_agent()})
     assert status == 0 and "a test tried to reach the network" in body
 
@@ -676,7 +679,7 @@ def test_the_user_agent_carries_no_url_or_address(tmp_path, capsys, online):
     agents = {h["User-Agent"] for _, _, h in net.calls}
     assert len(agents) == 1
     agent = agents.pop()
-    assert re.fullmatch(r"research-kit-check-bib/\d+\.\d+\.\d+", agent), agent
+    assert re.fullmatch(r"research-kit-lit/\d+\.\d+\.\d+", agent), agent
     assert set(h for _, _, hs in net.calls for h in hs) <= {"User-Agent", "Accept"}
 
 
@@ -779,7 +782,7 @@ def test_an_unreadable_cache_file_is_replaced(tmp_path, capsys, online):
 
 def test_an_unwritable_cache_warns_once_and_the_run_goes_on(tmp_path, capsys, online, monkeypatch):
     blocked = write(tmp_path / "blocked", "a file where the cache folder would be\n")
-    monkeypatch.setenv("KIT_CACHE_DIR", str(blocked))
+    monkeypatch.setenv("LIT_CACHE_DIR", str(blocked))
     online(every_verdict_net())
     code, out, err = run(project(tmp_path, EVERY_VERDICT), capsys)
     assert code == 1 and "1 verified" in summary(out)
@@ -808,7 +811,7 @@ def test_two_writers_at_once(tmp_path):
 
 
 def test_two_processes_at_once(tmp_path):
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); import bib_lookup as b\n"
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import lit_lookup as b\n"
             "c = b.Cache(b.cache_dir())\n"
             "for i in range(80): c.put(f'{i % 3:064x}', {'verdict': 'partial', 'notes': [], 'record': None})\n")
     procs = [subprocess.Popen([sys.executable, "-c", code, str(SCRIPTS)]) for _ in range(4)]
@@ -836,22 +839,22 @@ def test_an_interrupted_run_keeps_the_entries_it_finished(tmp_path, capsys, onli
 
 
 def test_the_cache_path(monkeypatch, tmp_path):
-    monkeypatch.setenv("KIT_CACHE_DIR", str(tmp_path / "c"))
+    monkeypatch.setenv("LIT_CACHE_DIR", str(tmp_path / "c"))
     assert bib_lookup.cache_dir() == tmp_path / "c" / "bib_lookup"
-    monkeypatch.delenv("KIT_CACHE_DIR")
+    monkeypatch.delenv("LIT_CACHE_DIR")
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "x"))
-    assert bib_lookup.cache_dir() == tmp_path / "x" / "research-kit" / "bib_lookup"
+    assert bib_lookup.cache_dir() == tmp_path / "x" / "lit" / "bib_lookup"
     monkeypatch.setenv("XDG_CACHE_HOME", "relative")
-    assert bib_lookup.cache_dir() == Path.home() / ".cache" / "research-kit" / "bib_lookup"
+    assert bib_lookup.cache_dir() == Path.home() / ".cache" / "lit" / "bib_lookup"
     monkeypatch.delenv("XDG_CACHE_HOME")
-    assert bib_lookup.cache_dir() == Path.home() / ".cache" / "research-kit" / "bib_lookup"
+    assert bib_lookup.cache_dir() == Path.home() / ".cache" / "lit" / "bib_lookup"
 
 
-def test_a_relative_kit_cache_dir_is_an_error(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("KIT_CACHE_DIR", "relative")
+def test_a_relative_lit_cache_dir_is_an_error(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("LIT_CACHE_DIR", "relative")
     monkeypatch.delenv("KIT_NO_NETWORK")
     code, _, err = run(project(tmp_path, EVERY_VERDICT), capsys)
-    assert code == 2 and "KIT_CACHE_DIR" in err
+    assert code == 2 and "LIT_CACHE_DIR" in err
 
 
 # --- output ----------------------------------------------------------------------------------------------------
@@ -889,16 +892,8 @@ def test_output_without_lookup_is_unchanged(tmp_path, capsys):
     assert capsys.readouterr().out == "no DOI or URL: jones2019\nmissing from .bib: ghost\n"
 
 
-def test_importing_check_bib_does_not_import_bib_lookup():
-    code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
-            "import check_bib, release, lint_tables, check_stale, tables\n"
-            "print('bib_lookup' in sys.modules)\n")
-    out = subprocess.run([sys.executable, "-c", code, str(SCRIPTS)], capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "False"
-
-
 def test_bib_lookup_carries_the_licence_notice():
-    head = (SCRIPTS / "bib_lookup.py").read_text(encoding="utf-8")[:3000]
+    head = (SCRIPTS / "lit_lookup.py").read_text(encoding="utf-8")[:3000]
     assert "Research Desk" in head and "Copyright 2026 Naji Kayal" in head and "Apache License 2.0" in head
-    assert "commit 38a618d" in head and "plugins/kit/licenses/research-desk/LICENSE" in head
+    assert "commit 38a618d" in head and "plugins/lit/licenses/research-desk/LICENSE" in head
     assert "removed:" in head and "added:" in head

@@ -1,12 +1,17 @@
 {
   "name": "research-kit",
-  "description": "A Claude Code plugin for empirical research papers.",
+  "description": "Claude Code plugins for empirical research papers and their literature.",
   "owner": { "name": "zjelveh" },
   "plugins": [
     {
       "name": "kit",
       "source": "./plugins/kit",
       "description": "Research workflow for empirical papers: session state, notes, literature, generated numbers, figures, code reuse, writing, slides and code review."
+    },
+    {
+      "name": "lit",
+      "source": "./plugins/lit",
+      "description": "Literature search and records: OpenAlex, Crossref, Semantic Scholar, PubMed, arXiv and web strands; limits caught and queued; the kit's reference lookup."
     }
   ]
 }
