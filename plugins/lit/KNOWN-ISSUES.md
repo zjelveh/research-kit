@@ -97,6 +97,16 @@
 - **The inbox is never modified:** its files are read and copied, never moved; unmatched and unreadable files stay, and their names aren't logged. One exception: a filing is logged before its file moves in, so when an inbox stops between the two and the file is never filed, its name stays in `calls.jsonl`.
 - **Merges** move a retired paper's PDF, text and page image to the kept paper (as `<kept>.prev.pdf` when it has its own, or `<kept>.prev-<old>.pdf` when that name is taken), and its earlier copies (`<old>.prev*`) to the next free names; a merge never overwrites a file, and the inbox counts every `.prev` copy as filed before. Its retrieval goes with the file the kept paper ends up with, also when a crash left the retired paper's row in `works.csv`.
 
+## Time and tokens
+
+- **Claude Code's session format** is internal to Claude Code and changes between versions. `lit usage` reads a few fields only; a line it can't read is skipped and counted, a file it can't read is listed under Notes, and a run whose requests carry no usage shows `?`. A change in how Claude Code marks turns, agents or notices could move tokens between runs without any line failing: after a Claude Code update, read the Notes, and compare a skill's numbers with the ones before.
+- **What a skill's numbers miss:** a skill that stops to ask in prose, such as `/kit:writing` between sections or `/lit:search` waiting for plan approval, isn't measured after the person replies. `lit usage --run` gives a lit run's whole cost.
+- **Compactions:** a compaction's own request isn't in the session files, so its tokens are missing. `--runs` counts each run's compactions.
+- **Commands before lit 0.3.0** have no times: `commands.jsonl` starts with 0.3.0. `status.md`'s Time section says from when, and `lit usage --run` can't place the earlier commands.
+- **Older notices without a call id:** in older session files a notice carries only a task id, which lit can't link to a call, so it joins no run, and a skill run misses the turns those notices began.
+- **A background command whose notice never arrived** (the session ended first) has a window that runs to the end of its session file; `lit usage --run` can't place a lit command it ran after that, and counts it under Notes.
+- **A SIGTERM while the views are rebuilt** (a Bash timeout landing after the command's work is done) makes the command exit 143, while its end line in `commands.jsonl`, written just before the rebuild, keeps the command's own code. lit doesn't block signals around the rebuild.
+
 ## The reference lookup
 
 - **Its cache** is `~/.cache/lit/bib_lookup` (`LIT_CACHE_DIR`), copied once from the kit's old cache when lit's is empty.

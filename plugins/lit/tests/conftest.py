@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import net_guard  # noqa: E402
 
 UNSET = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "LIT_HOME", "LIT_PYTHON",
-         "OPENALEX_API_KEY", "S2_API_KEY")
+         "OPENALEX_API_KEY", "S2_API_KEY", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "LIT_CLAUDE_PROJECTS")
 
 
 def pytest_runtest_setup(item):

@@ -1,13 +1,13 @@
 """lit's generated views (lit spec §4, §5.3): status.md and recall.md, rebuilt from the store at the end of every
 command that writes; their first line says so, and they are never edited by hand. `lit status` also prints the
 OpenAlex budget, which changes on every run and so stays out of status.md. needs_download.md, the library list, is
-lit_library's (lit spec §6.4)."""
+lit_library's (lit spec §6.4). status.md's Time section reads commands.jsonl (lit usage spec §8)."""
 from __future__ import annotations
 
 import os
 import sys
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -208,6 +208,83 @@ def find_lines(store, works: dict) -> list[str]:
             f"({used} searches)", f"- not searched: {', '.join(waiting) or '(none)'}"]
 
 
+def duration(seconds: float) -> str:
+    """A time as lit writes it (lit usage plan point 11): 42s below a minute, 4m 05s below an hour, else 1h 03m."""
+    s = int(max(0.0, seconds) + 0.5)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m {s % 60:02d}s"
+    return f"{s // 3600}h {s % 3600 // 60:02d}m"
+
+
+def counted(n: int, noun: str) -> str:
+    """A count and its noun, plural unless the count is 1: `1 run`, `2 runs`, `0 agent segments`."""
+    return f"{n} {noun if n == 1 else noun + 's'}"
+
+
+def tokens(n: float) -> str:
+    """A token count as lit writes it (lit usage plan point 11): 812 below a thousand, 45.3k below a million, else
+    1.25M. A median can be a half: it's rounded up. A count that would round to 1000 or 1000.0k takes the next unit."""
+    whole = int(max(0.0, n) + 0.5)
+    if whole < 1000:
+        return str(whole)
+    k = f"{n / 1e3:.1f}"
+    if float(k) < 1000:
+        return f"{k}k"
+    return f"{n / 1e6:.2f}M"
+
+
+def _time(text) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _seconds(value) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def time_lines(store, calls: list[dict] | None = None) -> list[str]:
+    """status.md's Time section (lit usage spec §8), from commands.jsonl's start and end lines paired by id: per
+    command name its runs, time and waiting; the starts without an end (killed?); the total; a note when calls.jsonl,
+    retired.csv or distinct.csv hold a line from before the first start (to the second), or any line at all and there
+    are no commands; and where the tokens are. Tokens aren't written here: the turn running the command hasn't
+    ended."""
+    lines = store.commands()
+    starts = [x for x in lines if x.get("event") == "start"]
+    ends = {x.get("id"): x for x in lines if x.get("event") == "end"}
+    out = []
+    if starts:
+        runs, took, waited, unfinished = Counter(), Counter(), Counter(), []
+        for start in starts:
+            end = ends.get(start.get("id"))
+            if end is None:
+                unfinished.append(start)
+                continue
+            name = str(start.get("command"))
+            runs[name] += 1
+            took[name] += _seconds(end.get("seconds"))
+            waited[name] += _seconds(end.get("waited"))
+        out += [f"- {name}: {counted(runs[name], 'run')}, {duration(took[name])}, "
+                f"of which waiting {duration(waited[name])}" for name in sorted(runs)]
+        out += [f"- unfinished (killed?): {x.get('command')} started {_when(x.get('start'))}" for x in unfinished]
+        out.append(f"- total: {counted(sum(runs.values()), 'command')}, {duration(sum(took.values()))}, "
+                   f"of which waiting {duration(sum(waited.values()))}")
+    rows = [*(store.calls() if calls is None else calls), *lit_store.read_csv(store.run / lit_store.RETIRED),
+            *lit_store.read_csv(store.run / lit_store.DISTINCT)]
+    if starts:
+        first = _time(starts[0].get("start"))
+        times = [t for t in (_time(r.get("time")) for r in rows) if t is not None]
+        if first is not None and any(t < first.replace(microsecond=0) for t in times):
+            out.append(f"- commands before {_when(starts[0].get('start'))} have no times")
+    elif rows:
+        out.append("- commands before lit 0.3.0 have no times")
+    return (out or ["(none yet)"]) + ["- tokens: `lit usage --run <run>`"]
+
+
 def status_text(store) -> str:
     plan, error = _plan(store)
     calls, queue, records, works = store.calls(), store.queue(), store.records(), store.works()
@@ -219,6 +296,7 @@ def status_text(store) -> str:
             for e in queue] or ["(none)"]
     out += ["", "## To check", ""] + to_check(store, works)
     out += ["", "## Flow", ""] + flow(store, plan, records, works)
+    out += ["", "## Time", ""] + time_lines(store, calls)
     out += ["", "## Find-copy agents", ""] + find_lines(store, works)
     return "\n".join(out) + "\n"
 

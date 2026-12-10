@@ -3,7 +3,8 @@
 Hand-written files (plan.md, known.csv, selected.txt, notes.md) are read, never written. calls.jsonl is only appended
 to. Each command that writes holds <run>/.lit.lock (flock, non-blocking) for its whole run and rebuilds the views
 before releasing it, also on a deferral or an error. IDs are assigned once and never reused. Build 2's call fields
-(identity, by, sha256, size) go through log_call's keywords, and its PDFs move with retire()."""
+(identity, by, sha256, size) go through log_call's keywords, and its PDFs move with retire(). commands.jsonl gets a
+start line when a command takes the lock and an end line before the views are rebuilt (lit usage spec §8)."""
 from __future__ import annotations
 
 import contextlib
@@ -16,6 +17,8 @@ import os
 import re
 import sys
 import tempfile
+import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -40,6 +43,8 @@ PAPER_FILES = (".pdf", ".txt", "-p1.png")
 BESIDE = PAPER_FILES[1:]                # what goes with a PDF: its text, or a scan's first page
 PAPER_RE = re.compile(r"W\d{4,}")
 DISTINCT_COLUMNS = ("a", "b", "time")
+COMMANDS_LOG = "commands.jsonl"
+NOT_TIMED = {"status"}                  # it only rebuilds the views: twice leaves status.md unchanged
 
 
 class Busy(LitError):
@@ -52,6 +57,10 @@ def _now() -> datetime:
 
 def iso(t: datetime) -> str:
     return t.isoformat(timespec="seconds")
+
+
+def iso_ms(t: datetime) -> str:
+    return t.isoformat(timespec="milliseconds")
 
 
 def num(wid: str) -> int:
@@ -175,6 +184,19 @@ def work_key(work: dict) -> str:
     return json.dumps({k: work[k] for k in ("command", "strand", "key", "file") if k in work}, sort_keys=True)
 
 
+def exit_code_for(exc: BaseException | None, store: "Store | None") -> int:
+    """The exit code main() returns for this outcome (lit usage spec §8): one function for the end line and main()."""
+    if exc is None:
+        return store.exit_code() if store is not None else EXIT_OK
+    if isinstance(exc, SystemExit):
+        return exc.code if isinstance(exc.code, int) else EXIT_ERROR
+    if isinstance(exc, LitError):
+        return exc.exit_code
+    if isinstance(exc, KeyboardInterrupt):
+        return 130                      # what the shell sees when Python dies of SIGINT
+    return EXIT_ERROR
+
+
 class Store:
     """A run folder's store, opened for one command with Store.open(run, command)."""
 
@@ -200,11 +222,29 @@ class Store:
             os.ftruncate(fd, 0)
             os.pwrite(fd, f"{command} {os.getpid()}\n".encode(), 0)
             store = cls(run)
+            timed = command not in NOT_TIMED
+            if timed:
+                import lit_http
+                cid, t0, w0 = uuid.uuid4().hex[:12], time.monotonic(), lit_http.waited()
+                append_jsonl(run / COMMANDS_LOG, {"id": cid, "event": "start", "command": command,
+                                                  "start": iso_ms(_now()),
+                                                  "session": os.environ.get("CLAUDE_CODE_SESSION_ID") or None})
+            exc = None
             try:
                 yield store
+            except BaseException as e:
+                exc = e
+                raise
             finally:
-                import lit_views
-                lit_views.rebuild(store)
+                try:
+                    if timed:
+                        append_jsonl(run / COMMANDS_LOG, {"id": cid, "event": "end", "end": iso_ms(_now()),
+                                                          "seconds": round(time.monotonic() - t0, 3),
+                                                          "waited": round(lit_http.waited() - w0, 3),
+                                                          "exit": exit_code_for(exc, store)})
+                finally:
+                    import lit_views
+                    lit_views.rebuild(store)           # rebuilt even when the end line can't be written
         finally:
             os.close(fd)                                   # closing releases the lock
 
@@ -218,6 +258,10 @@ class Store:
 
     def calls(self) -> list[dict]:
         return read_jsonl(self.run / CALLS)
+
+    # -- commands.jsonl: each command's start and end lines (lit usage spec §8), written by open() --------------------
+    def commands(self) -> list[dict]:
+        return read_jsonl(self.run / COMMANDS_LOG)
 
     # -- responses/: API answers, 2xx and 404 only, scrubbed ---------------------------------------------------------
     def save_response(self, request: str, status: int, text: str) -> None:

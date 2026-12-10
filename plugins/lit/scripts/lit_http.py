@@ -1,8 +1,8 @@
 """lit's HTTP layer (lit spec §3, §4, §4.1, §5.1). Every API call goes through Client.call, which answers from the
 run's saved responses when it can (`cached`, no budget), paces each service, adds the key and contact email only to
 what is sent and keeps them out of what is logged, hashed and saved, classifies OpenAlex's 429s, and logs one
-outcome per call. A call a limit stops raises Deferred; the command queues the rest of its work. Tests replace
-`transport` and `_sleep`."""
+outcome per call. A call a limit stops raises Deferred; the command queues the rest of its work. Every sleep goes
+through wait(), which counts the seconds for commands.jsonl. Tests replace `transport` and `_sleep`."""
 from __future__ import annotations
 
 import email.utils
@@ -107,6 +107,27 @@ def answered(reply: "Reply", service: str) -> None:
 
 def _sleep(seconds: float) -> None:
     time.sleep(seconds)
+
+
+_waited = 0.0
+
+
+def wait(seconds: float) -> None:
+    """Every sleep lit takes in a run's command: slept through _sleep (which tests replace), then counted for
+    commands.jsonl. A sleep cut short by an exception (SIGTERM's SystemExit) counts only the time it slept, at most
+    the seconds planned."""
+    global _waited
+    planned, t0 = max(0.0, seconds), _monotonic()
+    try:
+        _sleep(seconds)
+    except BaseException:
+        _waited += min(planned, max(0.0, _monotonic() - t0))
+        raise
+    _waited += planned
+
+
+def waited() -> float:
+    return _waited
 
 
 def _monotonic() -> float:
@@ -271,12 +292,12 @@ class Client:
                     self._defer(log, service, "daily limit", lit_limits.set_sentinel(self.openalex_key, raw.headers),
                                 budget=True, http=st)
                 if kind == "burst":
-                    wait = lit_limits.burst_wait(text)
-                    if self.burst_waited + wait > lit_limits.BURST_CAP_S:
+                    burst = lit_limits.burst_wait(text)
+                    if self.burst_waited + burst > lit_limits.BURST_CAP_S:
                         self._defer(log, service, "burst limit past the 5-minute wait", None, http=st)
-                    log("rate-limited", st, note=f"burst: waiting {wait} s")
-                    self.burst_waited += wait
-                    _sleep(wait)
+                    log("rate-limited", st, note=f"burst: waiting {burst} s")
+                    self.burst_waited += burst
+                    wait(burst)
                     continue
                 until = self._retry_until(raw.headers)
                 if until is not None:                  # the service asks for longer than a command waits
@@ -284,7 +305,7 @@ class Client:
                 if attempt < len(BACKOFF_S):
                     if st == 429:
                         log("rate-limited", st)            # one line per attempt; a 5xx retry logs nothing
-                    _sleep(self._retry_wait(raw.headers, attempt))
+                    wait(self._retry_wait(raw.headers, attempt))
                     attempt += 1
                     continue
                 self._defer(log, service, f"HTTP {st} after retries", None, http=st)
@@ -310,9 +331,9 @@ class Client:
 
     def _pace(self, service: str, pause: str | None) -> None:
         key = pause or ("s2-key" if service == "s2" and self.s2_key else service)
-        wait = self.last.get(service, float("-inf")) + PAUSE_S[key] - _monotonic()
-        if wait > 0:
-            _sleep(wait)
+        left = self.last.get(service, float("-inf")) + PAUSE_S[key] - _monotonic()
+        if left > 0:
+            wait(left)
         self.last[service] = _monotonic()
 
     @staticmethod

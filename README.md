@@ -236,6 +236,21 @@ Notes follow: git calls, files no pipeline script uses, and tracked files the pi
 
 `kit release.py check <package>` is the clean rerun, run when you're ready (it runs the whole pipeline and needs the network to restore the locked packages; run it in a terminal you keep open, or in the background). It checks every declared input first, copies the package into a new folder outside any git repo, deletes the results it recorded so nothing is reused, copies in the declared inputs that live in the project (a folder input: only the files its listing names; `--link-inputs` links them file by file for inputs too big to copy), restores the packages in a clean environment (no user library or site paths, fresh caches, none of the pipeline's own switches or the author's tokens), runs each run-all, and compares: `numbers.tex` byte for byte, naming each number that differs; each table byte for byte, or but for `%` comments and line endings; each figure made or not. It fails if the run changed a declared input, and notes anything that changed in the project while it ran. A table or number that differs is stale in the paper, or the code isn't deterministic: this is the stale-table check `/kit:tables`' review used to do by hand.
 
+## Time and tokens
+
+`lit usage` reports what each skill run cost: how long it took, and how many tokens the main session and its agents used. It reads Claude Code's own session files, in the `projects` folder in `~/.claude` (or in `CLAUDE_CONFIG_DIR`), and takes only numbers, ids and times from them, never the text. It writes nothing in Claude Code's folder and sends nothing anywhere.
+
+```
+lit usage [--all | --project DIR] [--since YYYY-MM-DD] [--skill PREFIX ...] [--runs]
+lit usage --run <run> [--since YYYY-MM-DD]
+```
+
+It covers the project at the current folder; `--all` covers every project, and `--project` another one. `--since` keeps the runs started on or after a date, `--skill kit: lit:` the skills whose names start with those prefixes, and `--runs` adds a line per run. The table gives each skill's runs, its working time (Claude Code's own turn times, which leave out time spent waiting for your answers), its elapsed time, its new input, cache read and output tokens, the agents' share of the output, and the models.
+
+A skill's numbers cover its own turns: the one it starts in, its agents, and the turns that begin with its agents' or background commands' reports. When a skill stops to ask you something, as `/lit:search` does before you approve the plan, the turns after your reply aren't counted. For a lit run, `lit usage --run <run>` gives the whole cost: every turn and agent segment that ran one of its commands, in a skill run or not. The run's `status.md` has a Time section too: how long each lit command took, and how much of that was waiting on rate limits, retries and pacing.
+
+Claude Code deletes session files after `cleanupPeriodDays` (30 by default). lit's cache keeps the numbers of the runs it has read, so they stay in the report; deleting lit's cache folder, `~/.cache/lit` (see [Uninstall](#uninstall)), loses them. After a lit update that changes the cache's format, the runs of sessions already deleted stay in the cache but aren't counted; the report's Notes say how many entries were kept that way.
+
 ## Changing the defaults
 
 Each default below is a file in the kit's `plugins/kit/defaults/` folder. `kit customize <item>` copies it into your personal folder, `~/.config/research-kit/`; edit the copy there. Your copy then replaces the default; the two are not merged, except `table-style`, which is read entry by entry. `kit which <item>` prints the file in effect, and `kit where` prints the personal folder.

@@ -2,8 +2,9 @@
 """lit's commands (lit spec §3, §4): `lit <command> [args]`, and main(argv) in-process.
 
 Exit 0 done; 2 usage, configuration or an error (a crash too: one line, never a traceback); 75 an OpenAlex deferral
-(wins over 76); 76 another service's deferral; 77 busy. `lookup` keeps check_bib's 0, 1 and 2, so a crash there is 2
-(the lookup failed), never 1 (a cited entry is wrong)."""
+(wins over 76); 76 another service's deferral; 77 busy; 143 stopped by SIGTERM, when run as a script. `lookup` keeps
+check_bib's 0, 1 and 2, so a crash there is 2 (the lookup failed), never 1 (a cited entry is wrong). A command that
+opens a run logs its start and end in the run's commands.jsonl, with the code main() returns (lit usage spec §8)."""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +29,9 @@ USAGE = """usage: lit <command> [args]
   inbox <run> [folder] [--apply] [--as <file.pdf>=W0012 ...]
                                   match the PDFs a person downloaded to the selected papers; file them with --apply
   confirm <run> W0012 yes|no      settle a file waiting for a person (a check or a scan)
-  status <run>                    rebuild status.md, recall.md and needs_download.md; print the OpenAlex budget"""
+  status <run>                    rebuild status.md, recall.md and needs_download.md; print the OpenAlex budget
+  usage [--all|--project DIR] [--since DATE] [--skill PFX ...] [--runs] | --run <run>
+                                  time and tokens per skill run, from Claude Code's session files"""
 
 
 def cmd_setup(args: list[str]) -> int:
@@ -160,11 +163,32 @@ def cmd_status(args: list[str]) -> int:
     return code
 
 
+def cmd_usage(args: list[str]) -> int:
+    """`lit usage` (lit usage spec §5): opens no run and takes no lock, so it doesn't go through run_on."""
+    import lit_usage
+    from lit_paths import LitError
+    ap = argparse.ArgumentParser(prog="lit usage")
+    scope = ap.add_mutually_exclusive_group()
+    scope.add_argument("--all", action="store_true")
+    scope.add_argument("--project", type=Path, metavar="DIR")
+    ap.add_argument("--since", metavar="YYYY-MM-DD")
+    ap.add_argument("--skill", nargs="+", action="extend", default=[], metavar="PREFIX")
+    ap.add_argument("--runs", action="store_true")
+    ap.add_argument("--run", type=Path, metavar="RUN")
+    a = ap.parse_args(args)
+    if a.run is not None and (a.all or a.project is not None or a.skill or a.runs):
+        raise LitError("usage: --run can't be combined with --all, --project, --skill or --runs")
+    since = lit_usage.parse_since(a.since)
+    if a.run is not None:
+        return lit_usage.run_report(a.run, since)
+    return lit_usage.report(a.all, a.project, since, a.skill, a.runs)
+
+
 COMMANDS = {"setup": cmd_setup, "lookup": cmd_lookup, "init": cmd_init, "merge": cmd_merge, "link": cmd_link,
             "search": cmd_search, "resume": cmd_resume, "verify": cmd_verify,
             "ingest": cmd_ingest, "abstracts": cmd_abstracts, "fetch": cmd_fetch, "inbox": cmd_inbox,
             "confirm": cmd_confirm,
-            "status": cmd_status}
+            "status": cmd_status, "usage": cmd_usage}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -183,8 +207,9 @@ def main(argv: list[str] | None = None) -> int:
         from lit_paths import LitError           # here, not at load: a broken install is a crash like any other
         try:
             return COMMANDS[name](args)
-        except SystemExit as e:                  # argparse's usage errors
-            return e.code if isinstance(e.code, int) else 2
+        except SystemExit as e:                  # argparse's usage errors, and SIGTERM (_install_term)
+            import lit_store
+            return lit_store.exit_code_for(e, None)
         except LitError as e:
             print(f"lit: {e}", file=sys.stderr)
             return e.exit_code
@@ -212,7 +237,17 @@ def crash_text(e: Exception) -> str:
         return text
 
 
+def _install_term() -> None:
+    """SIGTERM (a Bash timeout, a kill) becomes SystemExit(143), so Store.open's end line is written."""
+    import signal
+
+    def _term(signum, frame):
+        raise SystemExit(143)
+    signal.signal(signal.SIGTERM, _term)
+
+
 if __name__ == "__main__":
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
+    _install_term()
     raise SystemExit(main())

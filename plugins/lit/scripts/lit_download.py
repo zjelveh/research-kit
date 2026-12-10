@@ -9,7 +9,8 @@ command; a URL answered earlier in the command for the same paper isn't asked ag
 watchdog covers the handshake, the headers and the body) and at 100 MB. A body that starts with %PDF is written to a
 temporary file in pdfs/ as it arrives; the caller checks it and keeps or deletes it. Anything else is read only as
 far as a page needs. A page's PDF links are read here, so a page that has one is never taken for a challenge (a
-captcha, a bot check). Tests replace `hop` and `resolve`, and lit_http's `_sleep`."""
+captcha, a bot check). Its waits go through lit_http.wait, so they're counted. Tests replace `hop` and `resolve`, and
+lit_http's `_sleep`."""
 from __future__ import annotations
 
 import contextlib
@@ -377,7 +378,7 @@ class Downloader:
     def _pace(self, host: str) -> None:
         wait = self.last.get(host, float("-inf")) + HOST_PAUSE_S - lit_http._monotonic()
         if wait > 0:
-            lit_http._sleep(wait)
+            lit_http.wait(wait)
         self.last[host] = lit_http._monotonic()
 
     def _refuse(self, url: str, current: str) -> str | None:
@@ -445,7 +446,7 @@ class Downloader:
                     body.discard()
                     if st == 429:
                         self.log(Got("rate-limited", url, current, host, st), paper=paper, outcome="rate-limited")
-                    lit_http._sleep(wait)
+                    lit_http.wait(wait)
                     attempt += 1
                     continue
             got = self._classify(url, current, host, raw, body, asked)
