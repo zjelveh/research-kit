@@ -292,8 +292,10 @@ def possible_versions(rows: dict[str, dict], focus: set[str], distinct: set) -> 
     """Suggest pairs, by the conservative rule of lit spec §5.4, where one paper is selected or known: the same first-author
     surname, years within 8, and a Jaccard of at least 0.5 on distinctive title words with at least 2 shared.
     Distinctive: three or more letters, not a stopword, in no more than 5% of the run's titles (never fewer than
-    2, so a shared word can count)."""
-    words = {w: title_words(row["title"]) for w, row in rows.items()}
+    2, so a shared word can count). A paper whose title is a citation standing in for one (paper_row) isn't
+    compared: a citation isn't a title, and recall.md matches an unresolved known row by the citation rule."""
+    words = {w: set() if row["title_source"].endswith(" citation") else title_words(row["title"])
+             for w, row in rows.items()}
     df = Counter(x for ws in words.values() for x in ws)
     limit = max(2, 0.05 * len(rows))
     dist = {w: {x for x in ws if df[x] <= limit} for w, ws in words.items()}

@@ -120,8 +120,9 @@ def test_init_makes_the_run_and_never_overwrites(tmp_path):
     assert lit_plan.read_plan(run / "plan.md")["strands"][0]["source"] == "openalex"
     assert lit_plan.read_known(run / "known.csv") == []
     (run / "notes.md").write_text("mine\n")
+    (run / ".gitignore").write_text("responses/\n")
     assert lit_cli.main(["init", str(run)]) == 0
-    assert (run / "notes.md").read_text() == "mine\n"
+    assert (run / "notes.md").read_text() == "mine\n" and (run / ".gitignore").read_text() == "responses/\n"
 
 
 @pytest.mark.parametrize("name", ["verify", "abstracts", "ingest", "lookup", "merge", "link", "status", "search",

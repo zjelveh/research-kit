@@ -382,3 +382,17 @@ def test_title_joins_beside_preprints_are_stable_across_reruns(run):
             lit_merge.merge(store)
             assert papers(store) == first == {"W0001": ["R00001", "R00002", "R00003"]}
         assert not store.retired()
+
+
+def test_a_citation_standing_in_for_a_title_is_not_compared_for_possible_versions(run):
+    """An unverified known paper's title is its citation (a sentence about the paper, say): recall.md matches it by
+    the citation rule; possible versions compare titles only."""
+    with Store.open(run, "merge") as store:
+        store.add_records([rec("openalex", "W1", title="Peddler Permits and Power", authors=["Jane Doe"], year=2019),
+                           rec("openalex", "W2", title="Small Towns", authors=["Sam Roe"], year=2011),
+                           rec("openalex", "W3", title="Small Towns and Their Markets", authors=["Pat Poe"], year=2015)])
+        store.add_records([{**rec("known", "k1", citation="Doe on peddler permits in small towns.", authors=["Doe"],
+                                  year=2019), "flags": ["unverified"]}], known="k1")
+        lit_merge.merge(store)
+        assert row_of(store, "W0004")["title_source"] == "known citation"
+        assert [row["possible_versions"] for row in store.works().values()] == ["", "", "", ""]

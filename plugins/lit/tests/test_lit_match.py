@@ -62,3 +62,16 @@ def test_as_work_feeds_judge():
 ])
 def test_the_citation_rule_needs_80_percent_of_the_title_words(citation, passes):
     assert (citation_verdict(citation, FIELDS) is not None) == passes
+
+
+@pytest.mark.parametrize("title,citation,expected", [
+    # 4 of 5 words with "the" and "and", 2 of 3 without: a citation about the town hall
+    ("The Rise and Fall of the Town", "Doe, J. (2019). The rise of the town hall and its budget.", None),
+    # 6 of 7 words with the stopwords, 1 of 2 without: a citation about something else
+    ("What the Town Did with Its Widgets", "Doe, J. (2019). On what the town did with its budget.", None),
+    # 2 words once the stopwords are dropped: partial at most
+    ("The Town and the Widget", "Doe, J. (2019). The town and the widget.",
+     ("partial", ["a title of fewer than 3 words"])),
+])
+def test_stopwords_are_not_title_words_in_the_citation_rule(title, citation, expected):
+    assert citation_verdict(citation, {"title": title, "authors": ["Jane Doe"], "year": 2019}) == expected

@@ -367,14 +367,14 @@ def surname(name: str, umlauts: bool = False) -> str:
 
 def citation_verdict(citation: str, fields: dict) -> tuple[str, list[str]] | None:
     """The citation rule, for a row with a citation but no parsed title (lit spec §5.3). At least 80% of the candidate's
-    title words (three or more letters) appear in the citation; its first author's surname appears; its year is
-    within one of a year in the citation. All three: verified. The title words and one other: partial. The title
-    words alone: mismatch. Fewer title words: None. A title of fewer than 3 words is `partial` at most: a short,
-    generic title is in too many citations (lit spec §1). Returns (verdict, what differs)."""
+    title words (three or more letters, stopwords dropped: a citation holds "the" and "and" anyway) appear in the
+    citation; its first author's surname appears; its year is within one of a year in the citation. All three:
+    verified. The title words and one other: partial. The title words alone: mismatch. Fewer title words: None. A
+    title of fewer than 3 such words is `partial` at most: a short, generic title is in too many citations (lit spec
+    §1). Returns (verdict, what differs)."""
     cite = fold(citation or "")
-    have = set(WORD_RE.findall(cite))
-    want = set(words(fields.get("title") or ""))
-    if not want or sum(w in have for w in want) / len(want) < 0.8:
+    share, n = title_in_citation(citation, fields.get("title"))
+    if share < 0.8:
         return None
     authors = fields.get("authors") or []
     sur = surname(authors[0]) if authors else ""
@@ -384,9 +384,17 @@ def citation_verdict(citation: str, fields: dict) -> tuple[str, list[str]] | Non
     differs = ([] if author_ok else [f"first author {authors[0] if authors else '(none)'}"]) + \
         ([] if year_ok else [f"year {year or '(none)'}"])
     verdict = "verified" if author_ok and year_ok else "partial" if author_ok or year_ok else "mismatch"
-    if verdict == "verified" and len(want) < 3:
+    if verdict == "verified" and n < 3:
         verdict, differs = "partial", differs + ["a title of fewer than 3 words"]
     return verdict, differs
+
+
+def title_in_citation(citation: str, title: str) -> tuple[float, int]:
+    """(the share of the title's words found in the citation, how many title words): words of three or more letters,
+    stopwords dropped (a citation holds "the" and "and" anyway). (0.0, 0) for a title of no such words."""
+    have = set(WORD_RE.findall(fold(citation or "")))
+    want = title_words(title or "")
+    return (sum(w in have for w in want) / len(want) if want else 0.0), len(want)
 
 
 def as_work(fields: dict) -> dict:

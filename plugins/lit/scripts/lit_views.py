@@ -151,7 +151,11 @@ def to_check(store, works: dict) -> list[str]:
                                f"`lit link <run> --distinct {w} {v}`"
                                for w, r in works.items() for v in r["possible_versions"].split() if num(w) < num(v)]),
         ("Links refused by --distinct", [f"- {b['record']} ({b['why']}) would link {' and '.join(b['papers'])}"
-                                         for b in lit_merge.group(store).blocked]))
+                                         for b in lit_merge.group(store).blocked]),
+        ("DOIs answered with another DOI", [
+            f"- {r['source_id']}: OpenAlex answered the row's DOI {r['fields'].get('doi')} with another DOI, "
+            f"{r['verify']['other_doi']}: check that the row's DOI is its paper's"
+            for r in store.records() if r["source"] == "known" and (r.get("verify") or {}).get("other_doi")]))
     out = []
     for title, lines in sections:
         if lines:
