@@ -110,3 +110,12 @@ def test_the_crash_line_hides_the_keys_when_lit_paths_cant_be_imported(monkeypat
     monkeypatch.setitem(sys.modules, "lit_paths", None)              # `import lit_paths` raises ImportError
     assert lit_cli.crash_text(RuntimeError("an answer holding k-secret-123 here")) == \
         "RuntimeError: an answer holding [removed] here"
+
+
+def test_help_lists_the_retrieval_commands(capsys):
+    import lit_cli
+    assert lit_cli.main(["help"]) == 0
+    out = capsys.readouterr().out
+    for cmd in ("fetch <run>", "inbox <run> [folder] [--apply] [--as <file.pdf>=W0012 ...]",
+                "confirm <run> W0012 yes|no"):
+        assert cmd in out, cmd

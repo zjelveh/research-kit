@@ -210,6 +210,7 @@ def init_run(run: Path) -> None:
     """Create the run folder with the hand-written files' templates and .gitignore, never overwriting a file."""
     run.mkdir(parents=True, exist_ok=True)
     (run / "agents").mkdir(exist_ok=True)
+    (run / "inbox").mkdir(exist_ok=True)                  # where a person downloads papers (lit inbox); not committed
     for name, text in (("plan.md", PLAN_TEMPLATE), ("known.csv", KNOWN_TEMPLATE), ("selected.txt", SELECTED_TEMPLATE),
                        ("notes.md", NOTES_TEMPLATE), (".gitignore", GITIGNORE)):
         if not (run / name).exists():

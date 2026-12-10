@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lit_match import _venue_key, norm_title, surname, title_words  # noqa: E402
 from lit_paths import LitError  # noqa: E402
-from lit_store import FIELD_NAMES, WORK_COLUMNS, num  # noqa: E402
+from lit_store import FIELD_NAMES, WORK_COLUMNS, carried, num  # noqa: E402
 
 NOT_INDEXED = ("known", "web")
 TITLE_MIN = 25
@@ -184,10 +184,16 @@ def group(store) -> Groups:
 
 
 def merge(store) -> dict:
-    """Group, assign paper IDs (the lower kept, new ones after the highest ever used), retire, and write works.csv."""
+    """Group, assign paper IDs (the lower kept, new ones after the highest ever used), retire, and write works.csv.
+    A paper's row is built from every row now its own: the papers it keeps and retires, and any that retired.csv
+    already folds into them (a crash between `lit link`'s two writes leaves one in works.csv), so their retrieval,
+    which goes with the file retire() moved, isn't lost. Files a retire() that stopped left behind move on first."""
+    store.finish_retires()
     g = group(store)
     records = {r["id"]: r for r in store.records()}
     works = store.works()
+    before = store.retired()
+    final = {w: store.resolve(w, before) for w in works}
     members: dict[str, list[str]] = defaultdict(list)
     for rid in records:
         members[g.find(rid)].append(rid)
@@ -202,7 +208,8 @@ def merge(store) -> dict:
             store.retire(old, wid, next((why for papers, why in g.joins if old in papers), "merged"))
             retired.append((old, wid))
         rids = sorted(members[root], key=rid_num)
-        rows[wid] = paper_row(wid, [records[r] for r in rids], [works[w] for w in ws if w in works])
+        prev = sorted((w for w in works if w in ws or final[w] in ws), key=lambda w: (w != wid, num(w)))
+        rows[wid] = paper_row(wid, [records[r] for r in rids], [works[w] for w in prev])
     possible_versions(rows, set(store.selected(warn=False)) | {w for w, row in rows.items() if row["known"]},
                       store.distinct())
     store.write_works(rows)
@@ -265,7 +272,8 @@ def retractions(recs: list[dict]) -> list[str]:
 
 def paper_row(wid: str, recs: list[dict], prev: list[dict]) -> dict:
     """One works.csv row: the merged fields, each with its source; versions; disagreements; retractions; the known
-    keys; `unverified` when no index record is among its records; the retrieval of the kept paper, else a merged one's."""
+    keys; `unverified` when no index record is among its records; the retrieval that goes with the file the kept paper
+    now has (lit_store.carried)."""
     row = {c: "" for c in WORK_COLUMNS}
     ranked = sorted(recs, key=rank)
     for name in FIELD_NAMES:
@@ -284,7 +292,7 @@ def paper_row(wid: str, recs: list[dict], prev: list[dict]) -> dict:
     row.update(id=wid, records=" ".join(r["id"] for r in recs), disagree="; ".join(disagreements(recs)),
                retraction="; ".join(retractions(recs)), flags="" if indexed else "unverified",
                known=" ".join(sorted({k for r in recs for k in r.get("known", [])})),
-               retrieval=next((p["retrieval"] for p in prev if p.get("retrieval")), ""))
+               retrieval=carried([p.get("retrieval", "") for p in prev]))
     return row
 
 
@@ -341,7 +349,7 @@ def link(store, a: str, b: str, distinct: bool = False) -> None:
         raise LitError(f"{ids[0]} and {ids[1]} were marked as different papers with --distinct")
     kept, gone = sorted(ids, key=num)
     works[kept]["records"] = " ".join(works[kept]["records"].split() + works[gone]["records"].split())
-    works[kept]["retrieval"] = works[kept]["retrieval"] or works[gone]["retrieval"]
+    works[kept]["retrieval"] = carried([works[kept]["retrieval"], works[gone]["retrieval"]])
     del works[gone]
     store.retire(gone, kept, "lit link")
     store.write_works(works)

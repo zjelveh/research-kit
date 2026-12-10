@@ -142,3 +142,27 @@ def test_a_doi_that_finds_nothing_falls_back_to_the_title_search(run, net):
     with Store.open(run, "status") as store:
         (r,) = store.records()
     assert (r["source"], r["fields"]["doi"]) == ("openalex", "10.1234/d.10")
+
+
+def test_a_malformed_status_or_line_is_skipped_and_the_rest_go_on(run, capsys):
+    f = run / "agents" / "w1-4.jsonl"
+    f.write_bytes(b"\n".join([json.dumps({"strand": "w1", "status": ["found"]}).encode(), b"[" * 100_000,
+                              b'{"strand": "w1", "note": "\xff\xfe"}',
+                              json.dumps({"strand": "w1", "status": "nothing", "searches_used": 1}).encode()]) + b"\n")
+    assert lit_cli.main(["ingest", str(run), str(f)]) == 0
+    err = capsys.readouterr().err
+    assert "w1-4.jsonl:1: a status other than found, nothing or not-searched; skipped" in err
+    assert "w1-4.jsonl:2: not a find or status line; skipped" in err and "1 line not in UTF-8; skipped" in err
+    with Store.open(run, "status") as store:
+        assert [c["agent_status"] for c in store.calls()] == ["nothing"]
+
+
+def test_a_line_with_a_lone_surrogate_is_skipped(run, net, capsys):
+    routes(net)
+    f = run / "agents" / "w1-9.jsonl"
+    f.write_text('{"strand": "w1", "citation": "Widget report \\ud800 2021", "url": "https://example.gov/w.pdf"}\n'
+                 + json.dumps({"strand": "w1", "status": "nothing", "searches_used": 1}) + "\n")
+    assert lit_cli.main(["ingest", str(run), str(f)]) == 0
+    assert "w1-9.jsonl:1: not a find or status line; skipped" in capsys.readouterr().err
+    with Store.open(run, "status") as store:
+        assert [c.get("agent_status") for c in store.calls() if c["service"] == "web"] == ["nothing"]

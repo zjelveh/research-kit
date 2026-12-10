@@ -16,6 +16,7 @@ SETTINGS_DEFAULTS = {"contact_email": "", "library_proxy": "", "library_search":
                      "user_agent_name": "research-kit-lit"}
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
+LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 SECRET_PARAM_RE = re.compile(r"((?:api_key|mailto|email)=)[^&\s\"'<>\\]+", re.I)   # \ ends it: a JSON \" stays
 SETTINGS_TEMPLATE = '''# lit's settings (lit spec §3). lit writes this file once and never changes it; Claude never fills it in.
 
@@ -125,6 +126,12 @@ def secrets() -> list[str]:
     return [s for s in found if s and len(s) >= 4]
 
 
+def utf8_safe(text: str) -> str:
+    """Text that encodes as UTF-8: a lone surrogate (an answer's or an agent's \\ud800 escape, which json.loads keeps)
+    becomes U+FFFD, so writing or hashing it can't stop lit."""
+    return LONE_SURROGATE_RE.sub("\ufffd", text)
+
+
 def scrub(text: str, found: list[str] | None = None) -> str:
     """Every secret (as is and URL-quoted) and every api_key=, mailto= and email= value replaced by `[removed]`, which
     leaves JSON and XML bodies readable (`<removed>` would break XML)."""
@@ -170,6 +177,6 @@ def setup() -> int:
     if shutil.which("pdftotext") and shutil.which("pdftoppm"):
         print("lit: poppler (pdftotext, pdftoppm) found")
     else:
-        print("lit: poppler (pdftotext, pdftoppm) missing; retrieval (lit 0.2.0) needs it: "
+        print("lit: poppler (pdftotext, pdftoppm) missing; retrieval (/lit:retrieve) needs it: "
               "apt install poppler-utils, or brew install poppler")
     return 0

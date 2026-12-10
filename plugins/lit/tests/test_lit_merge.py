@@ -396,3 +396,36 @@ def test_a_citation_standing_in_for_a_title_is_not_compared_for_possible_version
         lit_merge.merge(store)
         assert row_of(store, "W0004")["title_source"] == "known citation"
         assert [row["possible_versions"] for row in store.works().values()] == ["", "", "", ""]
+
+
+def test_a_merge_keeps_the_retrieval_of_the_file_the_kept_paper_gets(run):
+    with Store.open(run, "merge") as store:
+        store.add_records([rec("crossref", "10.1/a", doi="10.1/a"), rec("crossref", "10.1/b", doi="10.1/b")])
+        lit_merge.merge(store)
+        rows = store.works()
+        rows["W0001"]["retrieval"] = "missing: paywalled"
+        rows["W0002"]["retrieval"] = "ok (agent link)"
+        store.write_works(rows)
+        (run / "pdfs").mkdir()
+        (run / "pdfs" / "W0002.pdf").write_text("two")
+        store.add_records([rec("openalex", "W9", doi="10.1/a", version_dois=["10.1/b"])])
+        lit_merge.merge(store)
+        assert store.works()["W0001"]["retrieval"] == "ok (agent link)"
+    assert (run / "pdfs" / "W0001.pdf").read_text() == "two"
+
+
+def test_a_crash_between_retire_and_write_works_loses_no_retrieval(run):
+    with Store.open(run, "merge") as store:
+        store.add_records([rec("crossref", "10.1/a", doi="10.1/a"), rec("crossref", "10.1/b", doi="10.1/b")])
+        lit_merge.merge(store)
+        rows = store.works()
+        rows["W0001"]["retrieval"] = "missing: paywalled"
+        rows["W0002"]["retrieval"] = "ok (script)"
+        store.write_works(rows)
+        (run / "pdfs").mkdir()
+        (run / "pdfs" / "W0002.pdf").write_text("two")
+        store.retire("W0002", "W0001", "lit link")             # retired.csv written, works.csv not: a crash
+        lit_merge.merge(store)
+        works = store.works()
+    assert list(works) == ["W0001"] and works["W0001"]["retrieval"] == "ok (script)"
+    assert (run / "pdfs" / "W0001.pdf").read_text() == "two"

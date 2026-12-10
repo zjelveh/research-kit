@@ -1,6 +1,7 @@
 """lit's generated views (lit spec §4, §5.3): status.md and recall.md, rebuilt from the store at the end of every
 command that writes; their first line says so, and they are never edited by hand. `lit status` also prints the
-OpenAlex budget, which changes on every run and so stays out of status.md. Build 2 adds needs_download.md to VIEWS."""
+OpenAlex budget, which changes on every run and so stays out of status.md. needs_download.md, the library list, is
+lit_library's (lit spec §6.4)."""
 from __future__ import annotations
 
 import os
@@ -10,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lit_library  # noqa: E402
 import lit_limits  # noqa: E402
 import lit_match  # noqa: E402
 import lit_plan  # noqa: E402
@@ -17,7 +19,7 @@ import lit_pubmed  # noqa: E402
 import lit_s2  # noqa: E402
 import lit_store  # noqa: E402
 from lit_paths import LitError  # noqa: E402
-from lit_store import num  # noqa: E402
+from lit_store import has_file, num  # noqa: E402
 
 PAGING_LIMITS = {"s2": ("Semantic Scholar", lit_s2.MAX),     # a search that stops here before its results end
                  "pubmed": ("PubMed", lit_pubmed.LIMIT)}
@@ -152,6 +154,10 @@ def to_check(store, works: dict) -> list[str]:
                                for w, r in works.items() for v in r["possible_versions"].split() if num(w) < num(v)]),
         ("Links refused by --distinct", [f"- {b['record']} ({b['why']}) would link {' and '.join(b['papers'])}"
                                          for b in lit_merge.group(store).blocked]),
+        ("PDFs to confirm", [f"- {w}: {r['retrieval']}: "
+                             + (f"look at pdfs/{w}-p1.png" if r["retrieval"] == "scan" else f"check pdfs/{w}.pdf")
+                             + f", then `lit confirm <run> {w} yes` or `no`"
+                             for w, r in works.items() if r["retrieval"] in ("check", "scan")]),
         ("DOIs answered with another DOI", [
             f"- {r['source_id']}: OpenAlex answered the row's DOI {r['fields'].get('doi')} with another DOI, "
             f"{r['verify']['other_doi']}: check that the row's DOI is its paper's"
@@ -171,14 +177,35 @@ def flow(store, plan: dict, records: list[dict], works: dict) -> list[str]:
     holding = sum(1 for row in works.values() if any(rid in found for rid in row["records"].split()))
     scope = Counter(w for row in works.values() for w in out_of_scope(row, plan["settings"]))
     selected = store.selected()
-    retrieved = sum(1 for w in selected if works.get(w, {}).get("retrieval", "").startswith("ok"))
+    values = [works.get(w, {}).get("retrieval", "") for w in selected]
+    retrieved = sum(1 for v in values if v.startswith("ok"))
+    why = Counter(v.removeprefix("missing: ") if v else "not tried" for v in values if not v.startswith("ok"))
     sources = ", ".join(f"{s} {n}" for s, n in sorted(by_source.items()))
     return [f"- records identified: {len(found)}" + (f" ({sources})" if found else ""),
             f"- duplicates removed: {len(found) - holding}",
             f"- papers: {len(works)}",
             f"- out of scope: {scope['language']} by language, {scope['type']} by type, {scope['year']} by year",
             f"- selected: {len(selected)}",
-            f"- retrieved: {retrieved}; not retrieved: {len(selected) - retrieved}"]
+            f"- retrieved: {retrieved}; not retrieved: {len(selected) - retrieved}"
+            + (" (" + ", ".join(f"{k} {n}" for k, n in sorted(why.items())) + ")" if why else "")]
+
+
+def find_lines(store, works: dict) -> list[str]:
+    """The find-copy agents' last word on each paper (lit spec §6.3): /lit:retrieve resends only the not-searched,
+    and of those only the selected papers still without a file."""
+    last, retired = {}, store.retired()
+    for c in store.calls():
+        if c["service"] == "web" and c["purpose"] == "find" and c.get("agent_status") and c.get("paper"):
+            last[store.resolve(c["paper"], retired)] = c
+    if not last:
+        return ["(none)"]
+    said = Counter(c["agent_status"] for c in last.values())
+    used = sum(c.get("count") or 0 for c in last.values())
+    selected = store.selected(warn=False)
+    waiting = sorted((w for w, c in last.items() if c["agent_status"] == "not-searched" and w in selected
+                      and not has_file(works.get(w, {}).get("retrieval", ""))), key=num)
+    return [f"- agents: {said['found']} found, {said['nothing']} nothing, {said['not-searched']} not searched "
+            f"({used} searches)", f"- not searched: {', '.join(waiting) or '(none)'}"]
 
 
 def status_text(store) -> str:
@@ -192,6 +219,7 @@ def status_text(store) -> str:
             for e in queue] or ["(none)"]
     out += ["", "## To check", ""] + to_check(store, works)
     out += ["", "## Flow", ""] + flow(store, plan, records, works)
+    out += ["", "## Find-copy agents", ""] + find_lines(store, works)
     return "\n".join(out) + "\n"
 
 
@@ -245,7 +273,7 @@ def recall_text(store) -> str:
     return "\n".join(out) + "\n"
 
 
-VIEWS = {"status.md": status_text, "recall.md": recall_text}
+VIEWS = {"status.md": status_text, "recall.md": recall_text, "needs_download.md": lit_library.library_text}
 
 
 def rebuild(store) -> None:

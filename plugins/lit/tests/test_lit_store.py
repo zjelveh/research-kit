@@ -314,3 +314,48 @@ def test_a_record_holding_line_separators_is_written_and_read_back(tmp_path, net
     with Store.open(run, "status") as store:
         (r,) = store.records()
         assert r["fields"]["venue"] == SEPARATORS and store.works()["W0001"]["venue"] == SEPARATORS
+
+
+def test_a_retired_papers_scan_image_moves_and_prev_goes_with_the_pdf(run):
+    pdfs = run / "pdfs"
+    pdfs.mkdir()
+    for name in ("W0001.pdf", "W0002.pdf", "W0002.txt", "W0003.pdf", "W0003-p1.png"):
+        (pdfs / name).write_text(name)
+    with Store.open(run, "merge") as store:
+        store.retire("W0002", "W0001", "x")                     # W0001 has a file: W0002's go to .prev
+        store.retire("W0003", "W0004", "x")                     # W0004 has none: W0003's take its name
+    assert (pdfs / "W0001.prev.pdf").read_text() == "W0002.pdf" and (pdfs / "W0001.prev.txt").exists()
+    assert not (pdfs / "W0001.txt").exists()
+    assert (pdfs / "W0004.pdf").read_text() == "W0003.pdf" and (pdfs / "W0004-p1.png").exists()
+
+
+def test_a_merge_never_overwrites_a_file_and_takes_the_retired_papers_earlier_copies(run):
+    pdfs = run / "pdfs"
+    pdfs.mkdir()
+    for name in ("W0001.pdf", "W0001.txt", "W0001.prev.pdf", "W0002.pdf", "W0002.txt", "W0002.prev.pdf",
+                 "W0002.prev-p1.png", "W0003.pdf", "W0003-p1.png", "W0004.prev.pdf"):
+        (pdfs / name).write_text(name)
+    with Store.open(run, "merge") as store:
+        store.retire("W0002", "W0001", "x")                     # W0001.prev.pdf is taken: a free name
+        store.retire("W0003", "W0001", "x")
+        store.retire("W0004", "W0005", "x")                     # W0005 has nothing: W0004's earlier copy is its own
+    assert {p.name: p.read_text() for p in pdfs.iterdir()} == {
+        "W0001.pdf": "W0001.pdf", "W0001.txt": "W0001.txt", "W0001.prev.pdf": "W0001.prev.pdf",
+        "W0001.prev-W0002.pdf": "W0002.pdf", "W0001.prev-W0002.txt": "W0002.txt",
+        "W0001.prev-W0002-2.pdf": "W0002.prev.pdf", "W0001.prev-W0002-2-p1.png": "W0002.prev-p1.png",
+        "W0001.prev-W0003.pdf": "W0003.pdf", "W0001.prev-W0003-p1.png": "W0003-p1.png",
+        "W0005.prev.pdf": "W0004.prev.pdf"}
+
+
+def test_retrieval_values(run):
+    assert [lit_store.has_file(v) for v in ("ok (script)", "check", "scan", "missing: paywalled", "")] == \
+        [True, True, True, False, False]
+    assert lit_store.carried(["missing: paywalled", "ok (library)"]) == "ok (library)"
+    assert lit_store.carried(["check", "ok (script)"]) == "check"          # the kept paper's file stays
+    assert lit_store.carried(["", "missing: not-found"]) == "missing: not-found"
+    with Store.open(run, "merge") as store:
+        store.write_works({"W0001": {**{c: "" for c in lit_store.WORK_COLUMNS}, "id": "W0001"}})
+        store.set_retrieval("W0001", "scan")
+        assert store.works()["W0001"]["retrieval"] == "scan"
+        with pytest.raises(LitError, match="W0009"):
+            store.set_retrieval("W0009", "scan")

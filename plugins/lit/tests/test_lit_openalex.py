@@ -89,3 +89,16 @@ def test_search_title_and_by_ids_in_batches_of_100(client, net):
     assert len(filters) == 3 and filters[0].count("|") == 99
     lit_openalex.by_dois(client, ["10.1/a", "10.1/b,c"], "abstracts")
     assert net.requests[-1]["params"]["filter"] == "doi:10.1/a"            # a DOI with a comma can't be filtered
+
+
+def test_parse_work_keeps_pdf_urls_and_open_landing_pages():
+    w = oa_work(9, "Widgets", primary_location={"landing_page_url": "https://pub.example.org/a/9",
+                                                "pdf_url": "https://pub.example.org/a/9.pdf", "is_oa": True},
+                locations=[{"landing_page_url": "https://pub.example.org/a/9", "pdf_url": "https://pub.example.org/a/9.pdf",
+                            "is_oa": True},
+                           {"landing_page_url": "https://repo.example.org/item/9", "pdf_url": None, "is_oa": True},
+                           {"landing_page_url": "https://closed.example.org/9", "is_oa": False},
+                           {"pdf_url": "ftp://old.example.org/9.pdf"}])
+    f = lit_openalex.parse_work(w)["fields"]
+    assert f["pdf_urls"] == ["https://pub.example.org/a/9.pdf"]
+    assert f["oa_landing"] == ["https://pub.example.org/a/9", "https://repo.example.org/item/9"]

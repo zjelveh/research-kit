@@ -152,7 +152,7 @@ def clean_url(url: str, params: dict) -> str:
 
 
 def request_hash(method: str, clean: str, body: bytes | None = None) -> str:
-    return hashlib.sha256(f"{method} {clean}\n".encode() + (body or b"")).hexdigest()
+    return hashlib.sha256(lit_paths.utf8_safe(f"{method} {clean}\n").encode() + (body or b"")).hexdigest()
 
 
 def _html(text: str, headers: dict) -> bool:

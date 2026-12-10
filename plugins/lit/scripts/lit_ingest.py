@@ -61,24 +61,52 @@ def ingest_find(store, client, obj: dict) -> None:
     store.add_records([best or web_record(obj, citation)], strand=obj["strand"])
 
 
-def ingest_file(store, client, plan: dict, path: Path) -> str:
-    """Every line of one agent file (inside the run); the first deferral (else the first citation that got no answer)
-    is raised at the end, after the other lines. Returns the file's path relative to the run, the queue's key."""
+def agent_lines(path: Path):
+    """An agent's file, line by line: (line number, text) for each line that isn't blank. Lines end at a newline (or
+    a carriage return), never at U+2028 as str.splitlines() would. A line that isn't UTF-8 is skipped, and counted in
+    one warning at the end, so one bad line doesn't stop the file."""
+    bad = 0
+    for n, raw in enumerate(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n"), 1):
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            bad += 1
+            continue
+        if line.strip():
+            yield n, line
+    if bad:
+        print(f"lit: {path.name}: {bad} line{'' if bad == 1 else 's'} not in UTF-8; skipped", file=sys.stderr)
+
+
+def parse_line(line: str):
+    """A line's JSON, or None when it isn't JSON, nests too deep to read, or holds text that can't be written back as
+    UTF-8 (a lone surrogate escape, \\ud800, would stop lit when the line is hashed or logged)."""
+    try:
+        obj = json.loads(line)
+        json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):                  # UnicodeEncodeError is a ValueError
+        return None
+    return obj
+
+
+def agent_file(store, path: Path) -> tuple[Path, str]:
+    """An agent's file, which must be inside the run: its resolved path, and its path relative to the run."""
     if not path.is_file():
         raise LitError(f"{path}: no such file")
     path, run = path.resolve(), store.run.resolve()
     if not path.is_relative_to(run):
         raise LitError(f"{path} is outside the run folder; agents write their files into {run / 'agents'}")
-    rel = path.relative_to(run).as_posix()
+    return path, path.relative_to(run).as_posix()
+
+
+def ingest_file(store, client, plan: dict, path: Path) -> str:
+    """Every line of one agent file (inside the run); the first deferral (else the first citation that got no answer)
+    is raised at the end, after the other lines. Returns the file's path relative to the run, the queue's key."""
+    path, rel = agent_file(store, path)
     web = {s["id"] for s in plan["strands"] if s["source"] == "web"}
     first = None
-    for n, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):     # not splitlines(): U+2028
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            obj = None
+    for n, line in agent_lines(path):
+        obj = parse_line(line)
         where = f"lit: {path.name}:{n}: "
         if not isinstance(obj, dict) or not isinstance(obj.get("strand"), str):
             print(where + "not a find or status line; skipped", file=sys.stderr)
@@ -87,8 +115,8 @@ def ingest_file(store, client, plan: dict, path: Path) -> str:
             print(where + f"{obj['strand']} is not a web strand in plan.md; skipped", file=sys.stderr)
             continue
         if "status" in obj:
-            if obj["status"] not in STATUS_OUTCOME:
-                print(where + f"status {obj['status']!r} is not found, nothing or not-searched; skipped", file=sys.stderr)
+            if not isinstance(obj["status"], str) or obj["status"] not in STATUS_OUTCOME:
+                print(where + "a status other than found, nothing or not-searched; skipped", file=sys.stderr)
                 continue
             used = obj.get("searches_used")
             store.log_call(service="web", purpose=obj["strand"], outcome=STATUS_OUTCOME[obj["status"]],
@@ -113,6 +141,11 @@ def ingest_file(store, client, plan: dict, path: Path) -> str:
 
 
 def ingest(store, client, plan: dict, path: Path) -> None:
+    """A web strand's file, or a find-copy agents' file (agents/find-<n>.jsonl, lit spec §6.3)."""
+    import lit_find
+    if lit_find.is_find_file(path):
+        lit_find.ingest(store, client, plan, path)
+        return
     try:
         rel = ingest_file(store, client, plan, Path(path))
     except (Deferred, Stopped) as d:

@@ -55,3 +55,11 @@ def test_batch_posts_ids_100_at_a_time(store, net):
                         "abstracts")
     assert [r["source_id"] for r in recs] == ["p1"]
     assert [r["method"] for r in net.requests] == ["POST", "POST"] and len(net.requests[0]["body"]["ids"]) == 100
+
+
+def test_fetch_asks_for_open_access_pdfs(store, net):
+    net.add("api.semanticscholar.org", "/graph/v1/paper/batch",
+            ok([s2_paper("p1", "Widgets", openAccessPdf={"url": "https://s2.example.org/p1.pdf", "status": "GREEN"})]))
+    (r,) = lit_s2.batch(Client(store, lit_paths.settings()), ["DOI:10.1/a"], "fetch", fields=lit_s2.FETCH_FIELDS)
+    assert r["fields"]["oa_pdf"] == "https://s2.example.org/p1.pdf"
+    assert net.requests[0]["params"]["fields"] == lit_s2.FIELDS + ",openAccessPdf"

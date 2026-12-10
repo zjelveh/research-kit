@@ -115,7 +115,7 @@ def test_init_makes_the_run_and_never_overwrites(tmp_path):
     assert lit_cli.main(["init", str(run)]) == 0
     for name in ("plan.md", "known.csv", "selected.txt", "notes.md", ".gitignore", "status.md", "recall.md"):
         assert (run / name).is_file(), name
-    assert (run / "agents").is_dir()
+    assert (run / "agents").is_dir() and (run / "inbox").is_dir()
     assert (run / ".gitignore").read_text().split() == ["responses/", "pdfs/", "inbox/", ".lit.lock"]
     assert lit_plan.read_plan(run / "plan.md")["strands"][0]["source"] == "openalex"
     assert lit_plan.read_known(run / "known.csv") == []

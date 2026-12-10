@@ -23,7 +23,7 @@ from lit_paths import LitError  # noqa: E402
 
 SOURCES = {"openalex": lit_openalex, "crossref": lit_crossref, "s2": lit_s2, "pubmed": lit_pubmed,
            "arxiv": lit_arxiv}
-RESUMERS = {"verify": "lit_verify", "ingest": "lit_ingest", "abstracts": "lit_abstracts"}
+RESUMERS = {"verify": "lit_verify", "ingest": "lit_ingest", "abstracts": "lit_abstracts", "fetch": "lit_fetch"}
 
 
 def run_strand(store, client, strand: dict, state: dict | None = None, found: int = 0) -> int:

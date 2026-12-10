@@ -56,7 +56,7 @@ def test_status(tmp_path):
                  "- W0002: retraction (openalex)", "- W0001: year: openalex R00001 2019, crossref R00002 2020",
                  "- records identified: 4 (crossref 1, openalex 3)", "- duplicates removed: 1", "- papers: 3",
                  "- out of scope: 1 by language, 1 by type, 0 by year", "- selected: 1",
-                 "- retrieved: 0; not retrieved: 1", "(none)"):
+                 "- retrieved: 0; not retrieved: 1 (not tried 1)", "(none)"):
         assert line in lines, line
     assert text.index("### Retractions") < text.index("### Disagreements")
 
@@ -183,3 +183,37 @@ def test_verify_alone_identifies_nothing(tmp_path, net):
     assert lit_cli.main(["verify", str(run)]) == 0
     lines = (run / "status.md").read_text().splitlines()
     assert "- records identified: 0" in lines and "- duplicates removed: 0" in lines and "- papers: 1" in lines
+
+
+def test_retrieval_in_status(tmp_path):
+    run = make_run(tmp_path, selected="W0001\nW0002\nW0003\nW0004\nW0005\n")
+    with Store.open(run, "merge") as store:
+        store.add_records([rec("crossref", f"10.1/{x}", doi=f"10.1/{x}") for x in "abcde"])
+        lit_merge.merge(store)
+        for w, v in (("W0001", "ok (script)"), ("W0002", "check"), ("W0003", "scan"), ("W0004", "missing: paywalled")):
+            store.set_retrieval(w, v)
+        store.log_call(service="web", purpose="find", outcome="deferred", paper="W0004", agent_status="nothing",
+                       count=2, request="a")
+        store.log_call(service="web", purpose="find", outcome="deferred", paper="W0004",
+                       agent_status="not-searched", count=0, request="b")         # the last word counts
+    lines = (run / "status.md").read_text().splitlines()
+    for line in ("- retrieved: 1; not retrieved: 4 (check 1, not tried 1, paywalled 1, scan 1)",
+                 "- W0002: check: check pdfs/W0002.pdf, then `lit confirm <run> W0002 yes` or `no`",
+                 "- W0003: scan: look at pdfs/W0003-p1.png, then `lit confirm <run> W0003 yes` or `no`",
+                 "- agents: 0 found, 0 nothing, 1 not searched (0 searches)", "- not searched: W0004"):
+        assert line in lines, line
+
+
+def test_the_resend_list_holds_only_selected_papers_without_a_file(tmp_path):
+    run = make_run(tmp_path, selected="W0001\nW0002\nW0003\n")
+    with Store.open(run, "merge") as store:
+        store.add_records([rec("crossref", f"10.1/{x}", doi=f"10.1/{x}") for x in "abcd"])
+        lit_merge.merge(store)
+        for w in ("W0001", "W0002", "W0003", "W0004"):
+            store.log_call(service="web", purpose="find", outcome="deferred", paper=w, agent_status="not-searched",
+                           count=0, request=w)
+        store.set_retrieval("W0002", "ok (library)")             # filed since: not resent
+        store.set_retrieval("W0003", "missing: paywalled")
+    lines = (run / "status.md").read_text().splitlines()
+    assert "- agents: 0 found, 0 nothing, 4 not searched (0 searches)" in lines           # W0004: no longer selected
+    assert "- not searched: W0001, W0003" in lines

@@ -142,6 +142,11 @@ def parse_work(w) -> dict | None:
         m = ARXIV_URL_RE.search(u)
         if m and not arxiv:
             arxiv = m.group(1)
+    locs = [loc] + [_dict(x) for x in _list(w.get("locations"))]
+    web = ("http://", "https://")
+    pdf_urls = [u for u in dict.fromkeys(_str(x.get("pdf_url")) for x in locs) if u.startswith(web)]
+    oa_landing = [u for u in dict.fromkeys(_str(x.get("landing_page_url")) for x in locs if x.get("is_oa") is True)
+                  if u.startswith(web)]
     kind = _str(w.get("type"))
     fields = {
         "title": clean_title(w.get("title") or w.get("display_name")),
@@ -160,6 +165,8 @@ def parse_work(w) -> dict | None:
         "version_dois": versions,
         "arxiv": arxiv,
         "preprint": kind == "preprint",
+        "pdf_urls": pdf_urls,
+        "oa_landing": oa_landing,
     }
     return {"source": SERVICE, "source_id": wid,
             "fields": {k: v for k, v in fields.items() if v not in (None, "", [], False)}}

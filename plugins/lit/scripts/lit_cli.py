@@ -22,9 +22,13 @@ USAGE = """usage: lit <command> [args]
   search <run> [strand ...]       run index strands (every one when none is named)
   resume <run>                    run the queued calls that are due
   verify <run>                    resolve and judge known.csv's papers
-  ingest <run> <file>             record a web strand's agent file and resolve its citations
+  ingest <run> <file>             record an agent file: a web strand's (citations) or find-<n>.jsonl (links)
   abstracts <run>                 fill missing abstracts: OpenAlex, PubMed, Crossref, S2
-  status <run>                    rebuild status.md and recall.md; print the OpenAlex budget"""
+  fetch <run>                     download and check free copies of the selected papers
+  inbox <run> [folder] [--apply] [--as <file.pdf>=W0012 ...]
+                                  match the PDFs a person downloaded to the selected papers; file them with --apply
+  confirm <run> W0012 yes|no      settle a file waiting for a person (a check or a scan)
+  status <run>                    rebuild status.md, recall.md and needs_download.md; print the OpenAlex budget"""
 
 
 def cmd_setup(args: list[str]) -> int:
@@ -72,14 +76,24 @@ def cmd_init(args: list[str]) -> int:
 
 def cmd_merge(args: list[str]) -> int:
     import lit_merge
+    import lit_retrieval
     a = _parse("merge", args)
-    return run_on(a.run, "merge", lambda store, client: lit_merge.report(lit_merge.merge(store)), network=False)
+
+    def merge(store, client):
+        lit_retrieval.recover(store)              # what a link or a filing that stopped left, before merge reads
+        lit_merge.report(lit_merge.merge(store))
+    return run_on(a.run, "merge", merge, network=False)
 
 
 def cmd_link(args: list[str]) -> int:
     import lit_merge
+    import lit_retrieval
     a = _parse("link", args, (["--distinct"], {"action": "store_true"}), (["a"], {}), (["b"], {}))
-    return run_on(a.run, "link", lambda store, client: lit_merge.link(store, a.a, a.b, a.distinct), network=False)
+
+    def link(store, client):
+        lit_retrieval.recover(store)
+        lit_merge.link(store, a.a, a.b, a.distinct)
+    return run_on(a.run, "link", link, network=False)
 
 
 def _plan(store):
@@ -117,17 +131,39 @@ def cmd_abstracts(args: list[str]) -> int:
     return run_on(a.run, "abstracts", lambda store, client: lit_abstracts.abstracts(store, client))
 
 
+def cmd_fetch(args: list[str]) -> int:
+    import lit_fetch
+    a = _parse("fetch", args)
+    return run_on(a.run, "fetch", lambda store, client: lit_fetch.fetch(store, client))
+
+
+def cmd_inbox(args: list[str]) -> int:
+    import lit_inbox
+    a = _parse("inbox", args, (["folder"], {"nargs": "?", "type": Path}), (["--apply"], {"action": "store_true"}),
+               (["--as"], {"dest": "pairs", "action": "append", "default": [], "metavar": "<file.pdf>=W0012"}))
+    return run_on(a.run, "inbox", lambda store, client: lit_inbox.inbox(store, a.folder, a.apply, a.pairs),
+                  network=False)
+
+
+def cmd_confirm(args: list[str]) -> int:
+    import lit_inbox
+    a = _parse("confirm", args, (["paper"], {}), (["answer"], {"choices": ("yes", "no")}))
+    return run_on(a.run, "confirm", lambda store, client: lit_inbox.confirm(store, a.paper, a.answer),
+                  network=False)
+
+
 def cmd_status(args: list[str]) -> int:
     import lit_views
     a = _parse("status", args)
     code = run_on(a.run, "status", lambda store, client: lit_views.print_status(store), network=False)
-    print(f"lit: status.md and recall.md rebuilt in {a.run}")
+    print(f"lit: status.md, recall.md and needs_download.md rebuilt in {a.run}")
     return code
 
 
 COMMANDS = {"setup": cmd_setup, "lookup": cmd_lookup, "init": cmd_init, "merge": cmd_merge, "link": cmd_link,
             "search": cmd_search, "resume": cmd_resume, "verify": cmd_verify,
-            "ingest": cmd_ingest, "abstracts": cmd_abstracts,
+            "ingest": cmd_ingest, "abstracts": cmd_abstracts, "fetch": cmd_fetch, "inbox": cmd_inbox,
+            "confirm": cmd_confirm,
             "status": cmd_status}
 
 

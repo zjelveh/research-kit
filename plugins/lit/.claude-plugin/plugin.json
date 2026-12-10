@@ -1,7 +1,7 @@
 {
   "name": "lit",
-  "version": "0.1.1",
-  "description": "Literature search with records: index and web strands, known papers verified, records merged into papers, OpenAlex's limits caught and calls queued; the kit's reference lookup.",
+  "version": "0.2.0",
+  "description": "Literature search, records and retrieval: index and web strands, known papers verified, records merged into papers, OpenAlex's limits caught and calls queued; free copies fetched and checked, agents' links, a library list and an inbox; the kit's reference lookup.",
   "author": {
     "name": "zjelveh"
   },

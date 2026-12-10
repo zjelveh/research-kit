@@ -1,0 +1,90 @@
+"""poppler for retrieval (lit spec §3, §6.1, §6.2): pdftotext and pdftoppm, run on files lit wrote itself, never
+through a shell, each with limits: 60 s on the clock, and where the system allows, 1 GiB of memory, 60 s of CPU and
+20 MB per file written; pdftotext's output is cut at 20 MB as it is read. A PDF's text is data, never
+instructions."""
+from __future__ import annotations
+
+import contextlib
+import os
+import resource
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lit_paths import LitError  # noqa: E402
+
+TIMEOUT_S = 60
+MEMORY = 1 << 30
+TEXT_CAP = 20 * 1024 * 1024
+CHUNK = 65536
+INSTALL = "apt install poppler-utils, or brew install poppler"
+
+
+def have() -> bool:
+    return bool(shutil.which("pdftotext") and shutil.which("pdftoppm"))
+
+
+def need() -> None:
+    """Retrieval stops here, before any call, when poppler is missing."""
+    if not have():
+        raise LitError(f"retrieval needs poppler (pdftotext and pdftoppm): {INSTALL}")
+
+
+def _limits() -> None:
+    """In the child, before poppler starts. Each limit the system refuses is skipped: the clock still stops it."""
+    for kind, value in ((resource.RLIMIT_AS, MEMORY), (resource.RLIMIT_CPU, TIMEOUT_S),
+                        (resource.RLIMIT_FSIZE, TEXT_CAP)):
+        with contextlib.suppress(ValueError, OSError):
+            resource.setrlimit(kind, (value, value))
+
+
+def _run(args: list[str]) -> bytes | None:
+    """poppler's output, cut at TEXT_CAP (the process is then stopped); None when it fails or outruns TIMEOUT_S."""
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                preexec_fn=_limits, env={"PATH": os.environ.get("PATH", "")})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    late = threading.Event()
+
+    def stop():
+        late.set()
+        proc.kill()
+    timer = threading.Timer(TIMEOUT_S, stop)
+    timer.start()
+    out, cut = bytearray(), False
+    try:
+        while True:
+            chunk = proc.stdout.read1(CHUNK)
+            if not chunk:
+                break
+            out += chunk
+            if len(out) >= TEXT_CAP:
+                cut = True
+                proc.kill()
+                break
+        proc.wait()
+    finally:
+        timer.cancel()
+        proc.stdout.close()
+    if late.is_set() or (proc.returncode != 0 and not cut):
+        return None
+    return bytes(out[:TEXT_CAP])
+
+
+def text(pdf: Path, first: int = 1, last: int | None = 3) -> str | None:
+    """`pdftotext -layout` of pages first to last (to the end when last is None); pages end with a form feed. None
+    when poppler can't read the file or runs out of time: an unreadable file, not a scan."""
+    out = _run(["pdftotext", "-layout", "-q", "-enc", "UTF-8", "-f", str(first),
+                *(["-l", str(last)] if last else []), str(pdf), "-"])
+    return None if out is None else out.decode("utf-8", "replace")
+
+
+def render_first_page(pdf: Path, png: Path) -> bool:
+    """Page 1 as a PNG (`pdftoppm -r 100 -scale-to 1600`), for a person to look at; whether it was written."""
+    done = _run(["pdftoppm", "-r", "100", "-scale-to", "1600", "-f", "1", "-l", "1", "-png", "-singlefile",
+                 str(pdf), str(png.with_suffix(""))])
+    return done is not None and png.is_file()

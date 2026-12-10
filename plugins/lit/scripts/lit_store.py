@@ -10,15 +10,17 @@ import contextlib
 import csv
 import fcntl
 import io
+import itertools
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lit_paths import LitError, scrub, secrets  # noqa: E402
+from lit_paths import LitError, scrub, secrets, utf8_safe  # noqa: E402
 import lit_plan  # noqa: E402
 
 OUTCOMES = ("ok", "cached", "rate-limited", "deferred", "paywalled", "blocked", "not-found", "wrong-paper", "error")
@@ -33,6 +35,10 @@ FIELD_NAMES = ("title", "authors", "year", "venue", "type", "doi", "isbn", "edit
 WORK_COLUMNS = ("id", "records", *[c for f in FIELD_NAMES for c in (f, f"{f}_source")],
                 "versions", "possible_versions", "disagree", "retraction", "known", "flags", "retrieval")
 RETIRED_COLUMNS = ("id", "merged_into", "time", "why")
+WITH_FILE = ("ok", "check", "scan")     # retrieval values whose paper has pdfs/<W>.pdf (lit spec §6.1)
+PAPER_FILES = (".pdf", ".txt", "-p1.png")
+BESIDE = PAPER_FILES[1:]                # what goes with a PDF: its text, or a scan's first page
+PAPER_RE = re.compile(r"W\d{4,}")
 DISTINCT_COLUMNS = ("a", "b", "time")
 
 
@@ -53,12 +59,12 @@ def num(wid: str) -> int:
 
 
 def atomic(path: Path, text: str) -> None:
-    """Write whole, then rename."""
+    """Write whole, then rename. A lone surrogate is written as U+FFFD."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
+            fh.write(utf8_safe(text))
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -95,9 +101,10 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 def append_jsonl(path: Path, obj: dict) -> None:
-    """Append one line. A torn last line is first ended with a newline when it is whole JSON, else cut off with a
-    warning, so it never becomes a broken line in the middle of the file. Reads only the file's tail."""
-    line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    """Append one line (a lone surrogate written as U+FFFD). A torn last line is first ended with a newline when it is
+    whole JSON, else cut off with a warning, so it never becomes a broken line in the middle of the file. Reads only
+    the file's tail."""
+    line = utf8_safe(json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
     with path.open("a+b") as fh:
         size = fh.seek(0, 2)
         if size:
@@ -140,6 +147,27 @@ def append_csv(path: Path, columns, row: dict) -> None:
         if new:
             w.writeheader()
         w.writerow(row)
+
+
+def has_file(retrieval: str) -> bool:
+    """Whether a paper's retrieval value says it has a file: ok (...), check or scan; not missing: ... or empty."""
+    return (retrieval or "").split(" ", 1)[0] in WITH_FILE
+
+
+def carried(values: list[str]) -> str:
+    """The retrieval a merged paper keeps, its papers' values in ID order (the kept one first): the first that has a
+    file, since retire() moves the first file into <kept>.pdf; else the first value at all."""
+    return next((v for v in values if has_file(v)), next((v for v in values if v), ""))
+
+
+def free_stem(pdfs: Path, kept: str, old: str | None = None) -> str:
+    """The first name for a set of files (a PDF, its text and page image) set aside beside <kept>'s that no file has:
+    <kept>.prev, then <kept>.prev-<old>, <kept>.prev-<old>-2, ... for a retired paper's set, or <kept>.prev-2,
+    <kept>.prev-3, ... for the kept paper's own earlier files. lit never overwrites a file it set aside."""
+    tag = f"-{old}" if old else ""
+    names = itertools.chain([f"{kept}.prev"] + ([f"{kept}.prev{tag}"] if old else []),
+                            (f"{kept}.prev{tag}-{n}" for n in itertools.count(2)))
+    return next(stem for stem in names if not any((pdfs / f"{stem}{ext}").exists() for ext in PAPER_FILES))
 
 
 def work_key(work: dict) -> str:
@@ -252,16 +280,43 @@ class Store:
         return max((num(w) for w in (*self.works(), *self.retired())), default=0) + 1
 
     def retire(self, old: str, kept: str, why: str) -> None:
-        """Papers only merge, never split: the lower ID is kept, the other retired for good. Its PDF (and text)
-        moves to the kept paper, as <kept>.prev.pdf when the kept one has a file."""
+        """Papers only merge, never split: the lower ID is kept, the other retired for good, and its files go to the
+        kept paper (rehome). retired.csv is written first, so finish_retires() can end moves that stopped part-way."""
         append_csv(self.run / RETIRED, RETIRED_COLUMNS, {"id": old, "merged_into": kept, "time": iso(_now()),
                                                          "why": why})
+        self.rehome(old, kept)
+
+    def rehome(self, old: str, kept: str) -> None:
+        """A retired paper's files moved to the paper it merged into. Its PDF (with its text and a scan's page image)
+        becomes <kept>.pdf when the kept paper has none, else <kept>.prev.pdf, or <kept>.prev-<old>.pdf when that is
+        taken; its own earlier copies (<old>.prev*) take the next free names. No file is ever overwritten. Each set
+        moves its PDF first: a text or page image left behind without its PDF (a move that stopped) is deleted, and
+        lit_retrieval.recover() writes the kept paper's again."""
         pdfs = self.run / "pdfs"
-        for ext in (".pdf", ".txt"):
-            src = pdfs / f"{old}{ext}"
-            if src.exists():
-                dst = pdfs / f"{kept}{ext}"
-                os.replace(src, dst if not dst.exists() else pdfs / f"{kept}.prev{ext}")
+        stems = [old] + sorted({p.name.removesuffix(ext) for p in pdfs.glob(f"{old}.prev*") for ext in PAPER_FILES
+                                if p.name.endswith(ext)})
+        for stem in stems:
+            if not (pdfs / f"{stem}.pdf").exists():
+                for ext in BESIDE:
+                    (pdfs / f"{stem}{ext}").unlink(missing_ok=True)
+                continue
+            to = kept if stem == old and not (pdfs / f"{kept}.pdf").exists() else free_stem(pdfs, kept, old)
+            os.replace(pdfs / f"{stem}.pdf", pdfs / f"{to}.pdf")
+            for ext in BESIDE:
+                if (pdfs / f"{stem}{ext}").exists():
+                    os.replace(pdfs / f"{stem}{ext}", pdfs / f"{to}{ext}")
+                else:
+                    (pdfs / f"{to}{ext}").unlink(missing_ok=True)         # the kept paper's, of no file now
+
+    def finish_retires(self) -> None:
+        """Files a retire() that stopped part-way left under a retired ID, moved on to the paper it now is. Run
+        before merge reads anything, and by lit_retrieval.recover()."""
+        pdfs, retired = self.run / "pdfs", self.retired()
+        if not retired or not pdfs.is_dir():
+            return
+        left = {m.group() for p in pdfs.iterdir() if (m := PAPER_RE.match(p.name))} & set(retired)
+        for old in sorted(left, key=num):
+            self.rehome(old, self.resolve(old, retired))
 
     def resolve(self, wid: str, retired: dict | None = None) -> str:
         """The paper a (possibly retired) ID now is."""
@@ -270,6 +325,15 @@ class Store:
             seen.add(wid)
             wid = retired[wid]["merged_into"]
         return wid
+
+    def set_retrieval(self, wid: str, value: str) -> None:
+        """A paper's retrieval (lit spec §6.1): ok (script), ok (agent link), ok (library), check, scan, or
+        missing: <last outcome>."""
+        rows = self.works()
+        if wid not in rows:
+            raise LitError(f"{wid}: no such paper in works.csv")
+        rows[wid]["retrieval"] = value
+        self.write_works(rows)
 
     def selected(self, warn: bool = True) -> dict[str, int]:
         """selected.txt through retired IDs (with a warning); when two lines name one paper, the higher priority."""

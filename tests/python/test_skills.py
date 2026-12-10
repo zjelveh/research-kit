@@ -365,7 +365,9 @@ def test_readme_and_known_issues_cover_reports():
 def test_kit_lit_hands_searches_to_lit():
     fm, text = frontmatter(SKILLS / "lit" / "SKILL.md")
     assert fm["description"] == ("Use when adding, citing or organizing references, or editing the .bib or map.md, "
-                                 "in a research-kit project; to search for papers, use /lit:search.")
+                                 "in a research-kit project; to search for or retrieve papers, use /lit:search and "
+                                 "/lit:retrieve.")
     assert "`/lit:search`" in text and "notes/lit/searches/<YYYY-MM-DD-topic>/" in text
+    assert "`/lit:retrieve`" in text and "`needs_download.md`" in text
     assert "never edited by hand" in text and "lit@research-kit" in text and "contact_email" in text
     assert "notes/lit/pdfs/<key>.pdf" in text

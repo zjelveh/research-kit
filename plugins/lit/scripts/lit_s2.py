@@ -14,6 +14,7 @@ SERVICE = "s2"
 SEARCH = "https://api.semanticscholar.org/graph/v1/paper/search"
 BATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/batch"
 FIELDS = "paperId,externalIds,title,abstract,year,venue,publicationTypes,authors,url"
+FETCH_FIELDS = FIELDS + ",openAccessPdf"         # fetch's batches (lit spec §6.1); abstracts' keep FIELDS
 LIMIT, MAX, BATCH = 100, 1000, 100
 TYPES = {"JournalArticle": "article", "Review": "review", "Book": "book", "BookSection": "book-chapter",
          "Conference": "conference-paper", "Dataset": "dataset"}
@@ -44,10 +45,10 @@ def fetch_page(client, strand: dict, state: dict | None):
     return [r for r in map(parse_paper, data) if r], nxt, _total(page)
 
 
-def batch(client, ids: list[str], purpose: str) -> list[dict]:
+def batch(client, ids: list[str], purpose: str, fields: str = FIELDS) -> list[dict]:
     out = []
     for i in range(0, len(ids), BATCH):
-        reply = client.call(SERVICE, BATCH_URL, {"fields": FIELDS}, purpose=purpose, method="POST",
+        reply = client.call(SERVICE, BATCH_URL, {"fields": fields}, purpose=purpose, method="POST",
                             body={"ids": ids[i:i + BATCH]}, count=lambda d: sum(1 for p in d if p))
         if reply.found and isinstance(reply.data, list):
             out += [r for r in map(parse_paper, reply.data) if r]
@@ -91,5 +92,6 @@ def parse_paper(p) -> dict | None:
         "s2": pid,
         "abstract": clean_abstract(p.get("abstract")),
         "url": _str(p.get("url")),
+        "oa_pdf": _str(_dict(p.get("openAccessPdf")).get("url")),
     }
     return {"source": SERVICE, "source_id": pid, "fields": {k: v for k, v in fields.items() if v not in (None, "", [])}}
