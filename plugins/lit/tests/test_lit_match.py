@@ -1,7 +1,13 @@
 """The matching rules lit adds to the lookup's (lit spec §5.2-§5.4): the citation rule, names, titles, abstracts."""
+import ast
+from pathlib import Path
+
 import pytest
 
+import lit_fetch
 import lit_match
+import lit_merge
+import lit_verify
 from lit_match import citation_verdict
 
 FIELDS = {"title": "Widgets in Small Towns: A Field Study", "authors": ["Jane Doe", "Rob Roe"], "year": 2019}
@@ -75,3 +81,37 @@ def test_the_citation_rule_needs_80_percent_of_the_title_words(citation, passes)
 ])
 def test_stopwords_are_not_title_words_in_the_citation_rule(title, citation, expected):
     assert citation_verdict(citation, {"title": title, "authors": ["Jane Doe"], "year": 2019}) == expected
+
+
+# -- a DOI answered with another DOI: one rule for verify and the lookup (lit spec §5.3, §7.1) -------------------------
+@pytest.mark.parametrize("raw", ["10.1234/AB.1", "https://doi.org/10.1234/ab.1", "https://www.doi.org/10.1234/ab.1",
+                                 "https://dx.doi.org/10.1234/AB.1", "doi.org/10.1234/ab.1", "doi:10.1234/ab.1",
+                                 "DOI: 10.1234/ab.1", "10.1234%2Fab.1", " 10.1234/ab.1 "])
+def test_a_doi_is_normalised_the_same_way_on_both_sides(raw):
+    assert lit_match.norm_doi(raw) == "10.1234/ab.1"
+    assert lit_match.answers({"doi": raw}, "https://doi.org/10.1234/AB.1")
+    assert lit_match.answers({"doi": "10.1234/ab.1"}, raw)
+
+
+def test_a_record_answers_by_its_doi_a_version_doi_or_an_arxiv_dois_id():
+    answers = lit_match.answers
+    assert answers({"doi": "10.1/p", "version_dois": ["10.1/x"]}, "10.1/X")
+    assert answers({"doi": "10.1/p", "version_dois": ["https://doi.org/10.1/X"]}, "doi:10.1/x")
+    assert not answers({"doi": "10.1/p", "version_dois": ["10.1/y"]}, "10.1/x")
+    arxiv = "https://doi.org/10.48550/arXiv.2210.12345"
+    assert answers({"doi": "10.1/pub", "arxiv": "2210.12345v2"}, arxiv)
+    assert answers({"doi": "10.1/pub", "arxiv": "arXiv:2210.12345"}, "10.48550/ARXIV.2210.12345")
+    assert not answers({"doi": "10.1/pub", "arxiv": "2210.99999"}, arxiv)
+    assert not answers({"doi": "10.1/pub"}, arxiv)
+    assert not answers({"doi": "10.1/pub", "arxiv": "2210.12345"}, "10.1/x")     # an arXiv id answers an arXiv DOI only
+    assert not answers({}, "10.1/x") and not answers({"doi": "10.1/x"}, "")
+
+
+def test_one_rule_shared_by_verify_merge_and_fetch():
+    assert lit_verify.answers is lit_match.answers
+    assert lit_merge.arxiv_key is lit_match.arxiv_key and lit_fetch.arxiv_key is lit_match.arxiv_key
+    assert lit_match.ARXIV_DOI == "10.48550/arxiv."
+    tree = ast.parse(Path(lit_match.__file__).read_text(encoding="utf-8"))
+    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | \
+        {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+    assert not [m for m in imported if m.startswith("lit")], imported             # lit_match imports no lit module

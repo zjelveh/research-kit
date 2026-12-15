@@ -25,8 +25,8 @@ import lit_merge  # noqa: E402
 import lit_openalex  # noqa: E402
 import lit_plan  # noqa: E402
 from lit_http import Deferred, Stopped  # noqa: E402
-from lit_match import (CITATION_YEAR_RE, RANK, SUFFIXES, as_work, citation_verdict, fold, judge,  # noqa: E402
-                       surname, title_in_citation)
+from lit_match import (CITATION_YEAR_RE, RANK, SUFFIXES, answers, as_work, citation_verdict, fold,  # noqa: E402
+                       judge, surname, title_in_citation)
 
 VERDICTS = ("verified", "partial", "mismatch", "not found", "deferred", "failed")
 BY_DOI = "judged by DOI, author and year (the row has no title)"
@@ -137,8 +137,8 @@ def by_author_and_year(row: dict, fields: dict) -> tuple[str, list[str]]:
 def steps(client, row: dict):
     """(how, candidates, the record OpenAlex answered the row's DOI with when it carries another DOI) for each step in
     order; lazy, so a step that resolves the row ends its calls. OpenAlex can merge a work with another (a book with a
-    review of it): a record whose DOI isn't the row's, nor one of its version DOIs, isn't the row's DOI record, and
-    Crossref's record of the row's DOI, if any, stands in for it."""
+    review of it): a record that doesn't answer for the row's DOI (lit_match.answers, shared with the lookup) isn't
+    the row's DOI record, and Crossref's record of the row's DOI, if any, stands in for it."""
     if row["doi"]:
         rec, other = lit_openalex.by_doi(client, row["doi"], "verify", strict=True), None
         if rec and rec["fields"].get("doi") and not answers(rec["fields"], row["doi"]):
@@ -147,20 +147,6 @@ def steps(client, row: dict):
     yield "crossref", lit_crossref.bibliographic(client, row["citation"] or row["title"], "verify", strict=True), None
     yield "openalex", lit_openalex.search_title(client, row["title"] or row["citation"][:300], "verify",
                                                 strict=True), None
-
-
-ARXIV_DOI = "10.48550/arxiv."
-
-
-def answers(fields: dict, doi: str) -> bool:
-    """Whether a record answers for this DOI: its own DOI, one of its version DOIs (compared in lower case), or, for
-    an arXiv DOI (10.48550/arxiv.<id>), its arXiv id: OpenAlex answers a preprint's DOI with its published version,
-    and Crossref holds no arXiv DOIs to check it against."""
-    doi = doi.lower()
-    if doi in {str(d).lower() for d in [fields.get("doi"), *(fields.get("version_dois") or [])] if d}:
-        return True
-    return doi.startswith(ARXIV_DOI) and bool(fields.get("arxiv")) and \
-        lit_merge.arxiv_key(fields["arxiv"]) == lit_merge.arxiv_key(doi.removeprefix(ARXIV_DOI))
 
 
 def known_record(row: dict, verdict: str, differs: list[str], rec_id: str | None, how, cand,

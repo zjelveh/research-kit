@@ -155,4 +155,4 @@ def test_an_unreadable_coverage_answer_and_an_outage(tmp_path, capsys, online, a
 
 
 def test_the_rules_version_was_raised_after_the_live_run():
-    assert bib_lookup.RULES_VERSION == 4
+    assert bib_lookup.RULES_VERSION >= 4

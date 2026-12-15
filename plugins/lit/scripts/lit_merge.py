@@ -11,14 +11,13 @@ link it is listed in status.md. A record carrying update-to (a retraction or cor
 with its own DOI. Records of source known or web join only through a known key."""
 from __future__ import annotations
 
-import re
 import sys
 from collections import Counter, defaultdict
 from itertools import combinations
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lit_match import _venue_key, norm_title, surname, title_words  # noqa: E402
+from lit_match import _venue_key, arxiv_key, norm_title, surname, title_words  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 from lit_store import FIELD_NAMES, WORK_COLUMNS, carried, num  # noqa: E402
 
@@ -34,12 +33,6 @@ def is_notice(r: dict) -> bool:
 
 def rid_num(rid: str) -> int:
     return int(rid[1:])
-
-
-def arxiv_key(raw) -> str:
-    """An arXiv id as the same-paper rule compares it: lower case, without `arXiv:` or a version (v2); an old-style
-    id keeps its slash (hep-th/9901001)."""
-    return re.sub(r"v\d+$", "", str(raw or "").strip().lower().removeprefix("arxiv:"))
 
 
 def title_mark(r: dict) -> tuple | None:

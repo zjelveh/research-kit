@@ -264,6 +264,22 @@ def test_lit_runs_the_lookup_with_its_timeout():
     assert '"${CLAUDE_PLUGIN_ROOT}/bin/kit" which referee-checklist' in learn
 
 
+def test_the_lookup_names_crossref_for_a_doi_answered_with_another_doi():
+    """lit spec §7.1: Crossref sees the DOI of an entry OpenAlex answered with another DOI's record."""
+    text = (SKILLS / "lit" / "SKILL.md").read_text()
+    assert "`api.crossref.org`" in text and "as `mailto` to OpenAlex and Crossref" in text
+    assert "looks the cited entries up in OpenAlex and arXiv, and asks Crossref for a DOI that OpenAlex answers with " \
+        "another DOI's record" in text
+    issues = (KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
+    assert "Crossref" in next(x for x in issues.splitlines() if x.startswith("- **Visibility.**"))
+    check_bib = (SCRIPTS / "check_bib.py").read_text()
+    assert "Crossref" in check_bib.split('"""')[1]
+    assert re.search(r'"--lookup", action="store_true",\s*help="[^"]*Crossref', check_bib)
+    readme = (KIT / "README.md").read_text().splitlines()
+    assert "Crossref" in next(x for x in readme if "`check_bib.py --lookup` also checks each cited entry" in x)
+    assert "Crossref" in next(x for x in readme if x.startswith("| `/kit:lit` |"))
+
+
 def test_research_desk_credit_and_licence_ship_with_the_plugin():
     import json
     lic = KIT / "plugins" / "kit" / "licenses" / "research-desk"

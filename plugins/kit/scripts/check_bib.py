@@ -3,10 +3,11 @@
 (spec §5.3). The manuscript is the paper's lint globs plus everything they \\input or \\include; its .bib
 files are the ones it names (\\bibliography, \\addbibresource), else those beside its files.
 
---lookup also looks the cited entries up in OpenAlex and arXiv, through the lit plugin's `lit lookup` (lit spec §7;
-references spec §3), on demand only: it needs the network, which nothing else here does. --refresh [KEY ...]
-ignores the lookup's cache (for every entry, or those keys), --skip KEY leaves an entry out of it, --list-uncited
-lists the entries nothing cites, and -v also prints verified entries that carry a note.
+--lookup also looks the cited entries up in OpenAlex and arXiv, and in Crossref an entry's DOI that OpenAlex answers
+with another DOI's record, through the lit plugin's `lit lookup` (lit spec §7, §7.1; references spec §3), on demand
+only: it needs the network, which nothing else here does. --refresh [KEY ...] ignores the lookup's cache (for every
+entry, or those keys), --skip KEY leaves an entry out of it, --list-uncited lists the entries nothing cites, and -v
+also prints verified entries that carry a note.
 
 Exit: 0 ok; 1 missing keys, or (with --lookup) a cited entry whose DOI or arXiv id leads to another record, or
 a cited article in a journal OpenAlex knows that is a mismatch or not found; 2 error, or a lookup that couldn't
@@ -217,7 +218,9 @@ def run_lit(lit_dir: Path, payload: dict) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--project", type=Path, default=Path.cwd())
-    ap.add_argument("--lookup", action="store_true", help="also look the cited entries up in OpenAlex and arXiv")
+    ap.add_argument("--lookup", action="store_true",
+                    help="also look the cited entries up in OpenAlex and arXiv, and in Crossref an entry's DOI "
+                         "that OpenAlex answers with another DOI's record")
     ap.add_argument("--refresh", nargs="*", metavar="KEY", help="with --lookup: ignore the cache (for these keys)")
     ap.add_argument("--skip", action="extend", nargs="+", default=[], metavar="KEY",
                     help="with --lookup: never look this entry up")

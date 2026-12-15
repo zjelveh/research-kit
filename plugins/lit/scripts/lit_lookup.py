@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Look up the .bib entries a manuscript cites in OpenAlex and arXiv, for the kit's `check_bib.py --lookup`
-(references spec §3), which runs `lit lookup` with one JSON object on stdin (lit spec §7). It reports; it never
-edits a .bib. `verified` means an index agrees on the title, the first author and the year, not that the source
-was retrieved and read.
+"""Look up the .bib entries a manuscript cites in OpenAlex and arXiv, and in Crossref an entry's DOI that OpenAlex
+answers with another DOI's record, for the kit's `check_bib.py --lookup` (references spec §3), which runs `lit lookup`
+with one JSON object on stdin (lit spec §7). It reports; it never edits a .bib. `verified` means an index agrees on the
+title, the first author and the year, not that the source was retrieved and read.
 
 Adapted from Research Desk's servers/reference_lookup/server.py (github.com/najikay/claude-research-skills,
 commit 38a618d), Copyright 2026 Naji Kayal, licensed under the Apache License 2.0
@@ -16,9 +16,13 @@ commit 38a618d), Copyright 2026 Naji Kayal, licensed under the Apache License 2.
   the kit's user agent; OPENALEX_API_KEY and KIT_NO_NETWORK;
 - moved to lit (lit spec §7): the matching rules into lit_match.py; the cache under lit's cache folder, copied once
   from the kit's; the user agent research-kit-lit/<version>; OpenAlex's 429s through lit_limits; the contact email
-  as mailto when set; the stdin contract.
+  as mailto when set; the stdin contract;
+- added in lit (lit spec §7.1): a DOI's record that doesn't answer for the entry's DOI (a merged record, by lit_match's
+  shared rule) is never judged or taken from a search; Crossref's record of the DOI stands in for it (an arXiv DOI's
+  goes to the arXiv id step instead, and its record stays in the searches).
 
-Nothing from the draft is sent: only an entry's DOI, arXiv id, title and year, and a cited venue's name.
+Nothing from the draft is sent: only an entry's DOI, arXiv id, title and year, and a cited venue's name; Crossref
+sees only the DOI of an entry that OpenAlex answered with another DOI's record, and contact_email as mailto when set.
 """
 from __future__ import annotations
 
@@ -41,26 +45,33 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lit_match import (RANK, _balanced, _dict, _text, _venue_key, delatex, fold, institutional,  # noqa: E402,F401
-                       judge, record_of, split_names, title_similarity, titles_agree, year_of)
+from lit_match import (ARXIV_DOI, RANK, _balanced, _dict, _text, _venue_key, answers, arxiv_key,  # noqa: E402,F401
+                       as_work, delatex, fold, institutional, judge, norm_doi, record_of, split_names, title_similarity,
+                       titles_agree, year_of)
+import lit_crossref  # noqa: E402
 import lit_limits  # noqa: E402
+import lit_openalex  # noqa: E402
 from lit_paths import LitError, cache_dir as lit_cache_dir, settings, user_agent as lit_user_agent  # noqa: E402
 
-OPENALEX_HOST, ARXIV_HOST = "api.openalex.org", "export.arxiv.org"
+OPENALEX_HOST, CROSSREF_HOST, ARXIV_HOST = "api.openalex.org", "api.crossref.org", "export.arxiv.org"
 OPENALEX = f"https://{OPENALEX_HOST}/works"
 SOURCES = f"https://{OPENALEX_HOST}/sources"
+CROSSREF = f"https://{CROSSREF_HOST}/works"
 ARXIV = f"https://{ARXIV_HOST}/api/query"
 FIELDS = "id,title,doi,publication_year,authorships,primary_location"
+DOI_FIELDS = f"{FIELDS},locations"   # the DOI step's: a record's locations hold its version DOIs and its arXiv id
 SOURCE_FIELDS = "id,display_name,abbreviated_title,alternate_titles,type"
 SOURCE_TYPES = {"journal", "conference"}  # a source of another type (a newspaper is "other") is not a known venue
-PAUSE_S = {OPENALEX_HOST: 0.25, ARXIV_HOST: 3.0}  # OpenAlex's polite spacing; arXiv asks for one call per 3 s
+PAUSE_S = {OPENALEX_HOST: 0.25, CROSSREF_HOST: 0.2,  # OpenAlex's polite spacing; Crossref by DOI as lit_http's
+           ARXIV_HOST: 3.0}                          # crossref-doi; arXiv asks for one call per 3 s
 REQUEST_TIMEOUT_S = 10
 BACKOFF_S = (2.0, 5.0)        # the waits before the two retries of a 429 or 5xx (a network error: the first, once)
 FAILS_DOWN = 2                # failed requests in a row after which a host isn't asked again in the run
 BUDGET_FREE = "OpenAlex's free daily budget for this network is used up (it resets at midnight UTC)"
 BUDGET_KEY = "OpenAlex's daily budget for OPENALEX_API_KEY is used up (it resets at midnight UTC)"
 KEY_HELP = "https://help.openalex.org/api/authentication/"
-RULES_VERSION = 4             # raise whenever judge() or the verdicts change: older cache files are then ignored
+RULES_VERSION = 5             # raise whenever judge() or the verdicts change: older cache files are then ignored
+SOURCES_VERSION = 4           # the venue and coverage lookups' (sources/): raise only when those change
 KEEP_DAYS = {"verified": 180, "partial": 180, "mismatch": 180, "not found": 14, "not confirmed": 14,
              "known": 180, "unknown": 14,        # a venue's source lookup
              "covered": 180, "uncovered": 14}    # a venue's works with a DOI in a year: some, or none
@@ -114,7 +125,7 @@ def fetch(url: str, params: dict[str, str], headers: dict[str, str]) -> tuple[in
     full = f"{url}?{urllib.parse.urlencode(params)}" if params else url
     try:
         req = urllib.request.Request(full, headers=headers)
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as r:  # noqa: S310 - https to two known hosts
+        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as r:  # noqa: S310 - https to three known hosts
             return Response(r.status, r.read().decode("utf-8", errors="replace"), dict(getattr(r, "headers", {})))
     except urllib.error.HTTPError as e:
         try:
@@ -364,13 +375,18 @@ def same_venue(venue: str, source: dict) -> bool:
 # -- the cache -----------------------------------------------------------------------------------------------------
 class Cache:
     """One JSON file per entry, <sha[:2]>/<sha>.json, written atomically; a venue's source lookup under sources/.
-    A file from another rules version, past its days, or unreadable is ignored (and replaced by the next put)."""
+    A file from another rules version (RULES_VERSION, or SOURCES_VERSION under sources/), past its days, or
+    unreadable is ignored (and replaced by the next put)."""
 
     def __init__(self, root: Path):
         self.root, self.broken = root, False
 
     def _path(self, digest: str, sub: str = "") -> Path:
         return (self.root / sub if sub else self.root) / digest[:2] / f"{digest}.json"
+
+    @staticmethod
+    def version(sub: str = "") -> int:
+        return SOURCES_VERSION if sub == "sources" else RULES_VERSION
 
     def get(self, digest: str, sub: str = "") -> dict | None:
         try:
@@ -379,7 +395,7 @@ class Cache:
         except (OSError, ValueError, KeyError, TypeError):
             return None
         keep = KEEP_DAYS.get(data.get("verdict")) if isinstance(data, dict) else None
-        if data.get("version") != RULES_VERSION or keep is None or when.tzinfo is None:
+        if data.get("version") != self.version(sub) or keep is None or when.tzinfo is None:
             return None
         return data if _now() - when <= timedelta(days=keep) else None
 
@@ -393,7 +409,7 @@ class Cache:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{digest[:12]}.", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({**data, "version": RULES_VERSION, "date": _now().isoformat()}, fh, ensure_ascii=False)
+                json.dump({**data, "version": self.version(sub), "date": _now().isoformat()}, fh, ensure_ascii=False)
             os.replace(tmp, path)
             tmp = None
         except OSError as e:
@@ -421,7 +437,7 @@ class Session:
         self.source_ids: dict[str, str] = {}     # folded venue -> its OpenAlex source id
         self.coverage: dict[str, bool | str] = {}
         self.agent = user_agent()
-        self.mailto = settings()["contact_email"] or None     # sent to OpenAlex only when the user set it
+        self.mailto = settings()["contact_email"] or None     # sent to OpenAlex and Crossref only when set
         self.burst_waited = 0.0                                # a run's burst waits, at most lit_limits.BURST_CAP_S
         self.state_warned = False
 
@@ -448,7 +464,7 @@ class Session:
         params = dict(params)
         if host == OPENALEX_HOST and key:
             params["api_key"] = key
-        if host == OPENALEX_HOST and self.mailto:
+        if host in (OPENALEX_HOST, CROSSREF_HOST) and self.mailto:
             params["mailto"] = self.mailto
         headers = {"User-Agent": self.agent, "Accept": "application/json, application/atom+xml"}
         attempt = 0
@@ -502,12 +518,44 @@ class Session:
             return f"{host} unreachable", True
         return f"{host} answered HTTP {status}", False
 
+    def crossref(self, doi: str) -> tuple[dict | None, tuple[str, bool] | None]:
+        """Crossref's record of the entry's DOI, as a work judge() reads, for a DOI OpenAlex answered with another
+        DOI's record (lit spec §7.1): (work, None); (None, None) when there is none (a 404, or an answer without a
+        title, without a DOI, or unreadable); (None, (why, whether Crossref couldn't be reached)) when the call
+        failed. Crossref that couldn't be reached isn't asked again in the run."""
+        status, body = self.get(f"{CROSSREF}/{doi_path(doi)}", {})
+        if status == 404:
+            return None, None
+        if status != 200:
+            why, reached = self.failure(CROSSREF_HOST, status)
+            if reached:
+                self.down.setdefault(CROSSREF_HOST, why)
+            return None, (why, reached)
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        rec = lit_crossref.parse_item(data.get("message") if isinstance(data, dict) else None)
+        if rec is None or not rec["fields"].get("title"):
+            return None, None
+        return as_work(rec["fields"]), None
+
     def verify(self, ref: dict) -> dict:
         """Every applicable step in turn (spec §3.2); every candidate judged, the best kept; stop at the first
-        `verified`."""
+        `verified`. A DOI's OpenAlex record that doesn't answer for the entry's DOI (lit_match.answers: OpenAlex merged
+        another work in) is never judged, nor taken from a title search: Crossref's record of the DOI stands in, and
+        with none the other steps decide; when Crossref can't be asked, only the arXiv id step can still verify. An
+        arXiv DOI goes to the arXiv id step instead, and its record, typically the published version, stays in the
+        title searches (lit spec §7.1)."""
+        doi = norm_doi(ref.get("doi"))
+        derived = doi.startswith(ARXIV_DOI) and not ref.get("arxiv")
+        if derived:                               # Crossref holds no arXiv DOIs: the arXiv id step decides
+            ref = {**ref, "arxiv": arxiv_key(doi.removeprefix(ARXIV_DOI))}
+        doi_id = doi.startswith(ARXIV_DOI) and bool(ref.get("arxiv")) and \
+            arxiv_key(ref["arxiv"]) == arxiv_key(doi.removeprefix(ARXIV_DOI))   # the arXiv step asks the DOI's own id
         steps = []
         if ref.get("doi"):
-            steps.append(("doi", f"{OPENALEX}/https://doi.org/{doi_path(ref['doi'])}", {"select": FIELDS}))
+            steps.append(("doi", f"{OPENALEX}/https://doi.org/{doi_path(ref['doi'])}", {"select": DOI_FIELDS}))
         if ref.get("arxiv"):
             steps.append(("arxiv", ARXIV, {"id_list": ref["arxiv"], "max_results": "1"}))
         if ref.get("title"):
@@ -515,17 +563,25 @@ class Session:
             if ref.get("year"):
                 steps.append(("title+year", OPENALEX, {"search": ref["title"], "filter": f"publication_year:{ref['year']}",
                                                        "select": FIELDS, "per-page": "5"}))
-            if ref.get("arxiv") or "arxiv.org" in (ref.get("url") or "") or ref["kind"] == "misc":
+            if (ref.get("arxiv") and not derived) or "arxiv.org" in (ref.get("url") or "") or ref["kind"] == "misc":
                 query = 'ti:"' + re.sub(r'["\\]', " ", ref["title"]) + '"'
                 steps.append(("arxiv-title", ARXIV, {"search_query": query, "max_results": "5"}))
         if not steps:
             return {"verdict": "unchecked", "why": "no title, DOI or arXiv id"}
         best, failed, other, unknown, renamed = None, [], None, [], None
+        answered = merged = None          # the DOI OpenAlex answered the entry's with, and that record's OpenAlex id
+        stood_in = no_record = False      # Crossref's record stood in for it, or Crossref had none
+        no_arxiv = False                  # arXiv has no record of the id of an arXiv DOI answered so
+        cr_failed = False                 # Crossref couldn't be asked: only the arXiv id step runs on
         for how, url, params in steps:
+            if cr_failed and how != "arxiv":     # a DOI never checked against a record isn't verified by a search
+                continue
             host = urllib.parse.urlparse(url).hostname
             status, body = self.get(url, params)
             if status == 404 or (status == 200 and how == "arxiv" and not parse_arxiv(body)):
-                if how in ("doi", "arxiv"):
+                if how == "arxiv" and doi_id and answered:
+                    no_arxiv = True
+                elif how in ("doi", "arxiv"):
                     unknown.append(how)
                 continue
             if status != 200:
@@ -543,6 +599,24 @@ class Session:
                     continue
                 results = data.get("results")
                 cands = results if isinstance(results, list) else [data] if data.get("title") else []
+                rec = lit_openalex.parse_work(data) if how == "doi" else None
+                if rec and rec["fields"].get("doi") and not answers(rec["fields"], ref["doi"]):
+                    answered = rec["fields"]["doi"]
+                    if doi.startswith(ARXIV_DOI):    # typically the published version: left to the searches
+                        continue
+                    merged = rec["fields"].get("openalex", "").lower()
+                    work, failure = self.crossref(ref["doi"])
+                    if failure:                      # the searches are skipped; the arXiv id step still runs
+                        failed.append(failure)
+                        cr_failed = True
+                        continue
+                    if work is None:
+                        no_record = True
+                        continue
+                    cands, stood_in = [work], True
+                elif how != "doi" and merged:        # the record OpenAlex answered the DOI with is never taken
+                    cands = [c for c in cands if not isinstance(c, dict)
+                             or _text(c.get("id")).strip().rstrip("/").rsplit("/", 1)[-1].lower() != merged]
             judged = [j for j in (judge(ref, c, how) for c in cands if isinstance(c, dict)) if j is not None]
             if how in ("doi", "arxiv") and judged and all(j["verdict"] == "another work" for j in judged):
                 other = (f"its {'DOI' if how == 'doi' else 'arXiv id'} leads to another work: "
@@ -559,7 +633,8 @@ class Session:
             outage = next((why for why, reached in failed if reached), None)
             return {"verdict": "unchecked", "why": outage or failed[0][0], "outage": outage}
         res = {"verdict": "miss", "reasons": [], "notes": [], "record": None, "by": None,
-               "doi_unknown": "doi" in unknown, "other": other}
+               "doi_unknown": "doi" in unknown, "answered_doi": answered if no_record or no_arxiv else None,
+               "other": other}
         if best is None:
             return res
         res.update(verdict=best["verdict"], reasons=list(best["reasons"]), notes=list(best["notes"]),
@@ -569,12 +644,18 @@ class Session:
         elif renamed and best is not renamed:      # a search's record agrees, but the identifier's is the citation's
             res.update(verdict="partial", reasons=[], notes=list(renamed["notes"]), record=renamed["record"],
                        by=renamed["by"])
-        elif unknown:
-            what = "the DOI is not in OpenAlex" if unknown[0] == "doi" else "the arXiv id is not in arXiv"
+        elif no_record or unknown:
+            if no_record:
+                what = f"OpenAlex answered the DOI with another DOI ({answered}), and Crossref has no record of it"
+            else:
+                what = "the DOI is not in OpenAlex" if unknown[0] == "doi" else "the arXiv id is not in arXiv"
             how = "title" if "title" in best["by"] else {"doi": "DOI", "arxiv": "arXiv id"}[best["by"]]
             res["notes"].insert(0, f"{what}; matched by {how} instead")
             if res["verdict"] == "verified":
                 res["verdict"] = "partial"
+        if stood_in and res["by"] == "doi":      # after the best is chosen, so _rank isn't changed by it
+            res["notes"].insert(0, f"OpenAlex answered the DOI with another DOI ({answered}); "
+                                   "judged on Crossref's record")
         return res
 
     def venue_known(self, venue: str) -> bool | str | None:
@@ -651,7 +732,20 @@ class Session:
     def classify(self, ref: dict, res: dict) -> dict:
         """A miss is `not found` only where the index should hold the entry: an article, inproceedings or
         conference paper in a venue OpenAlex knows (or one whose DOI leads to another work); otherwise
-        `not confirmed`, with the reason (spec §3.4)."""
+        `not confirmed`, with the reason (spec §3.4). A miss whose DOI OpenAlex answered with another DOI's record,
+        and that Crossref (or for an arXiv DOI, arXiv) has no record of, gives that as its reason (lit spec §7.1)."""
+        out = self._classify(ref, res)
+        if res.get("answered_doi") and not res.get("other") and out["verdict"] in MISSES:
+            if norm_doi(ref["doi"]).startswith(ARXIV_DOI):
+                what = (f"OpenAlex answered the arXiv DOI with another DOI ({res['answered_doi']}), and arXiv has no "
+                        "record of the id")
+            else:
+                what = (f"OpenAlex answered the DOI with another DOI ({res['answered_doi']}), and Crossref has no "
+                        "record of it")
+            out = {**out, "why": f"{what}; open https://doi.org/{ref['doi']}"}
+        return out
+
+    def _classify(self, ref: dict, res: dict) -> dict:
         kind, venue = ref["kind"], ref.get("venue")
         if res.get("other"):
             return {**res, "verdict": "not found", "why": res["other"]}

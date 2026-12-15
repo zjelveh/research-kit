@@ -60,7 +60,7 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - **Languages.** Non-English titles match less well.
 - **Two readers of the `.bib`.** `check_bib.py` finds keys with a simple pattern and the lookup with a fuller parser; an entry the first reads but the second can't parse shows as `unchecked: <key>: could not read the entry`.
 - **Stale verdicts.** Cached verdicts last up to 180 days, so a record corrected upstream needs `--refresh`.
-- **Visibility.** OpenAlex and arXiv see the machine's IP address alongside the list of titles, which together describe the paper's topic. Nothing from the draft is sent, and private entries (`@unpublished`, a mimeo, a draft) are never looked up.
+- **Visibility.** OpenAlex and arXiv see the machine's IP address alongside the list of titles, which together describe the paper's topic. Crossref sees the DOI of an entry that OpenAlex answers with another DOI's record (a book merged with a review of it), since Crossref's record of that DOI is judged instead, and lit's `contact_email` when it is set. Nothing from the draft is sent, and private entries (`@unpublished`, a mimeo, a draft) are never looked up.
 - **OpenAlex's daily budget.** Without a key, OpenAlex gives a small free budget a day, shared by everyone on the same network address (a university's network shares one). When it runs out, the lookup stops asking, names it, and exits 2; the cache keeps what finished. A free key of your own (help.openalex.org/api/authentication), set as `OPENALEX_API_KEY` in the environment, has its own budget.
 
 ## Reports (`check_report.py`)

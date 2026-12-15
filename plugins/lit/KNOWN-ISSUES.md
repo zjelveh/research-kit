@@ -110,6 +110,6 @@
 ## The reference lookup
 
 - **Its cache** is `~/.cache/lit/bib_lookup` (`LIT_CACHE_DIR`), copied once from the kit's old cache when lit's is empty.
-- **The contact email**, when set in lit's settings, goes to OpenAlex as `mailto` on the lookup's calls too.
-- **A DOI answered with another DOI** isn't caught by the lookup: it judges whatever OpenAlex returns for an entry's DOI, so a book whose DOI OpenAlex answers with a merged review (another DOI, the same title and first author) can be `verified`, and the title search finds the same merged record. `lit verify` checks the DOI and asks Crossref (lit 0.1.1); the lookup is unchanged, since it doesn't ask OpenAlex for the version DOIs that tell a preprint's answer from a wrong one.
+- **The contact email**, when set in lit's settings, goes to OpenAlex and Crossref as `mailto` on the lookup's calls too.
+- **DataCite DOIs** (Zenodo, figshare, OSF and the like) aren't in Crossref. When OpenAlex answers one with another DOI's record, the lookup asks Crossref for it, gets a 404, and leaves the entry to the title search, so a correct entry is `partial` at best ("…and Crossref has no record of it; matched by title instead"), and one the title search misses says to open the DOI. arXiv DOIs (`10.48550/arxiv.<id>`) are DataCite's too: they never go to Crossref, and the arXiv step decides.
 - **A crash inside lit** (a broken install, a bug) exits 2 with one line, `check_bib: ERROR: the lookup failed: <type>: <message>`, never 1, which means a cited entry is wrong. A folder lit can't read (`LIT_HOME`, the plugin cache) counts as not there.

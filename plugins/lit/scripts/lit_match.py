@@ -12,6 +12,7 @@ import difflib
 import html
 import re
 import unicodedata
+import urllib.parse
 
 SUBTITLE = "subtitle differs"
 INSTITUTIONAL = "institutional author, not compared"
@@ -422,3 +423,35 @@ def inverted_to_text(index) -> str:
         return ""
     placed = sorted((p, w) for w, ps in index.items() if isinstance(ps, list) for p in ps if isinstance(p, int))
     return " ".join(w for _, w in placed)
+
+
+# -- a DOI answered with another DOI (lit spec §5.3, §7.1): one rule for verify and the lookup -----------------------
+ARXIV_DOI = "10.48550/arxiv."
+DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:www\.|dx\.)?doi\.org/|doi\.org/|doi:)", re.I)
+
+
+def norm_doi(doi) -> str:
+    """A DOI as answers() compares it: a https://(www.|dx.)doi.org/, doi.org/ or doi: prefix stripped, percent-encoding
+    unquoted, lower case. One function for both sides."""
+    return urllib.parse.unquote(DOI_PREFIX_RE.sub("", str(doi or "").strip()).strip()).strip().lower()
+
+
+def arxiv_key(raw) -> str:
+    """An arXiv id as the same-paper rule compares it: lower case, without `arXiv:` or a version (v2); an old-style
+    id keeps its slash (hep-th/9901001)."""
+    return re.sub(r"v\d+$", "", str(raw or "").strip().lower().removeprefix("arxiv:"))
+
+
+def answers(fields: dict, doi: str) -> bool:
+    """Whether a record's fields answer for this DOI, both sides normalised (norm_doi): its own DOI, one of its
+    version DOIs, or, for an arXiv DOI (10.48550/arxiv.<id>), its arXiv id. OpenAlex can merge a work with another
+    (a book with a review of it) and answer one's DOI with the other's record; it answers a preprint's arXiv DOI with
+    its published version, and Crossref holds no arXiv DOIs to check that against. A caller judges a record without
+    a DOI as before."""
+    want = norm_doi(doi)
+    if not want:
+        return False
+    if want in {norm_doi(d) for d in [fields.get("doi"), *(fields.get("version_dois") or [])] if d}:
+        return True
+    return want.startswith(ARXIV_DOI) and bool(fields.get("arxiv")) and \
+        arxiv_key(fields["arxiv"]) == arxiv_key(want.removeprefix(ARXIV_DOI))

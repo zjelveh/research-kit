@@ -48,14 +48,16 @@ def source_id(name):
 
 
 class Net:
-    """Answers OpenAlex by DOI, title search, venue search and a venue's DOI coverage in a year, and arXiv by id;
-    records every request. titles: a lowercase piece of the searched title -> works. coverage: a source's name ->
-    its count of works with a DOI in any year (3 when not given). status: host -> the status of every request."""
+    """Answers OpenAlex by DOI, title search, venue search and a venue's DOI coverage in a year, arXiv by id, and
+    Crossref by DOI; records every request. titles: a lowercase piece of the searched title -> works. coverage: a
+    source's name -> its count of works with a DOI in any year (3 when not given). crossref: a lowercase DOI -> its
+    item (sent as the message), a body as text, or a status (404 when not given). status: host -> the status of
+    every request."""
 
-    def __init__(self, dois=None, titles=None, sources=None, arxiv=None, status=None, coverage=None):
+    def __init__(self, dois=None, titles=None, sources=None, arxiv=None, status=None, coverage=None, crossref=None):
         self.dois, self.titles = dois or {}, titles or {}
         self.sources, self.arxiv, self.status = sources or {}, arxiv or {}, status or {}
-        self.coverage = coverage or {}
+        self.coverage, self.crossref = coverage or {}, crossref or {}
         self.calls = []
 
     def served(self, n):
@@ -75,6 +77,9 @@ class Net:
             return st.pop(0), ""
         if isinstance(st, int):
             return st, ""
+        if u.hostname == "api.crossref.org":
+            c = self.crossref.get(unquote(u.path).removeprefix("/works/").lower(), 404)
+            return (c, "") if isinstance(c, int) else (200, c if isinstance(c, str) else json.dumps({"message": c}))
         if u.hostname == "export.arxiv.org":
             aid = params.get("id_list")
             e = self.arxiv.get(aid) if aid else None
@@ -655,7 +660,7 @@ def test_requests_carry_only_the_entry_data_and_go_to_two_hosts(tmp_path, capsys
                   for r in refs if r.get("venue") and r.get("year")},
                "id_list": {r["arxiv"] for r in refs if r.get("arxiv")},
                "search_query": {f'ti:"{t}"' for t in titles},
-               "select": {bib_lookup.FIELDS, bib_lookup.SOURCE_FIELDS},
+               "select": {bib_lookup.FIELDS, bib_lookup.DOI_FIELDS, bib_lookup.SOURCE_FIELDS},
                "per-page": {"1", "5", "10"}, "max_results": {"1", "5"}}
     dois = {r["doi"] for r in refs if r.get("doi")}
     assert net.calls
@@ -777,7 +782,8 @@ def test_an_unreadable_cache_file_is_replaced(tmp_path, capsys, online):
     net.calls.clear()
     code, out, _ = run(p, capsys)
     assert net.sent("Criminal Deterrence") and "(0 from the cache)" in out
-    assert all(json.loads(f.read_text())["version"] == bib_lookup.RULES_VERSION for f in cache_files())
+    assert all(json.loads(f.read_text())["version"] == (bib_lookup.SOURCES_VERSION if "sources" in f.parts
+                                                        else bib_lookup.RULES_VERSION) for f in cache_files())
 
 
 def test_an_unwritable_cache_warns_once_and_the_run_goes_on(tmp_path, capsys, online, monkeypatch):

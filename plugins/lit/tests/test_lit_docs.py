@@ -25,3 +25,16 @@ def test_known_issues_for_both_plugins():
     assert "**A SIGTERM while the views are rebuilt**" in lit.split("## Time and tokens", 1)[1]
     kit = (REPO / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
     assert "## Reference lookup (`check_bib.py --lookup`)" in kit and "runs in the lit plugin" in kit
+
+
+def test_the_lookup_and_a_doi_answered_with_another_doi():
+    """lit spec §7.1: the lookup asks Crossref for such a DOI; KNOWN-ISSUES drops the entry and names DataCite DOIs."""
+    lit = (REPO / "plugins" / "lit" / "KNOWN-ISSUES.md").read_text()
+    lookup = lit.split("## The reference lookup", 1)[1].split("\n## ", 1)[0]
+    assert "isn't caught by the lookup" not in lookup
+    assert "**DataCite DOIs**" in lookup and "Zenodo" in lookup and "`partial`" in lookup
+    assert "to OpenAlex and Crossref as `mailto`" in lookup
+    head = (REPO / "plugins" / "lit" / "scripts" / "lit_lookup.py").read_text().split('"""')[1]
+    assert "Crossref" in head
+    assert "Crossref sees only the DOI of an entry that OpenAlex answered with another DOI's record, and " \
+        "contact_email as mailto when set." in " ".join(head.split())

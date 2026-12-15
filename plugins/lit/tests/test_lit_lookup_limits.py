@@ -70,7 +70,7 @@ def test_the_budget_headers_are_saved(tmp_path, capsys, online):
     assert lit_limits.budget(None)["remaining"] == 990
 
 
-def test_the_contact_email_goes_to_openalex_only(tmp_path, capsys, online):
+def test_the_contact_email_goes_to_openalex_and_never_to_arxiv(tmp_path, capsys, online):
     lit_paths.config_dir().mkdir(parents=True)
     (lit_paths.config_dir() / "settings.toml").write_text('contact_email = "someone@example.org"\n')
     net = online(every_verdict_net())
