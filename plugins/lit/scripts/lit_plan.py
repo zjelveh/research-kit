@@ -19,12 +19,16 @@ SETTINGS = {"languages": [], "types": [], "years": "", "grey": True}
 STRAND_KEYS = ("id", "source", "query", "filters", "cap", "allowance", "field")
 KNOWN_COLUMNS = ("key", "citation", "doi", "title", "year", "first_author", "type")
 RESERVED = ("verify", "abstracts", "ingest", "lookup", "merge", "link", "status", "search", "resume", "init", "setup",
-            "fetch", "find", "inbox")     # commands' purposes in calls.jsonl (build 2's fetch, find and inbox too)
+            "fetch", "find", "inbox", "screen")     # commands' names, and their purposes in calls.jsonl
 ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 LANG_RE = re.compile(r"[a-z]{2,3}")
 YEARS_RE = re.compile(r"(\d{4})?-(\d{4})?|\d{4}")
 SELECTED_RE = re.compile(r"(W\d{4,})(?:\s+([1-3]))?")
 TOML_RE = re.compile(r"^```toml[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
+TOKEN_RE = re.compile("|".join((
+    r'"""(?:\\.|[^\\])*?"""["]{0,2}', r"'''.*?'''[']{0,2}",           # TOML's texts over several lines, then on one
+    r'"(?:\\.|[^"\\\n])*"', r"'[^'\n]*'", r"#[^\n]*", r"[\[\]{}\n]")), re.S)      # comments, brackets and line ends
+TABLE_RE = re.compile(r"\s*(\[\[?)\s*([^\[\]]+?)\s*(\]\]?)\s*(?:#.*)?")     # [settings] or [[strand]], and a comment
 PLAN_TEMPLATE = '''# Search plan
 
 The question, the strands and why, in prose for people. lit reads only the toml block below. The user approves
@@ -60,37 +64,70 @@ NOTES_TEMPLATE = "# Notes\n\nHand notes about the search and its papers.\n"
 GITIGNORE = "responses/\npdfs/\ninbox/\n.lit.lock\n"
 
 
-def read_plan(path: Path) -> dict:
-    """{'settings': {...}, 'strands': [...]} from plan.md's one ```toml block. A bad value stops lit with its line in
-    plan.md and its key."""
+def outer_lines(body: str) -> list[str]:
+    """A toml block's lines; one that starts inside a text or a list over several lines is "", since a table's name or
+    a key in it is neither."""
+    lines, inside, depth, n = body.split("\n"), set(), 0, 0
+    for m in TOKEN_RE.finditer(body):
+        token = m.group()
+        depth += (token in ("[", "{")) - (token in ("]", "}"))
+        for _ in range(token.count("\n")):
+            n += 1
+            if token != "\n" or depth:
+                inside.add(n)
+    return ["" if i in inside else line for i, line in enumerate(lines)]
+
+
+def toml_block(path: Path):
+    """A hand-written file's one ```toml block, parsed, and fail(key, why, header, nth), which stops lit with the
+    file's line of `key` in the nth table named `header` (None: above the first table), or that table's own line."""
     name = path.name
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as e:
         raise LitError(f"{path}: {e.strerror or e}") from None
+    except UnicodeDecodeError:
+        raise LitError(f"{name}: not UTF-8 text; save it as UTF-8") from None
     blocks = list(TOML_RE.finditer(text))
     if len(blocks) != 1:
         raise LitError(f"{name}: needs exactly one ```toml block, found {len(blocks)}")
     body = blocks[0].group(1)
-    first = text.count("\n", 0, blocks[0].start(1)) + 1             # plan.md's line of the block's first line
-    lines = body.splitlines()
+    first = text.count("\n", 0, blocks[0].start(1)) + 1             # the file's line of the block's first line
+    lines = outer_lines(body)
     try:
         data = tomllib.loads(body)
     except tomllib.TOMLDecodeError as e:
         m = re.search(r"line (\d+)", str(e))
         raise LitError(f"{name}:{first + int(m.group(1)) - 1 if m else first}: {e}") from None
+    tables = [(i, "".join(m.groups())) for i, ln in enumerate(lines) if (m := TABLE_RE.fullmatch(ln))]
 
     def fail(key, why, header="[settings]", nth=0):
-        heads = [i for i, ln in enumerate(lines) if ln.strip() == header]
+        heads = [i for i, table in tables if table == header]
         lo = heads[nth] if nth < len(heads) else 0
-        hi = next((i for i in range(lo + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+        hi = next((i for i, _ in tables if i > lo or header is None), len(lines))
         at = next((i for i in range(lo, hi) if re.match(rf"\s*{re.escape(key)}\s*=", lines[i])), lo)
         raise LitError(f"{name}:{first + at}: {key}: {why}")
+    return data, fail
 
+
+def header_of(name: str, value) -> str | None:
+    """How a block's entry is headed, for fail(): as a table, a list of tables, or (None) a value above them."""
+    if isinstance(value, list) and value and all(isinstance(x, dict) for x in value):
+        return f"[[{name}]]"
+    return f"[{name}]" if isinstance(value, dict) else None
+
+
+def read_plan(path: Path) -> dict:
+    """{'settings': {...}, 'strands': [...]} from plan.md's one ```toml block. A bad value stops lit with its line in
+    plan.md and its key."""
+    name = path.name
+    data, fail = toml_block(path)
     for key in data:
         if key not in ("settings", "strand"):
-            fail(key, "not a table lit reads (use [settings] and [[strand]])")
+            fail(key, "not a table lit reads (use [settings] and [[strand]])", header_of(key, data[key]))
     settings = dict(SETTINGS)
+    if not isinstance(data.get("settings", {}), dict):
+        fail("settings", "write it as one [settings] table", header_of("settings", data["settings"]))
     for key, value in (data.get("settings") or {}).items():
         if key not in SETTINGS:
             fail(key, f"not a setting ({', '.join(SETTINGS)})")

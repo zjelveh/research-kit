@@ -1,11 +1,13 @@
 """lit ingest for web strands (lit spec §5.2). An agent's file holds JSON lines: finds {strand, citation, url, kind,
-note} and one status line {strand, status: found|nothing|not-searched, searches_used}. Status lines are logged
-(outcomes ok, not-found and deferred, with the agent's own word as agent_status), so `not-searched` strands can be
-sent out again. Each citation is resolved by Crossref's query.bibliographic, then OpenAlex (by a DOI in the citation
-or URL, else, or when that DOI finds nothing, a title search); only a candidate the citation rule calls `verified`
-confirms it. Anything else becomes a record of source `web`, flagged `unverified`, with its URL. A deferred citation
-creates no record: the file is queued, and a rerun asks only what wasn't saved. So does a citation whose lookup
-didn't answer (an error, a block, a timeout, another 4xx; lit spec §5.3), which also counts as a failure (exit 2)."""
+note} and one status line {strand, status: found|nothing|not-searched, searches_used}. Each file is logged for its
+strand before any record of it, so calls.jsonl says which strands agents ran also when a file has no status line; only
+a call with an agent_status is counted. Status lines are logged (outcomes ok, not-found and deferred, with the agent's
+own word as agent_status), so `not-searched` strands can be sent out again. Each citation is resolved by Crossref's
+query.bibliographic, then OpenAlex (by a DOI in the citation or URL, else, or when that DOI finds nothing, a title
+search); only a candidate the citation rule calls `verified` confirms it. Anything else becomes a record of source
+`web`, flagged `unverified`, with its URL. A deferred citation creates no record: the file is queued, and a rerun asks
+only what wasn't saved. So does a citation whose lookup didn't answer (an error, a block, a timeout, another 4xx; lit
+spec §5.3), which also counts as a failure (exit 2)."""
 from __future__ import annotations
 
 import hashlib
@@ -89,13 +91,14 @@ def parse_line(line: str):
     return obj
 
 
-def agent_file(store, path: Path) -> tuple[Path, str]:
-    """An agent's file, which must be inside the run: its resolved path, and its path relative to the run."""
+def agent_file(store, path: Path, folder: str = "agents") -> tuple[Path, str]:
+    """An agent's file, which must be inside the run: its resolved path, and its path relative to the run. `folder` is
+    where the run's agents of this kind write."""
     if not path.is_file():
         raise LitError(f"{path}: no such file")
     path, run = path.resolve(), store.run.resolve()
     if not path.is_relative_to(run):
-        raise LitError(f"{path} is outside the run folder; agents write their files into {run / 'agents'}")
+        raise LitError(f"{path} is outside the run folder; agents write their files into {run / folder}")
     return path, path.relative_to(run).as_posix()
 
 
@@ -104,7 +107,7 @@ def ingest_file(store, client, plan: dict, path: Path) -> str:
     is raised at the end, after the other lines. Returns the file's path relative to the run, the queue's key."""
     path, rel = agent_file(store, path)
     web = {s["id"] for s in plan["strands"] if s["source"] == "web"}
-    first = None
+    first, logged = None, set()
     for n, line in agent_lines(path):
         obj = parse_line(line)
         where = f"lit: {path.name}:{n}: "
@@ -114,6 +117,9 @@ def ingest_file(store, client, plan: dict, path: Path) -> str:
         if obj["strand"] not in web:
             print(where + f"{obj['strand']} is not a web strand in plan.md; skipped", file=sys.stderr)
             continue
+        if obj["strand"] not in logged:
+            logged.add(obj["strand"])
+            store.log_call(service="web", purpose=obj["strand"], outcome="ok", file=rel)
         if "status" in obj:
             if not isinstance(obj["status"], str) or obj["status"] not in STATUS_OUTCOME:
                 print(where + "a status other than found, nothing or not-searched; skipped", file=sys.stderr)

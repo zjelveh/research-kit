@@ -1,6 +1,6 @@
 # lit
 
-lit is the second plugin in the research-kit marketplace. It searches the literature, keeps a record of every call, retrieves the papers you select, and runs the kit's reference lookup. The kit's `check_bib.py --lookup` needs lit installed; lit need not be enabled for the lookup. Back to the [research-kit front page](../../README.md).
+lit is the second plugin in the research-kit marketplace. It searches the literature, keeps a record of every call, screens papers for a systematic review, retrieves the papers you select, and runs the kit's reference lookup. The kit's `check_bib.py --lookup` needs lit installed; lit need not be enabled for the lookup. Back to the [research-kit front page](../../README.md).
 
 ## Install
 
@@ -27,9 +27,47 @@ Throughout, it keeps a record of every call. OpenAlex's limits are caught and ca
 
 The first time, `/lit:search` runs `lit setup`, which writes the [settings](#settings) template.
 
+## `/lit:screen`
+
+Use `/lit:screen` after a search, for a systematic review or a meta-analysis. It screens the papers on title and abstract. Screening on the full text comes in lit 0.5.0.
+
+1. It writes the criteria with you, in `criteria.md`: what a paper must meet, and the reasons to exclude one, in order.
+2. You and two agents judge the same small pilot. lit shows where you differ, and you revise the criteria.
+3. The two agents judge every paper, each with its own way of reading. Neither sees the other's decisions.
+4. A paper goes forward when either agent includes it or is unsure. It is excluded when both exclude it.
+5. You settle the papers they disagree on, and judge a random sample of the exclusions without seeing the agents' reasons. You do this in a spreadsheet, `review.csv`.
+6. lit reports how many exclusions in the sample were wrong, with a 95% interval.
+
+Before the agents start, it says how many the papers take (two for every 100 papers) and waits for your approval. The papers that go forward join `/lit:retrieve`'s list.
+
+### What screening writes
+
+| File in the run folder | What it holds |
+|---|---|
+| `criteria.md` | Your rules. lit writes a template once and never changes the file again. |
+| `review.csv` | The papers that wait for you |
+| `decisions.jsonl` | Every decision by an agent or by you, with the criteria it was made under. A line is never changed. |
+| `prisma.md` | The PRISMA flow: a diagram, the counts, the exclusions by reason, the agents' agreement and the sample's error rate |
+| `prisma.tex`, `prisma.json` | The diagram for a paper, and every count for a script |
+| `screen/` | The agents' batches and answers. Git ignores it. |
+
+The counts in `prisma.md` come from the record of the search and the decisions, and they add up at any moment.
+
+The `lit screen` actions send nothing, and the agents read only the files in the run folder. Before them, `/lit:screen` runs `lit abstracts`, which asks four services for the abstracts that are missing:
+
+| Sent, for the papers without an abstract | To |
+|---|---|
+| OpenAlex IDs, or DOIs | OpenAlex |
+| PubMed IDs | PubMed |
+| DOIs | Crossref |
+| DOIs, PubMed IDs or arXiv IDs | Semantic Scholar |
+| `contact_email`, only when you set it | OpenAlex and Crossref |
+
+Each service sees your machine's IP address, along with which papers you ask for.
+
 ## `/lit:retrieve`
 
-Use `/lit:retrieve` to get the full texts for a review or a reading list. It gets the papers you select:
+Use `/lit:retrieve` to get the full texts for a review or a reading list. It gets the papers you select, and the ones that screening brought forward:
 
 1. It downloads free copies and checks that each PDF is the paper.
 2. It sends agents after copies on the web.

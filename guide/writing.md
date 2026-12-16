@@ -32,7 +32,7 @@ A Markdown report (`reports:` in `.claude/research.yml`) goes through the same l
 
 ## References
 
-`/kit:lit` keeps the literature map, verified `.bib` entries and saved searches. Use it when you search for, add or cite literature. Searches for papers, and their retrieval, run in lit's [`/lit:search` and `/lit:retrieve`](../plugins/lit/README.md).
+`/kit:lit` keeps the literature map, verified `.bib` entries and saved searches. Use it when you search for, add or cite literature. Searches for papers, their screening and their retrieval run in lit's [`/lit:search`, `/lit:screen` and `/lit:retrieve`](../plugins/lit/README.md).
 
 - `/kit:lit` builds each `.bib` entry from a retrieved source, never from memory.
 - `check_bib.py` flags a cited key the `.bib` lacks, or an entry with no DOI or URL.

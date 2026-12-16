@@ -186,7 +186,9 @@ def merge(store) -> dict:
     records = {r["id"]: r for r in store.records()}
     works = store.works()
     before = store.retired()
-    final = {w: store.resolve(w, before) for w in works}
+    folded: dict[str, list[str]] = defaultdict(list)                    # the rows that are now each paper's
+    for w in works:
+        folded[store.resolve(w, before)].append(w)
     members: dict[str, list[str]] = defaultdict(list)
     for rid in records:
         members[g.find(rid)].append(rid)
@@ -201,7 +203,7 @@ def merge(store) -> dict:
             store.retire(old, wid, next((why for papers, why in g.joins if old in papers), "merged"))
             retired.append((old, wid))
         rids = sorted(members[root], key=rid_num)
-        prev = sorted((w for w in works if w in ws or final[w] in ws), key=lambda w: (w != wid, num(w)))
+        prev = sorted((w for kept in ws for w in folded[kept]), key=lambda w: (w != wid, num(w)))
         rows[wid] = paper_row(wid, [records[r] for r in rids], [works[w] for w in prev])
     possible_versions(rows, set(store.selected(warn=False)) | {w for w, row in rows.items() if row["known"]},
                       store.distinct())
@@ -302,11 +304,15 @@ def possible_versions(rows: dict[str, dict], focus: set[str], distinct: set) -> 
     dist = {w: {x for x in ws if df[x] <= limit} for w, ws in words.items()}
     first = {w: surname(row["authors"].split("; ")[0]) if row["authors"] else "" for w, row in rows.items()}
     years = {w: int(row["year"]) if row["year"].isdigit() else None for w, row in rows.items()}
+    namesakes: dict[str, list[str]] = defaultdict(list)                # a screening can bring thousands into focus
+    for w, name in first.items():
+        if name:
+            namesakes[name].append(w)
     pairs = set()
     for a in sorted(focus & rows.keys(), key=num):
-        for b in rows:
+        for b in namesakes.get(first[a], ()):
             pair = frozenset((a, b))
-            if a == b or pair in distinct or not first[a] or first[a] != first[b]:
+            if a == b or pair in distinct:
                 continue
             if years[a] is None or years[b] is None or abs(years[a] - years[b]) > 8:
                 continue

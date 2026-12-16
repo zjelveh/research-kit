@@ -42,7 +42,7 @@ def test_ingest_resolves_citations_or_keeps_them_unverified(run, net, capsys):
     assert lit_cli.main(["ingest", str(run), str(run / "agents" / "w1-1.jsonl")]) == 0
     with Store.open(run, "status") as store:
         recs = {r["source"]: r for r in store.records()}
-        (call,) = [c for c in store.calls() if c["service"] == "web"]
+        (call,) = [c for c in store.calls() if c["service"] == "web" and c.get("agent_status")]
     assert set(recs) == {"crossref", "web"}
     assert recs["crossref"]["strands"] == ["w1"] and recs["crossref"]["fields"]["doi"] == "10.1234/g.2"
     web = recs["web"]
@@ -59,8 +59,30 @@ def test_status_lines_are_recorded_so_not_searched_can_be_resent(run, st, outcom
     f.write_text(json.dumps({"strand": "w1", "status": st, "searches_used": 0}) + "\n")
     assert lit_cli.main(["ingest", str(run), str(f)]) == 0
     with Store.open(run, "status") as store:
-        (c,) = store.calls()
+        (c,) = [c for c in store.calls() if c.get("agent_status")]
     assert (c["outcome"], c["agent_status"], c["purpose"]) == (outcome, st, "w1")
+
+
+def test_every_file_is_logged_as_its_strand_s_and_counted_nowhere(run, net):
+    """So calls.jsonl says which strands agents ran (screening spec §8), also when a file has no status line."""
+    routes(net)
+    f = run / "agents" / "w1-1.jsonl"
+    lit_cli.main(["ingest", str(run), str(f)])
+    text = (run / "status.md").read_text()
+    assert "| web | w1 | 1 | 0 |" in text and "- w1 (web): agents: 1 found, 0 nothing, 0 not searched (3 searches)" in text
+    f.write_text("\n".join(AGENT.splitlines()[:2]) + "\n")                    # its agent wrote no status line
+    with Store.open(run, "status") as store:
+        before = store.calls()
+    lit_cli.main(["ingest", str(run), str(f)])
+    with Store.open(run, "status") as store:
+        new = store.calls()[len(before):]
+    assert [(c["service"], c["purpose"], c["outcome"], c["file"]) for c in new if c["service"] == "web"] == [
+        ("web", "w1", "ok", "agents/w1-1.jsonl")]
+    assert not any(k in c for c in new for k in ("agent_status", "count") if c["service"] == "web")
+    again = (run / "status.md").read_text()
+    for head in ("## Strands", "## Calls", "## Find-copy agents"):
+        assert again.split(head)[1].split("\n## ")[0].split("cached answers")[0] == \
+            text.split(head)[1].split("\n## ")[0].split("cached answers")[0], head
 
 
 def test_a_deferred_citation_creates_no_record_and_queues_the_file(run, net):
@@ -106,7 +128,8 @@ def test_a_find_whose_lookup_doesnt_answer_writes_nothing_and_queues_the_file(ru
     net.add("api.openalex.org", "/works", ok({"results": []}))
     assert lit_cli.main(["ingest", str(run), str(f)]) == 2
     with Store.open(run, "status") as store:
-        assert store.records() == [] and [c["service"] for c in store.calls()].count("web") == 1
+        assert store.records() == [] and [bool(c.get("agent_status")) for c in store.calls()
+                                           if c["service"] == "web"] == [False, True]
         (entry,) = store.queue()
         assert entry["work"] == {"command": "ingest", "file": "agents/w1-1.jsonl"} and entry["attempts"] == 1
     net.routes.clear()
@@ -154,7 +177,7 @@ def test_a_malformed_status_or_line_is_skipped_and_the_rest_go_on(run, capsys):
     assert "w1-4.jsonl:1: a status other than found, nothing or not-searched; skipped" in err
     assert "w1-4.jsonl:2: not a find or status line; skipped" in err and "1 line not in UTF-8; skipped" in err
     with Store.open(run, "status") as store:
-        assert [c["agent_status"] for c in store.calls()] == ["nothing"]
+        assert [c["agent_status"] for c in store.calls() if "agent_status" in c] == ["nothing"]
 
 
 def test_a_line_with_a_lone_surrogate_is_skipped(run, net, capsys):
@@ -165,4 +188,4 @@ def test_a_line_with_a_lone_surrogate_is_skipped(run, net, capsys):
     assert lit_cli.main(["ingest", str(run), str(f)]) == 0
     assert "w1-9.jsonl:1: not a find or status line; skipped" in capsys.readouterr().err
     with Store.open(run, "status") as store:
-        assert [c.get("agent_status") for c in store.calls() if c["service"] == "web"] == ["nothing"]
+        assert [c["agent_status"] for c in store.calls() if "agent_status" in c] == ["nothing"]

@@ -66,6 +66,11 @@ def test_without_settings_and_with_nothing_missing(tmp_path):
     assert "Nothing to download: every selected paper has a file." in (run / "needs_download.md").read_text()
 
 
+def test_with_nothing_selected_it_names_both_ways_in(tmp_path):
+    text = (build(tmp_path, "") / "needs_download.md").read_text()
+    assert "No papers are selected yet: none in selected.txt, and none forwarded by lit screen." in text
+
+
 def test_a_known_rows_doi_is_marked_unchecked(tmp_path):
     run = make_run(tmp_path, selected="W0001\n")
     with Store.open(run, "merge") as store:
@@ -99,3 +104,19 @@ def test_a_persons_decision_is_the_requests_last_word_and_dois_are_encoded(tmp_p
     text = (run / "needs_download.md").read_text()
     assert "- tried: 1 try (wrong-paper 1); missing: wrong-paper" in text
     assert "- DOI 10.1234/a#b?c&d: https://doi.org/10.1234/a%23b%3Fc%26d" in text
+
+
+def test_the_list_says_when_it_lacks_the_papers_that_screening_forwarded(tmp_path):
+    import screen_kit
+    import lit_criteria
+    run = screen_kit.make(tmp_path, n=2)
+    with Store.open(run, "screen") as store:
+        lit_criteria.sync(store)
+        screen_kit.judge(store, "W0001", "include", "include")
+    assert "W0001 (priority 3)" in (run / "needs_download.md").read_text()
+    screen_kit.settings(run, "```toml", "```")
+    with Store.open(run, "merge"):
+        pass
+    text = (run / "needs_download.md").read_text()
+    assert "This list lacks the papers that the screening brought forward: plan.md: needs exactly one" in text
+    assert "Nothing to download" not in text and "No papers are selected" not in text and str(tmp_path) not in text

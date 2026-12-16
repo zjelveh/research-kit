@@ -1,13 +1,16 @@
 """lit's generated views (lit spec §4, §5.3): status.md and recall.md, rebuilt from the store at the end of every
 command that writes; their first line says so, and they are never edited by hand. `lit status` also prints the
 OpenAlex budget, which changes on every run and so stays out of status.md. needs_download.md, the library list, is
-lit_library's (lit spec §6.4). status.md's Time section reads commands.jsonl (lit usage spec §8)."""
+lit_library's (lit spec §6.4). status.md's Time section reads commands.jsonl (lit usage spec §8), and its Screening
+section says where the screening stands (screening spec §6); the PRISMA files, once there are decisions, are
+lit_prisma's."""
 from __future__ import annotations
 
 import os
 import sys
 from collections import Counter
 from datetime import datetime, timezone
+from itertools import combinations
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -56,9 +59,11 @@ def _strands_of(paper: dict, records: dict) -> list[str]:
 
 def last_outcomes(calls: list[dict]):
     """(service, purpose, outcome) counts, each request once by its last outcome other than cached or rate-limited;
-    and the totals of cached answers and rate-limited attempts."""
+    and the totals of cached answers and rate-limited attempts. An agent's file isn't a request: only its status is."""
     last, cached, limited = {}, 0, 0
     for i, c in enumerate(calls):
+        if c["service"] == "web" and not c.get("agent_status"):
+            continue
         if c["outcome"] == "cached":
             cached += 1
         elif c["outcome"] == "rate-limited":
@@ -144,6 +149,24 @@ def call_lines(calls: list[dict]) -> list[str]:
     return out + [f"cached answers: {cached}; rate-limited attempts: {limited}"]
 
 
+def identical_files(store, works: dict) -> list[tuple[str, str]]:
+    """The pairs of papers whose PDFs are the same file, `lit link --distinct`'s left out. Only files of one size are
+    read, so this costs little on every command."""
+    from lit_retrieval import sha256
+    sizes: dict[int, list[str]] = {}
+    for w, row in works.items():
+        pdf = store.run / "pdfs" / f"{w}.pdf"
+        if has_file(row["retrieval"]) and pdf.is_file():
+            sizes.setdefault(pdf.stat().st_size, []).append(w)
+    same: dict[str, list[str]] = {}
+    for ws in (ws for ws in sizes.values() if len(ws) > 1):
+        for w in ws:
+            same.setdefault(sha256(store.run / "pdfs" / f"{w}.pdf"), []).append(w)
+    distinct = store.distinct() if any(len(ws) > 1 for ws in same.values()) else set()
+    return sorted((p for ws in same.values() for p in combinations(sorted(ws, key=num), 2)
+                   if frozenset(p) not in distinct), key=lambda p: (num(p[0]), num(p[1])))
+
+
 def to_check(store, works: dict) -> list[str]:
     import lit_merge
     sections = (
@@ -158,6 +181,9 @@ def to_check(store, works: dict) -> list[str]:
                              + (f"look at pdfs/{w}-p1.png" if r["retrieval"] == "scan" else f"check pdfs/{w}.pdf")
                              + f", then `lit confirm <run> {w} yes` or `no`"
                              for w, r in works.items() if r["retrieval"] in ("check", "scan")]),
+        ("Identical files", [f"- {a} and {b} have the same file: one paper (`lit link <run> {a} {b}`), or two, with a "
+                             "file that is wrong for one of them or holds both "
+                             f"(`lit link <run> --distinct {a} {b}`)" for a, b in identical_files(store, works)]),
         ("DOIs answered with another DOI", [
             f"- {r['source_id']}: OpenAlex answered the row's DOI {r['fields'].get('doi')} with another DOI, "
             f"{r['verify']['other_doi']}: check that the row's DOI is its paper's"
@@ -176,18 +202,78 @@ def flow(store, plan: dict, records: list[dict], works: dict) -> list[str]:
     by_source = Counter(r["source"] for r in found.values())
     holding = sum(1 for row in works.values() if any(rid in found for rid in row["records"].split()))
     scope = Counter(w for row in works.values() for w in out_of_scope(row, plan["settings"]))
-    selected = store.selected()
+    selected, forwarded = store.selected(), forwarded_by_screening(store)
     values = [works.get(w, {}).get("retrieval", "") for w in selected]
-    retrieved = sum(1 for v in values if v.startswith("ok"))
-    why = Counter(v.removeprefix("missing: ") if v else "not tried" for v in values if not v.startswith("ok"))
+    retrieved = sum(map(has_file, values))                                     # as prisma.md counts them
+    confirm = sum(v in ("check", "scan") for v in values)
+    why = Counter(v.removeprefix("missing: ") or "not tried" for v in values if not has_file(v))
     sources = ", ".join(f"{s} {n}" for s, n in sorted(by_source.items()))
     return [f"- records identified: {len(found)}" + (f" ({sources})" if found else ""),
             f"- duplicates removed: {len(found) - holding}",
             f"- papers: {len(works)}",
             f"- out of scope: {scope['language']} by language, {scope['type']} by type, {scope['year']} by year",
-            f"- selected: {len(selected)}",
-            f"- retrieved: {retrieved}; not retrieved: {len(selected) - retrieved}"
-            + (" (" + ", ".join(f"{k} {n}" for k, n in sorted(why.items())) + ")" if why else "")]
+            f"- selected: {len(selected)}" + (f" ({len(forwarded)} forwarded by the screening)" if forwarded else ""),
+            f"- retrieved: {retrieved}" + (f" ({confirm} waiting for `lit confirm`)" if confirm else "")
+            + f"; not retrieved: {len(selected) - retrieved}"
+            + (" (" + ", ".join(f"{k} {n}" for k, n in sorted(why.items())) + ")" if why else ""),
+            *(["- `prisma.md` has the PRISMA flow. It counts each paper once, also one out of scope for two reasons, and "
+               "counts the known papers that no search found."]
+              if (store.run / lit_store.DECISIONS).exists() else [])]
+
+
+def forwarded_by_screening(store) -> list[str]:
+    if not (store.run / lit_store.DECISIONS).exists():
+        return []
+    import lit_screen
+    return lit_screen.load(store).forwarded()
+
+
+def screening_lines(store, works: dict) -> list[str]:
+    """Where the screening stands: what it decided, what is open, and what waits for the user. [] for a run that has
+    no screening."""
+    if not store.criteria_log():
+        return []
+    import lit_screen
+    scr = lit_screen.load(store)
+    states = {w: scr.state(w) for w in scr.papers()}
+    kinds = Counter(s.kind for s in states.values())
+    left = scr.not_screened()
+    parts = [f"{left[k]} {what}" for k, what in (("in_batches", "in open batches"),
+                                                 ("pilot", "waiting for the user in the pilot")) if left[k]]
+    second = sum(s.waiting for s in states.values() if s.kind == "exclude")          # prisma.md's Waiting for the user
+    out = [f"- title and abstract: {kinds['forward']} forwarded, {kinds['exclude'] - second} excluded, "
+           + (f"{second} excluded but brought forward by a second pass, " if second else "")
+           + f"{counted(kinds['review'], 'review')} set aside, {kinds['undecided']} not screened yet"
+           + (f" ({', '.join(parts)})" if parts else "")]
+    opened = [f"{bid} ({lit_screen.role(b)}, {counted(len(b['papers']), 'paper')})" for bid, b in scr.batches.items()
+              if not b["closed"]]
+    out += [f"- open batches: {', '.join(opened)}"] if opened else []
+    waiting = scr.for_user()
+    if waiting:
+        out.append(f"- waiting for the user: {len(waiting)} ({lit_screen.by_why(waiting)}): `lit screen <run> review`")
+    if scr.pilot:
+        out.append(f"- pilot: the user has judged {len(scr.pilot) - len(scr.pilot_left())} of "
+                   f"{counted(len(scr.pilot), 'paper')}")
+    out += [f"- sample: {x}" for x in lit_screen.sample_lines(scr, "<run>")]
+    stale = scr.stale()
+    if stale:
+        out.append(f"- screened under earlier criteria, and stale: {counted(len(stale), 'paper')}; count them with "
+                   "`lit screen <run> batch --stage abstract --again stale --count`")
+    old = scr.older()
+    out += [f"- decided by the user under earlier criteria: {', '.join(old)}"] if old else []
+    mine = dict.fromkeys(store.resolve(w) for w in lit_plan.read_selected(store.run / "selected.txt"))
+    mine = [w for w in mine if w in states and states[w].why != "pilot"]               # blind until the user judges it
+    out_of = [w for w in mine if states[w].kind == "out"]
+    if out_of:
+        out.append(f"- in selected.txt but out of scope: {', '.join(out_of)}; they are retrieved, and screened only when the "
+                   "settings in plan.md take them in")
+    bare = [w for w in mine if states[w].kind == "undecided"]
+    if bare:
+        out.append(f"- in selected.txt but not screened: {', '.join(bare)}; `lit screen <run> decide include <W> --stage "
+                   "abstract` brings one into the review")
+    gone = [w for w in mine if states[w].kind == "exclude"]
+    out += [f"- in selected.txt but excluded: {', '.join(gone)}"] if gone else []
+    return out
 
 
 def find_lines(store, works: dict) -> list[str]:
@@ -296,6 +382,8 @@ def status_text(store) -> str:
             for e in queue] or ["(none)"]
     out += ["", "## To check", ""] + to_check(store, works)
     out += ["", "## Flow", ""] + flow(store, plan, records, works)
+    screening = screening_lines(store, works)
+    out += ["", "## Screening", "", *screening] if screening else []
     out += ["", "## Time", ""] + time_lines(store, calls)
     out += ["", "## Find-copy agents", ""] + find_lines(store, works)
     return "\n".join(out) + "\n"
@@ -357,6 +445,9 @@ VIEWS = {"status.md": status_text, "recall.md": recall_text, "needs_download.md"
 def rebuild(store) -> None:
     for name, render in VIEWS.items():
         lit_store.atomic(store.run / name, f"{lit_store.HEADER}\n{render(store)}")
+    if (store.run / lit_store.DECISIONS).exists():
+        import lit_prisma
+        lit_prisma.build(store)
 
 
 def print_status(store) -> None:

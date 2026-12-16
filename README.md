@@ -3,7 +3,7 @@
 A Claude Code plugin marketplace for researchers who write empirical papers. It holds two plugins.
 
 - **kit** carries a project's state from one session to the next. It keeps every number in the paper and the talks generated from code, and the numbers, dates and paths the analysis code uses in parameter files. It gives Claude written procedures for notes, literature, analysis code, figures, prose, slides and code review.
-- **lit** searches the literature, retrieves papers and runs the kit's reference lookup.
+- **lit** searches the literature, screens papers for a systematic review, retrieves papers and runs the kit's reference lookup.
 
 The rules and the writing voice the kit ships are defaults. The voice is an example, meant to be replaced with your own ([Customizing](guide/customizing.md)).
 
@@ -75,6 +75,7 @@ Then, in Claude Code, run `/kit:new-project <name>`. The first time, it sets up 
 | lit skill | What it does |
 |---|---|
 | `/lit:search` | Plans and runs a literature search on the indexes and the web, with a record of every call |
+| `/lit:screen` | Screens the papers on title and abstract by your written criteria, and reports the PRISMA flow |
 | `/lit:retrieve` | Gets the full texts of the papers you select |
 
 ## Guide
@@ -88,7 +89,7 @@ Then, in Claude Code, run `/kit:new-project <name>`. The first time, it sets up 
 | [Writing](guide/writing.md) | `/kit:writing`, the referee read, reports, references |
 | [Replication](guide/replication.md) | The release audit, build and check |
 | [Customizing](guide/customizing.md) | The defaults, where projects go, launchers, folders |
-| [lit](plugins/lit/README.md) | Search, retrieval, the lookup, time and tokens, settings |
+| [lit](plugins/lit/README.md) | Search, screening, retrieval, the lookup, time and tokens, settings |
 
 ## Credits
 

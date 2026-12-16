@@ -25,10 +25,21 @@ USAGE = """usage: lit <command> [args]
   verify <run>                    resolve and judge known.csv's papers
   ingest <run> <file>             record an agent file: a web strand's (citations) or find-<n>.jsonl (links)
   abstracts <run>                 fill missing abstracts: OpenAlex, PubMed, Crossref, S2
-  fetch <run>                     download and check free copies of the selected papers
+  fetch <run>                     download and check free copies of the selected papers (selected.txt's, and those
+                                  that the screening forwards)
   inbox <run> [folder] [--apply] [--as <file.pdf>=W0012 ...]
                                   match the PDFs a person downloaded to the selected papers; file them with --apply
   confirm <run> W0012 yes|no      settle a file waiting for a person (a check or a scan)
+  screen <run> <action>           screen the papers on title and abstract by the rules in criteria.md:
+    init                          write criteria.md's template
+    batch --stage abstract [--pilot | --again stale|second-pass] [--count] [--all]
+                                  write the next batch for agents, or --all of them; --count only counts
+    ingest <file>...              record agents' answers
+    close B0001                   close a batch whose agent died
+    review                        write review.csv: everything that waits for the user
+    apply                         record the decisions the user filled in there
+    decide include|unsure|exclude|review W0012 ... --stage abstract [--code C] [--note T]
+                                  record a decision the user gave in chat
   status <run>                    rebuild status.md, recall.md and needs_download.md; print the OpenAlex budget
   usage [--all|--project DIR] [--since DATE] [--skill PFX ...] [--runs] | --run <run>
                                   time and tokens per skill run, from Claude Code's session files"""
@@ -155,6 +166,43 @@ def cmd_confirm(args: list[str]) -> int:
                   network=False)
 
 
+def cmd_screen(args: list[str]) -> int:
+    """`lit screen <run> <action>` (screening spec §2). No action makes a network call."""
+    import lit_screen
+    ap = argparse.ArgumentParser(prog="lit screen")
+    ap.add_argument("run", type=Path)
+    actions = ap.add_subparsers(dest="action", required=True, metavar="action")
+    actions.add_parser("init", help="write criteria.md's template")
+    batch = actions.add_parser("batch", help="write the next batch files for agents")
+    batch.add_argument("--stage", required=True, choices=("abstract", "fulltext"))
+    which = batch.add_mutually_exclusive_group()
+    which.add_argument("--pilot", action="store_true")
+    which.add_argument("--again", choices=("stale", "second-pass", "checks"))
+    batch.add_argument("--count", action="store_true", help="write nothing: print the papers and the agents it takes")
+    batch.add_argument("--all", action="store_true", help="write every batch the papers need")
+    actions.add_parser("ingest", help="record agents' files").add_argument("files", nargs="+", type=Path)
+    actions.add_parser("close", help="close a batch whose agent died").add_argument("batch")
+    actions.add_parser("review", help="write review.csv: everything that waits for the user")
+    actions.add_parser("apply", help="record the decisions the user filled in")
+    decide = actions.add_parser("decide", help="record a decision the user gave in chat")
+    decide.add_argument("decision", choices=tuple(lit_screen.OUTCOME))
+    decide.add_argument("papers", nargs="+", metavar="W0012")
+    decide.add_argument("--stage", required=True, choices=("abstract", "fulltext"))
+    decide.add_argument("--code", default="")
+    decide.add_argument("--note", default="")
+    a = ap.parse_args(args)
+    work = {"init": lambda store, client: lit_screen.init(store),
+            "batch": lambda store, client: lit_screen.batch(store, a.stage, a.pilot, a.again, count=a.count,
+                                                            everything=a.all),
+            "ingest": lambda store, client: lit_screen.ingest(store, a.files),
+            "close": lambda store, client: lit_screen.close(store, a.batch),
+            "review": lambda store, client: lit_screen.review(store),
+            "apply": lambda store, client: lit_screen.apply(store),
+            "decide": lambda store, client: lit_screen.decide(store, a.decision, a.papers, a.stage, a.code,
+                                                              a.note)}[a.action]
+    return run_on(a.run, "screen", work, network=False)
+
+
 def cmd_status(args: list[str]) -> int:
     import lit_views
     a = _parse("status", args)
@@ -187,7 +235,7 @@ def cmd_usage(args: list[str]) -> int:
 COMMANDS = {"setup": cmd_setup, "lookup": cmd_lookup, "init": cmd_init, "merge": cmd_merge, "link": cmd_link,
             "search": cmd_search, "resume": cmd_resume, "verify": cmd_verify,
             "ingest": cmd_ingest, "abstracts": cmd_abstracts, "fetch": cmd_fetch, "inbox": cmd_inbox,
-            "confirm": cmd_confirm,
+            "confirm": cmd_confirm, "screen": cmd_screen,
             "status": cmd_status, "usage": cmd_usage}
 
 

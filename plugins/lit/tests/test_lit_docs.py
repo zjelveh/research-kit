@@ -7,7 +7,7 @@ LIT = REPO / "plugins" / "lit"
 
 def test_the_readme_lists_lit():
     readme = (REPO / "README.md").read_text()
-    for part in ("claude plugin install lit@research-kit", "Python 3.11", "`/lit:search`", "`/lit:retrieve`",
+    for part in ("claude plugin install lit@research-kit", "Python 3.11", "`/lit:search`", "`/lit:screen`", "`/lit:retrieve`",
                  "plugins/lit/licenses/research-desk", "plugins/kit/licenses/research-desk",
                  "plugins/lit/KNOWN-ISSUES.md", "(plugins/lit/README.md)"):
         assert part in readme, part
@@ -20,7 +20,8 @@ def test_the_readme_lists_lit():
 def test_lits_own_readme():
     """lit's README ships with the plugin: what lit is, its skills, the lookup, time and tokens, settings, folders."""
     readme = (LIT / "README.md").read_text()
-    for part in ("claude plugin install lit@research-kit", "poppler", "Python 3.11", "`/lit:search`", "`/lit:retrieve`",
+    for part in ("claude plugin install lit@research-kit", "poppler", "Python 3.11", "`/lit:search`", "`/lit:screen`",
+                 "`/lit:retrieve`", "`criteria.md`", "`review.csv`", "`prisma.md`", "`prisma.tex`", "`prisma.json`",
                  "`library_proxy`", "`library_search`", "~/.local/share/lit", "`check_bib.py --lookup`",
                  "licenses/research-desk", "(KNOWN-ISSUES.md)",
                  "`lit usage`", "`lit usage --run <run>`", "`cleanupPeriodDays`",
@@ -34,12 +35,27 @@ def test_lits_own_readme():
 def test_known_issues_for_both_plugins():
     lit = (REPO / "plugins" / "lit" / "KNOWN-ISSUES.md").read_text()
     for head in ("## Limits and the queue", "## Search", "## Records and papers", "## Verify", "## Web strands",
-                 "## Retrieval", "## The identity check", "## Find-copy agents", "## The library list and the inbox",
+                 "## Retrieval", "## Screening", "## The identity check", "## Find-copy agents",
+                 "## The library list and the inbox",
                  "## The reference lookup", "## Time and tokens"):
         assert head in lit, head
     assert "**A SIGTERM while the views are rebuilt**" in lit.split("## Time and tokens", 1)[1]
     kit = (REPO / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
     assert "## Reference lookup (`check_bib.py --lookup`)" in kit and "runs in the lit plugin" in kit
+
+
+def test_the_screening_s_known_issues_and_its_readme_section():
+    lit = (LIT / "KNOWN-ISSUES.md").read_text()
+    issues = lit.split("\n## Screening\n", 1)[1].split("\n## ", 1)[0]
+    for part in ("**No full text yet.**", "**Counts are of papers.**", "**The interval**", "**`review.csv`**",
+                 "**A merged paper**", "`inbox`, `screen`"):
+        assert part in (issues if part.startswith("**") else lit), part
+    readme = (LIT / "README.md").read_text()
+    section = readme.split("\n## `/lit:screen`\n", 1)[1].split("\n## ", 1)[0]
+    for part in ("actions send nothing", "two agents", "random sample", "95% interval", "lit 0.5.0"):
+        assert part in section, part
+    for text in (issues, section, (REPO / "README.md").read_text()):
+        assert not any(dash in text for dash in ("\u2013", "\u2014"))
 
 
 def test_the_lookup_and_a_doi_answered_with_another_doi():

@@ -4,7 +4,9 @@ Hand-written files (plan.md, known.csv, selected.txt, notes.md) are read, never 
 to. Each command that writes holds <run>/.lit.lock (flock, non-blocking) for its whole run and rebuilds the views
 before releasing it, also on a deferral or an error. IDs are assigned once and never reused. Build 2's call fields
 (identity, by, sha256, size) go through log_call's keywords, and its PDFs move with retire(). commands.jsonl gets a
-start line when a command takes the lock and an end line before the views are rebuilt (lit usage spec §8)."""
+start line when a command takes the lock and an end line before the views are rebuilt (lit usage spec §8). The
+screening's record (screening spec §6) is criteria.jsonl, batches.jsonl and decisions.jsonl, only appended to, and
+screening.json; criteria.md is hand-written, and only lit_criteria reads it."""
 from __future__ import annotations
 
 import contextlib
@@ -44,7 +46,12 @@ BESIDE = PAPER_FILES[1:]                # what goes with a PDF: its text, or a s
 PAPER_RE = re.compile(r"W\d{4,}")
 DISTINCT_COLUMNS = ("a", "b", "time")
 COMMANDS_LOG = "commands.jsonl"
+SCREENING, CRITERIA = "screening.json", "criteria.jsonl"            # the screening's record (screening spec §6)
+BATCHES, DECISIONS = "batches.jsonl", "decisions.jsonl"
 NOT_TIMED = {"status"}                  # it only rebuilds the views: twice leaves status.md unchanged
+
+
+csv.field_size_limit(2**31 - 1)         # a field longer than the module's limit (131,072) is still read
 
 
 class Busy(LitError):
@@ -205,6 +212,9 @@ class Store:
         self.secrets = secrets()
         self.deferrals: list = []          # Deferred: exit 75 or 76
         self.errors: list = []             # Stopped (a strand's failed page): exit 2 when nothing was deferred
+        self.loaded = None                 # lit_screen.load()'s Screening, until something it read is written
+        self._decided = None               # the last decision's number, read once
+        self._told = False                 # whether selected() has said why it adds no forwarded paper
 
     @classmethod
     @contextlib.contextmanager
@@ -316,6 +326,7 @@ class Store:
 
     def write_works(self, rows: dict[str, dict]) -> None:
         atomic(self.run / WORKS, csv_text(WORK_COLUMNS, [rows[w] for w in sorted(rows, key=num)]))
+        self.loaded = None
 
     def retired(self) -> dict[str, dict]:
         return {row["id"]: row for row in read_csv(self.run / RETIRED)}
@@ -325,9 +336,11 @@ class Store:
 
     def retire(self, old: str, kept: str, why: str) -> None:
         """Papers only merge, never split: the lower ID is kept, the other retired for good, and its files go to the
-        kept paper (rehome). retired.csv is written first, so finish_retires() can end moves that stopped part-way."""
-        append_csv(self.run / RETIRED, RETIRED_COLUMNS, {"id": old, "merged_into": kept, "time": iso(_now()),
+        kept paper (rehome). retired.csv is written first, so finish_retires() can end moves that stopped part-way.
+        Its time has milliseconds, as decisions and batches do: lit_screen tells what was made before a merge by it."""
+        append_csv(self.run / RETIRED, RETIRED_COLUMNS, {"id": old, "merged_into": kept, "time": iso_ms(_now()),
                                                          "why": why})
+        self.loaded = None
         self.rehome(old, kept)
 
     def rehome(self, old: str, kept: str) -> None:
@@ -380,13 +393,23 @@ class Store:
         self.write_works(rows)
 
     def selected(self, warn: bool = True) -> dict[str, int]:
-        """selected.txt through retired IDs (with a warning); when two lines name one paper, the higher priority."""
+        """selected.txt through retired IDs (with a warning); when two lines name one paper, the higher priority. Once
+        the run has screening decisions, also every paper they forward, at priority 3 (screening spec §6): none while
+        plan.md can't be read, which is said once, since its settings put papers out of scope."""
         out: dict[str, int] = {}
         for wid, prio in lit_plan.read_selected(self.run / "selected.txt").items():
             final = self.resolve(wid)
             if final != wid and warn:
                 print(f"lit: selected.txt: {wid} merged into {final}; using {final}", file=sys.stderr)
             out[final] = min(prio, out.get(final, prio))
+        if (self.run / DECISIONS).exists():
+            import lit_screen
+            scr = lit_screen.load(self)
+            for wid in scr.forwarded():
+                out.setdefault(wid, 3)
+            if scr.error and not self._told:
+                self._told = True
+                print(f"lit: the papers that the screening brought forward are left out: {scr.error}", file=sys.stderr)
         return out
 
     def distinct(self) -> set[frozenset]:
@@ -401,6 +424,77 @@ class Store:
         if frozenset((a, b)) not in self.distinct():
             lo, hi = sorted((a, b), key=num)
             append_csv(self.run / DISTINCT, DISTINCT_COLUMNS, {"a": lo, "b": hi, "time": iso(_now())})
+
+    # -- the screening's record (screening spec §6) --------------------------------------------------------------------
+    def criteria_log(self) -> list[dict]:
+        """Each version of criteria.md's block, with its question and settings, in the order they were used."""
+        return read_jsonl(self.run / CRITERIA)
+
+    def add_criteria(self, block: dict) -> None:
+        append_jsonl(self.run / CRITERIA, {"version": block["version"], "time": iso(_now()), **block})
+        self.loaded = None
+
+    def screening(self) -> dict:
+        """{seed, pilot}: the run's random seed and its pilot's papers ([] until it is drawn); {} before screening."""
+        path = self.run / SCREENING
+        if not path.exists():
+            return {}
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            raise LitError(f"{path.name}: not JSON; lit's store is never edited by hand") from None
+
+    def set_screening(self, value: dict) -> None:
+        atomic(self.run / SCREENING, json.dumps(value) + "\n")
+        self.loaded = None
+
+    def batches(self) -> dict[str, dict]:
+        """Each batch by id, as it was written, with `closed` (the time, or None while it is open) and `why`."""
+        out: dict[str, dict] = {}
+        for line in read_jsonl(self.run / BATCHES):
+            if line["event"] == "open":
+                out[line["id"]] = {**line, "closed": None, "why": None}
+            else:
+                out[line["id"]].update(closed=line["time"], why=line["why"])
+        return out
+
+    def next_batch(self) -> str:
+        return f"B{max((int(b[1:]) for b in self.batches()), default=0) + 1:04d}"
+
+    def add_batch(self, **fields) -> str:
+        """Log a batch whose file is written: stage, purpose, lens, criteria, papers, file. Returns its id."""
+        bid = self.next_batch()
+        append_jsonl(self.run / BATCHES, {"id": bid, "event": "open", "time": iso_ms(_now()), **fields})
+        self.loaded = None
+        return bid
+
+    def close_batch(self, bid: str, why: str) -> bool:
+        """Close a batch, once: the first close stands. Whether this call closed it."""
+        batch = self.batches().get(bid)
+        if batch is None:
+            raise LitError(f"{bid}: no such batch")
+        if batch["closed"]:
+            return False
+        append_jsonl(self.run / BATCHES, {"id": bid, "event": "close", "time": iso_ms(_now()), "why": why})
+        self.loaded = None
+        return True
+
+    def decisions(self) -> list[dict]:
+        return read_jsonl(self.run / DECISIONS)
+
+    def add_decision(self, *, paper: str, stage: str, by: str, criteria: str, decision: str, batch: str | None = None,
+                     code: str = "", note: str = "", **more) -> str:
+        """Append one decision, never changed later. Returns its id. The last number is read once a command: the
+        run's lock is held."""
+        if self._decided is None:
+            self._decided = max((int(d["id"][1:]) for d in self.decisions()), default=0)
+        did = f"D{self._decided + 1:05d}"
+        append_jsonl(self.run / DECISIONS, {"id": did, "time": iso_ms(_now()), "paper": paper, "stage": stage,
+                                            "batch": batch, "by": by, "criteria": criteria, "decision": decision,
+                                            "code": code, "note": note, **more})
+        self._decided += 1
+        self.loaded = None
+        return did
 
     # -- the queue (lit spec §4): calls deferred by a limit, with the rest of their work -----------------------------
     def queue(self) -> list[dict]:

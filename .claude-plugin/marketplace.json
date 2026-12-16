@@ -11,7 +11,7 @@
     {
       "name": "lit",
       "source": "./plugins/lit",
-      "description": "Literature search, records and retrieval: OpenAlex, Crossref, Semantic Scholar, PubMed, arXiv and web strands; limits caught and queued; PDFs fetched and checked; the kit's reference lookup; time and tokens per skill run."
+      "description": "Literature search, records, screening and retrieval: OpenAlex, Crossref, Semantic Scholar, PubMed, arXiv and web strands; limits caught and queued; papers screened by written criteria, with the PRISMA flow; PDFs fetched and checked; the kit's reference lookup; time and tokens per skill run."
     }
   ]
 }

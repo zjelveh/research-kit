@@ -359,3 +359,65 @@ def test_retrieval_values(run):
         assert store.works()["W0001"]["retrieval"] == "scan"
         with pytest.raises(LitError, match="W0009"):
             store.set_retrieval("W0009", "scan")
+
+
+def test_batches_get_ids_that_go_up_across_reopen_and_close_once(run):
+    with Store.open(run, "screen") as store:
+        assert store.batches() == {} and store.next_batch() == "B0001"
+        assert store.add_batch(stage="abstract", purpose="screen", lens="include", criteria="abc",
+                               papers=["W0001", "W0002"], file="screen/abstract/B0001-include.md") == "B0001"
+        assert store.add_batch(stage="abstract", purpose="screen", lens="codes", criteria="abc", papers=["W0001"],
+                               file="screen/abstract/B0002-codes.md") == "B0002"
+        assert store.close_batch("B0001", "done") is True
+    with Store.open(run, "screen") as store:
+        assert store.add_batch(stage="abstract", purpose="stale", lens="codes", criteria="abd", papers=["W0002"],
+                               file="x") == "B0003"
+        one, two, _ = store.batches().values()
+        assert one["closed"] and one["why"] == "done" and two["closed"] is None
+        assert one["papers"] == ["W0001", "W0002"] and one["lens"] == "include" and one["time"]
+        assert store.close_batch("B0001", "closed") is False                             # the first close stands
+        assert store.batches()["B0001"] == one
+        with pytest.raises(LitError, match="B0009: no such batch"):
+            store.close_batch("B0009", "done")
+    lines = lit_store.read_jsonl(run / "batches.jsonl")
+    assert [(x["id"], x["event"]) for x in lines] == [("B0001", "open"), ("B0002", "open"), ("B0001", "close"),
+                                                      ("B0003", "open")]
+
+
+def test_decisions_are_appended_with_ids_that_go_up_across_reopen(run, capsys):
+    one = {"paper": "W0001", "stage": "abstract", "batch": "B0001", "by": "include", "criteria": "abc",
+           "decision": "exclude", "code": "no-towns", "note": "rural"}
+    with Store.open(run, "screen") as store:
+        assert store.decisions() == []
+        assert [store.add_decision(**one), store.add_decision(**{**one, "by": "codes"})] == ["D00001", "D00002"]
+    before = (run / "decisions.jsonl").read_text()
+    (run / "decisions.jsonl").write_text(before + '{"id": "D00003", "pap')                  # a crash mid-write
+    with Store.open(run, "screen") as store:
+        assert store.add_decision(paper="W0001", stage="abstract", by="person", criteria="abc",
+                                  decision="include") == "D00003"
+        rows = store.decisions()
+    assert (run / "decisions.jsonl").read_text().startswith(before)
+    assert [d["id"] for d in rows] == ["D00001", "D00002", "D00003"]
+    assert {k: v for k, v in rows[0].items() if k not in ("id", "time")} == one
+    assert (rows[2]["batch"], rows[2]["code"], rows[2]["note"]) == (None, "", "")
+    assert "an unfinished last line" in capsys.readouterr().err
+
+
+def test_the_screening_settings_are_written_whole(run):
+    with Store.open(run, "screen") as store:
+        assert store.screening() == {}
+        store.set_screening({"seed": "ab" * 16, "pilot": ["W0003"]})
+        assert store.screening() == {"seed": "ab" * 16, "pilot": ["W0003"]}
+    (run / "screening.json").write_text("{")
+    with Store.open(run, "screen") as store:
+        with pytest.raises(LitError, match="screening.json: not JSON"):
+            store.screening()
+
+
+def test_a_merge_s_time_tells_what_was_decided_before_it(run):
+    """Decisions made before and after a merge are told apart by time (screening spec §6), so both have ms."""
+    with Store.open(run, "screen") as store:
+        store.retire("W0002", "W0001", "lit link")
+        store.add_decision(paper="W0001", stage="abstract", by="person", criteria="abc", decision="include")
+        merged, decided = store.retired()["W0002"]["time"], store.decisions()[0]["time"]
+    assert all(re.search(r"\.\d{3}\+00:00$", t) for t in (merged, decided)) and merged <= decided

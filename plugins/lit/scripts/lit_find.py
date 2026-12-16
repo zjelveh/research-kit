@@ -3,10 +3,11 @@ finds and, for every paper it was given, a final {paper, status: found|nothing|n
 lines are logged (service web, purpose find; outcomes ok, not-found and deferred, the agent's word kept as
 agent_status), so /lit:retrieve can send out again only the not-searched papers. Each URL is downloaded and checked
 against every version of its paper: a PDF, or a page read for its citation_pdf_url, else up to 3 .pdf links on its
-host. A success is `ok (agent link)`. A paper that already has a file is left alone, and so is one not in
-selected.txt; at most 10 links a paper are tried, and a URL a past command answered for good (a person's `confirm
-no` included) isn't asked again. A file over 2 MB is refused; a bad line is skipped, and what was skipped is
-reported by line number or count, never by its URL or note (an agent's text is data). No API is called."""
+host. A success is `ok (agent link)`. A paper that already has a file is left alone, and so is one not
+selected (in selected.txt, or forwarded by lit screen); at most 10 links a paper are tried, and a URL a past command
+answered for good (a person's `confirm no` included) isn't asked again. A file over 2 MB is refused; a bad line is
+skipped, and what was skipped is reported by line number or count, never by its URL or note (an agent's text is
+data). No API is called."""
 from __future__ import annotations
 
 import hashlib
@@ -97,6 +98,7 @@ def ingest(store, client, plan: dict, path: Path) -> None:
             store.set_retrieval(wid, value)
         print(f"find: {wid}: {value}")
     skipped = ([f"{over} past the {MAX_LINKS} a paper may have"] if over else []) + \
-        ([f"{unselected} for papers not in selected.txt"] if unselected else [])
+        ([f"{unselected} for papers not selected: neither in selected.txt nor forwarded by lit screen"]
+         if unselected else [])
     if skipped:
         print(f"find: {over + unselected} links not tried: " + "; ".join(skipped))

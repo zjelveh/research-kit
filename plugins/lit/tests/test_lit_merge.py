@@ -1,12 +1,17 @@
 """Papers from records (lit spec §5.4): the same-paper rules, stable IDs, merges, --distinct, notices, fields,
 versions, disagreements, retractions, possible versions and `lit link`."""
 import csv
+import random
+import time
+from collections import Counter
+from itertools import combinations
 
 import pytest
 
 import lit_cli
 import lit_merge
 from lit_fake import make_run
+from lit_match import surname, title_words
 from lit_store import Store
 
 T = "An Invented Study of Widgets in Small Towns"                        # longer than 25 characters
@@ -222,6 +227,62 @@ def test_possible_versions_for_a_known_paper(run):
         store.add_records([rec("crossref", "10.1/a", doi="10.1/a")], known="seed")     # W0001 is known, not selected
         lit_merge.merge(store)
         assert row_of(store)["known"] == "seed" and row_of(store)["possible_versions"] == "W0002"
+
+
+def every_pair(rows, focus, distinct):
+    """The rule of possible_versions over every pair of rows, as lit spec §5.4 says it."""
+    words = {w: title_words(r["title"]) for w, r in rows.items()}
+    limit = max(2, 0.05 * len(rows))
+    count = Counter(x for ws in words.values() for x in ws)
+    rare = {w: {x for x in ws if count[x] <= limit} for w, ws in words.items()}
+    out = {w: set() for w in rows}
+    for a, b in combinations(rows, 2):
+        names = [surname(rows[w]["authors"].split("; ")[0]) if rows[w]["authors"] else "" for w in (a, b)]
+        years = [rows[w]["year"] for w in (a, b)]
+        shared, both = rare[a] & rare[b], rare[a] | rare[b]
+        if {a, b} & focus and frozenset((a, b)) not in distinct and names[0] and names[0] == names[1] and all(years) \
+                and abs(int(years[0]) - int(years[1])) <= 8 and len(shared) >= 2 and len(shared) / len(both) >= 0.5:
+            out[a].add(b)
+            out[b].add(a)
+    return {w: " ".join(sorted(vs)) for w, vs in out.items()}
+
+
+def some_rows(n, names, rng):
+    """Invented rows, about two to a topic: a title has three of its topic's four words, and one that many share."""
+    def word(k):
+        return "gizmo" + "".join(chr(97 + k // 26 ** i % 26) for i in range(4))
+
+    def title():
+        topic = rng.randrange(n // 2)
+        return " ".join([*rng.sample([word(4 * topic + i) for i in range(4)], 3), rng.choice(["towns", "widgets"])])
+    return {f"W{i:04d}": {"title": title(), "title_source": "crossref", "possible_versions": "",
+                          "authors": rng.choice(names), "year": rng.choice(["", "2001", "2008", "2012", "2019"])}
+            for i in range(1, n + 1)}
+
+
+def test_possible_versions_are_those_of_every_pair_compared():
+    rng = random.Random(7)
+    names = ["Jane Doe; Rob Roe", "J. Doe", "Rob Roe", "Zo\u00eb Doe", "Ann de la Poe", ""]
+    found = 0
+    for _ in range(5):
+        rows = some_rows(150, names, rng)
+        focus = set(rng.sample(sorted(rows), 60)) | {"W9999"}
+        want = every_pair(rows, focus, set())
+        first = next((frozenset((w, v.split()[0])) for w, v in want.items() if v), None)
+        distinct = {first} if first else set()
+        want = every_pair(rows, focus, distinct)
+        lit_merge.possible_versions(rows, focus, distinct)
+        assert {w: r["possible_versions"] for w, r in rows.items()} == want
+        found += sum(map(bool, want.values()))
+    assert found > 20
+
+
+def test_possible_versions_of_ten_thousand_papers_take_no_time():
+    """A screening can bring half of them forward. Every pair would take tens of seconds."""
+    rows = some_rows(10_000, [f"Jane Doe{n}" for n in range(2000)], random.Random(7))
+    start = time.monotonic()
+    lit_merge.possible_versions(rows, set(sorted(rows)[:5000]), set())
+    assert time.monotonic() - start < 5
 
 
 def test_a_crash_inside_link_leaves_a_state_link_accepts(run, capsys):

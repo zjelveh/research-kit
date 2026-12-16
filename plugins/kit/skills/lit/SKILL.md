@@ -1,6 +1,6 @@
 ---
 name: lit
-description: Use when adding, citing or organizing references, or editing the .bib or map.md, in a research-kit project; to search for or retrieve papers, use /lit:search and /lit:retrieve.
+description: Use when adding, citing or organizing references, or editing the .bib or map.md, in a research-kit project; to search for, screen or retrieve papers, use /lit:search, /lit:screen and /lit:retrieve.
 ---
 
 # Literature
@@ -52,7 +52,7 @@ Every key in the map is in the `.bib`. A new strand is added with approval.
 
 ## Searches: `notes/lit/searches/`
 
-Searches for papers run through `/lit:search` (the lit plugin), one run folder per search: `notes/lit/searches/<YYYY-MM-DD-topic>/`, and `/lit:retrieve` gets the full texts of the papers selected in a run. A run's store is never edited by hand, and its views (`status.md`, `recall.md`, `needs_download.md`) are generated: edit its `plan.md`, `known.csv`, `selected.txt` or `notes.md` instead. A deep-research run (the `deep-research` skill) is saved as `notes/lit/searches/YYYY-MM-DD-topic.md`, with the question, the date and every source with its URL, and is never rewritten. A reference moves from a search into `map.md` and the `.bib` only after the user has reviewed it, and only after it is verified against a retrieved source as above.
+Searches for papers run through `/lit:search` (the lit plugin), one run folder per search: `notes/lit/searches/<YYYY-MM-DD-topic>/`. For a systematic review, `/lit:screen` screens a run's papers by written criteria and reports the PRISMA flow. `/lit:retrieve` gets the full texts of the papers selected in a run. A run's store is never edited by hand, and its views (`status.md`, `recall.md`, `needs_download.md`, `prisma.md`) are generated: edit its `plan.md`, `known.csv`, `selected.txt`, `criteria.md` or `notes.md` instead. A deep-research run (the `deep-research` skill) is saved as `notes/lit/searches/YYYY-MM-DD-topic.md`, with the question, the date and every source with its URL, and is never rewritten. A reference moves from a search into `map.md` and the `.bib` only after the user has reviewed it, and only after it is verified against a retrieved source as above.
 
 ## PDFs
 

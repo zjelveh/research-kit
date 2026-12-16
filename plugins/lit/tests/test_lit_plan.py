@@ -59,6 +59,7 @@ def test_the_toml_block_is_read_with_defaults(tmp_path):
     ('languages = ["en"]', 'languages = "en"', ":7: languages: "),
     ('cap = 400', 'cap = 400\nallowance = 3', ":17: allowance: "),
     ('cap = 400', 'cap = = 400', ":16: "),
+    ('[settings]', '[[settings]]', ":6: settings: "),
     ('filters = { from_publication_date = "2015-01-01" }', 'filters = { type = ["article", "book"] }',
      ":15: filters: type: one value"),
     ('filters = { kinds = ["report", "chapter"] }', 'filters = { kinds = "report" }', ":22: filters: kinds: "),
@@ -66,6 +67,18 @@ def test_the_toml_block_is_read_with_defaults(tmp_path):
 def test_a_bad_value_stops_with_its_line_and_key(tmp_path, old, new, where):
     with pytest.raises(LitError, match=f"plan.md{where}"):
         lit_plan.read_plan(write_plan(tmp_path, PLAN.replace(old, new)))
+
+
+def test_the_line_is_found_past_a_comment_after_a_table_s_name(tmp_path):
+    text = PLAN.replace('[[strand]]\nid = "w1"', '[[strand]]   # the web\nid = "w1"')
+    with pytest.raises(LitError, match="plan.md:23: allowance: "):
+        lit_plan.read_plan(write_plan(tmp_path, text.replace("allowance = 6", "allowance = 0")))
+
+
+def test_a_plan_that_isnt_utf_8_says_so(tmp_path):
+    write_plan(tmp_path, PLAN).write_bytes(PLAN.replace("Prose", "Pros\u00e9").encode("latin-1"))
+    with pytest.raises(LitError, match="plan.md: not UTF-8"):
+        lit_plan.read_plan(tmp_path / "plan.md")
 
 
 def test_the_plan_needs_exactly_one_toml_block(tmp_path):
@@ -126,7 +139,15 @@ def test_init_makes_the_run_and_never_overwrites(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["verify", "abstracts", "ingest", "lookup", "merge", "link", "status", "search",
-                                  "resume", "init", "setup", "fetch", "find", "inbox"])
+                                  "resume", "init", "setup", "fetch", "find", "inbox", "screen"])
 def test_a_strand_id_that_is_a_commands_purpose_is_refused(tmp_path, name):
     with pytest.raises(LitError, match=f"plan.md:11: id: {name} is reserved"):
         lit_plan.read_plan(write_plan(tmp_path, PLAN.replace('id = "s1"', f'id = "{name}"')))
+
+
+def test_an_unknown_table_is_named_with_its_own_line(tmp_path):
+    plan = tmp_path / "plan.md"
+    for head in ("[[strands]]", "[extra]"):
+        plan.write_text(f'# Plan\n\n```toml\n[settings]\nyears = ""\n\n{head}\nid = "a"\n```\n', encoding="utf-8")
+        with pytest.raises(lit_plan.LitError, match=r"^plan\.md:7: .*not a table lit reads"):
+            lit_plan.read_plan(plan)

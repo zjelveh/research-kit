@@ -1,17 +1,21 @@
 ---
 name: retrieve
-description: Use when getting the full text of papers selected in a lit run folder (selected.txt), for a literature review, a meta-analysis or a reading list; when filing PDFs a person downloaded into a run's inbox; or when a run's library list (needs_download.md) or PDFs to confirm need attention.
+description: Use when getting the full text of papers selected in a lit run folder (by selected.txt, or forwarded by /lit:screen), for a literature review, a meta-analysis or a reading list; when filing PDFs a person downloaded into a run's inbox; or when a run's library list (needs_download.md) or PDFs to confirm need attention.
 ---
 
 # Retrieval (lit)
 
-Retrieval gets the PDFs of the papers in a run's `selected.txt` and checks that each one is the paper. lit is the only writer of its store; each command holds the run's lock, and a second one on the same run exits 77.
+Retrieval gets the PDFs of a run's selected papers and checks that each one is the paper. lit is the only writer of its store; each command holds the run's lock, and a second one on the same run exits 77.
 
 **No citation from memory (hard rule).** A paper's details come from the run's records, never from memory. A PDF is the paper only when lit's identity check passes, or a person confirms it. The caller's rules apply on top: in a research-kit project, `/kit:lit`'s `.bib` and `map.md` rules; in a course, every citation is retrieved from its source before it enters `readings.bib`.
 
 ## 1. The selection
 
-`selected.txt` comes from the caller: the user (and, for a reading list, the course session) chooses the papers, one ID per line (`W0012`), with a priority from 1 (first) to 3 (default 2). Never add a paper to it yourself. lit needs poppler (`pdftotext`, `pdftoppm`); `"${CLAUDE_PLUGIN_ROOT}/bin/lit" setup` says whether it is there.
+`selected.txt` comes from the caller: the user (and, for a reading list, the course session) chooses the papers, one ID per line (`W0012`), with a priority from 1 (first) to 3 (default 2). Never add a paper to it yourself.
+
+In a run screened with `/lit:screen`, every forwarded paper is selected too, at priority 3, with no line in `selected.txt`. A line there gives a paper a higher priority.
+
+lit needs poppler (`pdftotext`, `pdftoppm`); `"${CLAUDE_PLUGIN_ROOT}/bin/lit" setup` says whether it is there.
 
 ## 2. What leaves the machine
 
@@ -36,7 +40,7 @@ A PDF poppler can't read is logged `error` ("unreadable PDF") and deleted; the n
 ## 4. Find-copy agents
 
 For the selected papers still missing after fetch (`needs_download.md` lists them, with what was tried):
-1. Plan the web-search allowances by priority: 4, 2 and 1 searches for priorities 1, 2 and 3. Show the user the total, and wait for approval. When it exceeds what this session allows, split the pass across sessions. lit never edits settings.
+1. Plan the web-search allowances by priority: 4, 2 and 1 searches for priorities 1, 2 and 3. Show the user the total, and wait for approval. After a screening, many papers can be missing: offer the library list first (section 6), and let the user choose which priorities the agents cover. When it exceeds what this session allows, split the pass across sessions. lit never edits settings.
 2. Dispatch agents with `find-copy-brief.md` (in this skill's folder), filling in `{papers}` (each paper's ID, title, authors, year, venue, DOI or ISBN, and its allowance) and `{file}` (`<run>/agents/find-<n>.jsonl`, a new `<n>` for each agent).
 3. Agents never download a file: they return URLs only, and the brief says so. Then, for each file:
    ```

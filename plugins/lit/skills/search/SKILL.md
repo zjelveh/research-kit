@@ -18,7 +18,7 @@ A search is a run folder: a plan, a record of every call, papers merged from rec
    ```
 3. Write `plan.md` with the user: the question in prose, then its one `toml` block.
    - `[settings]`: `languages` (ISO codes; `[]` for all), `types`, `years` (`"2010-2026"`), `grey`.
-   - One `[[strand]]` per search: `id`, `source` (`openalex`, `crossref`, `s2`, `pubmed`, `arxiv` or `web`), `query`, `filters`, `cap`. An `id` can't be a name lit logs its own calls under (`verify`, `abstracts`, `ingest`, `lookup`, `merge`, `link`, `status`, `search`, `resume`, `init`, `setup`, `fetch`, `find`, `inbox`). `field = "fulltext"` makes an OpenAlex strand a full-text search. A web strand's `query` is its topic, `filters.kinds` the kinds of document wanted, and `allowance` its web searches.
+   - One `[[strand]]` per search: `id`, `source` (`openalex`, `crossref`, `s2`, `pubmed`, `arxiv` or `web`), `query`, `filters`, `cap`. An `id` can't be a name lit logs its own calls under (`verify`, `abstracts`, `ingest`, `lookup`, `merge`, `link`, `status`, `search`, `resume`, `init`, `setup`, `fetch`, `find`, `inbox`, `screen`). `field = "fulltext"` makes an OpenAlex strand a full-text search. A web strand's `query` is its topic, `filters.kinds` the kinds of document wanted, and `allowance` its web searches.
 4. List the papers the search should find in `known.csv` (`key`, `citation`; optional `doi`, `title`, `year`, `first_author`, `type`): a syllabus's readings, or the studies that earlier reviews list. A row with a DOI and no title is judged by the DOI's first author and year, and the row's own columns come before its citation. With `first_author` filled in (as the record writes it: "Zhang, Wei", the whole of a hyphenated surname), a DOI to another author's paper shows as a `mismatch`, and a citation that gives the full reference catches a wrong DOI through the searches. A descriptive citation with no `first_author` and no year can't: fill those in, and the title when you know it, since only a title catches a DOI to the same author's other paper.
 5. Show the plan and the total web-search allowance, and wait for the user's approval.
 
@@ -52,6 +52,8 @@ Run each with a 600-second timeout; run a long strand in the background.
 - `recall.md`: each known paper's verdict, and which strand found it, or that every strand missed it. A missed known paper suggests a strand: propose one to the user, and never add it without approval. A known paper that a search matched only in part keeps its own paper, and `recall.md` names the candidate with the fields that differ: show both to the user, and join them with `lit link` only with approval.
 - Papers join by DOI, OpenAlex id, PMID or arXiv id, or by a long title when the years and first authors agree, so one paper can still show up twice; a wrong join can't be undone. Possible versions: show each pair to the user. With approval, `"${CLAUDE_PLUGIN_ROOT}/bin/lit" link <run> W1 W2` merges it, and `"${CLAUDE_PLUGIN_ROOT}/bin/lit" link <run> --distinct W1 W2` keeps the two apart for good.
 - Web strands whose agents reported `not-searched`: send those out again, and only those.
+
+For a systematic review or a meta-analysis, `/lit:screen` comes next: it screens the papers by written criteria and reports the PRISMA flow. For a reading list, the user picks the papers in `selected.txt`, and `/lit:retrieve` gets them.
 
 ## Rules
 

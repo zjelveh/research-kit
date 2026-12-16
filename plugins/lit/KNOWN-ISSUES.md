@@ -19,7 +19,7 @@
 - **Semantic Scholar** search stops at 1,000 results; `status.md` says when a strand stopped there while the search reported more. Calls go 3 s apart without `S2_API_KEY`, 1.1 s with it.
 - **PubMed** esearch returns only a search's first 9,999 PMIDs, so a strand stops there; `status.md` says so when the search reported more. An esearch answer that reports an `ERROR` is a failed page, not the end.
 - **arXiv queries** with a `:` are sent as written; others are searched as `all:` words joined by AND. An empty page before the reported total is a failed page, not the end, and isn't saved, so `lit resume` asks again.
-- **Strand ids** can't be the names lit logs its own calls under (`verify`, `abstracts`, `ingest`, `lookup`, `merge`, `link`, `status`, `search`, `resume`, `init`, `setup`, `fetch`, `find`, `inbox`); `plan.md` is refused with the line.
+- **Strand ids** can't be the names lit logs its own calls under (`verify`, `abstracts`, `ingest`, `lookup`, `merge`, `link`, `status`, `search`, `resume`, `init`, `setup`, `fetch`, `find`, `inbox`, `screen`); `plan.md` is refused with the line.
 - **Types** are mapped from each source's own list onto lit's (article, book, book-chapter, report, dissertation, preprint, conference-paper, dataset, review, other); an unusual type becomes `other`.
 
 ## Records and papers
@@ -72,6 +72,24 @@
 - **A lookup deferred during fetch** (OpenAlex, Semantic Scholar or Crossref) doesn't stop the downloads; the fetch is queued, and `lit resume` runs it again after the reset.
 - **Crossref's `updated-by`** is read in `fetch` for every selected paper with a DOI, so `status.md` lists a retraction before anyone reads the paper.
 
+## Screening
+
+- **No full text yet.** lit 0.4.0 screens on title and abstract. The full-text boxes of the PRISMA flow say "not screened yet", and `--stage fulltext` is refused, until lit 0.5.0.
+- **The screeners are agents of one model,** so they can share a mistake. Their agreement says how alike they read, and the user's sample says how often they're wrong.
+- **The interval** for the wrong exclusions is the exact (Clopper-Pearson) 95% interval of the sample. It treats the sample as small next to all the exclusions, so it's too wide when the sample is most of them. When the sample is every exclusion, lit gives the count and no interval.
+- **The sample can change** while exclusions still come in: the draw is fixed by the run's seed, and a new exclusion can take a place in it. A paper pushed out keeps the user's decision and leaves the estimate. Judge the sample once nothing is left to screen.
+- **The agents' decisions on the pilot** are hidden in lit's views and in what its commands print until the user has judged the paper. They are in `decisions.jsonl` and in `screen/out/` all the same.
+- **Counts can hint at the sample.** Its rows hide the agents' reasons, but `prisma.md` counts all the exclusions by code. When there are few of them, or all have one code, the counts give reasons away.
+- **The user's decision isn't always blind.** The pilot and the sample are. A paper that the user judged for another reason first, and that enters the sample later, counts with the decision it has.
+- **`review.csv`** is read as UTF-8 or Windows-1252, with commas or semicolons. A file saved as a workbook (`.xlsx`) is refused. An apostrophe before `=`, `+`, `-` or `@` keeps a spreadsheet from running a title as a formula.
+- **A row out of date** is skipped and named: its paper was screened again, merged or decided in chat after the file was written. `review` writes the rows anew.
+- **A merged paper** whose two versions were decided differently waits for the user. Until then it counts as forwarded, and `fetch` gets it.
+- **Notices of retraction** found after the user's decision bring the paper back to `review.csv` once. A correction or an erratum doesn't.
+- **An abstract over 3,000 characters** is cut in the batches and in `review.csv`, with a note.
+- **Counts are of papers.** lit merges a paper's versions, but doesn't know when two papers report one study.
+- **A record's column in the PRISMA flow** (databases or other methods) comes from the search that found it. For a search no longer in `plan.md`, it comes from the calls that lit logged.
+- **Identical files** are found by comparing the PDFs in `pdfs/`, so `status.md` lists none on a computer without them.
+
 ## The identity check
 
 - **Title words** are words of 4 or more letters, stopwords and `[bracketed]` text left out. A paper with fewer than 3 has a short title, which its words can't decide: fetch and agents' links keep its file only on its DOI, and the inbox files it only with `--as`.
@@ -84,7 +102,7 @@
 
 ## Find-copy agents
 
-- **Agents' files** are `agents/find-<n>.jsonl`, inside the run; `lit ingest` tells them from a web strand's files by that name. A paper that already has a file isn't tried again, nor one that isn't in `selected.txt`; at most 10 links a paper are tried, and a link a past command answered for good (paywalled, not found, the wrong paper, a person's `confirm <W> no` included) isn't asked again. A file over 2 MB is refused. A bad line (not JSON, not UTF-8, a status that isn't a word) is skipped and the rest go on; what was skipped is reported by line number or as a count, never by its URL or note.
+- **Agents' files** are `agents/find-<n>.jsonl`, inside the run; `lit ingest` tells them from a web strand's files by that name. A paper that already has a file isn't tried again, nor one that isn't selected (in `selected.txt`, or forwarded by the screening); at most 10 links a paper are tried, and a link a past command answered for good (paywalled, not found, the wrong paper, a person's `confirm <W> no` included) isn't asked again. A file over 2 MB is refused. A bad line (not JSON, not UTF-8, a status that isn't a word) is skipped and the rest go on; what was skipped is reported by line number or as a count, never by its URL or note.
 - **Status lines** are logged per paper; `status.md`'s "Find-copy agents" lists the papers whose agent reported `not-searched`, to send out again: only those still selected and without a file. A paper whose agent wrote no status line isn't listed: `/lit:retrieve` compares what it sent with what came back.
 
 ## The library list and the inbox

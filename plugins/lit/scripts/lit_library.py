@@ -1,4 +1,5 @@
-"""needs_download.md, the library list (lit spec §6.4): the selected papers still without a file, in priority order,
+"""needs_download.md, the library list (lit spec §6.4): the selected papers (selected.txt's, and those that the
+screening forwards) still without a file, in priority order,
 then by year (unknown last), each with its title, authors, year, venue, DOI or ISBN, a link and what was tried (each
 request by its last word, a person's included). A DOI's link (percent-encoded) goes through `library_proxy` when that
 is set; a paper without a DOI gets `library_search` with its title. The list is generated and never edited; hand
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lit_paths  # noqa: E402
 from lit_download import doi_url  # noqa: E402
 from lit_paths import LitError  # noqa: E402
-from lit_store import has_file, num  # noqa: E402
+from lit_store import DECISIONS, has_file, num  # noqa: E402
 
 TRIES = ("download", "page", "inbox")
 NO_SEARCH = "; set library_search in lit's settings for a catalogue link"
@@ -71,9 +72,16 @@ def library_text(store) -> str:
            "Download each paper below into this run's `inbox/` folder (any file name), then run `lit inbox <run>` to "
            "see where each file goes and `lit inbox <run> --apply` to file them. This list is generated: hand notes "
            "about a paper go in `notes.md`.", ""] + ([error, ""] if error else [])
+    if (store.run / DECISIONS).exists():
+        import lit_screen
+        if why := lit_screen.load(store).error:
+            out += [f"This list lacks the papers that the screening brought forward: {why}", ""]
+            if not missing:
+                return "\n".join(out)
     if not missing:
         return "\n".join(out + ["Nothing to download: every selected paper has a file." if selected
-                                else "No papers are selected yet (selected.txt)."]) + "\n"
+                                else "No papers are selected yet: none in selected.txt, and none forwarded by lit "
+                                     "screen."]) + "\n"
     notes = tried(store)
     for n, w in enumerate(missing, 1):
         row = works[w]

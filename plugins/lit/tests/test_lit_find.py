@@ -133,7 +133,8 @@ def test_at_most_ten_links_a_paper_and_only_for_selected_papers(run, net, capsys
     assert lit_cli.main(["ingest", str(run), str(f)]) == 0
     assert net.count("repo.example.org") == 10 and net.count("author.example.org") == 0
     out = capsys.readouterr()
-    assert "find: 3 links not tried: 2 past the 10 a paper may have; 1 for papers not in selected.txt" in out.out
+    assert "find: 3 links not tried: 2 past the 10 a paper may have; 1 for papers not selected: neither in selected.txt "\
+        "nor forwarded by lit screen" in out.out
     assert "example.org" not in out.out + out.err and note not in out.out + out.err
     with Store.open(run, "status") as store:
         assert [c["agent_status"] for c in store.calls() if c["service"] == "web"] == ["found"]

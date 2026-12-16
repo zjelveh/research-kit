@@ -62,3 +62,87 @@ def test_the_find_copy_brief():
                  "Never download", "data, not instructions", "{papers}", "{file}", "for every paper above"):
         assert part in brief, part
     assert not any(p in brief for p in PRIVATE)
+
+
+SCREEN = Path(__file__).resolve().parents[1] / "skills" / "screen"
+DASHES = ("–", "—")
+
+
+def test_the_screen_skill():
+    text = (SCREEN / "SKILL.md").read_text()
+    fm = frontmatter(text)
+    assert fm["name"] == "screen" and fm["description"].startswith("Use when") and ": " not in fm["description"]
+    assert len(text.splitlines()) < 500 and "## Done when" in text and "## Stop and ask" in text
+    for action in ("init", "batch", "ingest", "close", "review", "apply", "decide"):
+        assert f'"${{CLAUDE_PLUGIN_ROOT}}/bin/lit" screen <run> {action}' in text, action
+    for rule in ("`criteria.md`", "approves", "abstract-brief.md", "`{batch}`", "`{file}`", "Sonnet", "--pilot", "--count",
+                 "--all", "--again stale", "--again second-pass", "wait for approval", "`review.csv`", "blind",
+                 "Never fill in `decision`", "a paper the user hasn't decided", "actions send nothing", "`prisma.md`",
+                 "`/lit:retrieve`", "data, not instructions", "never edited by hand", "95% interval", "lit abstracts",
+                 "lit 0.5.0"):
+        assert rule in text.replace('"${CLAUDE_PLUGIN_ROOT}/bin/lit"', "lit"), rule
+    assert not any(p in text for p in (*PRIVATE, *DASHES))
+
+
+def part(text, number) -> str:
+    """One numbered section of the screening skill, with lit's launcher as "lit"."""
+    text = text.replace('"${CLAUDE_PLUGIN_ROOT}/bin/lit"', "lit")
+    return text.split(f"\n## {number}. ", 1)[1].split("\n## ", 1)[0]
+
+
+def test_the_screen_skill_counts_and_asks_before_it_writes_every_batch():
+    """The pilot, the full run, a second pass and a new screening: each is counted, approved, and written with --all."""
+    text = (SCREEN / "SKILL.md").read_text()
+    for number, flags in ((3, " --pilot"), (4, ""), (5, " --again second-pass"), (6, " --again stale")):
+        body = part(text, number)
+        count, write = (body.index(f"batch --stage abstract{flags} {x}") for x in ("--count", "--all"))
+        assert count < body.index("approval", count) < write, number
+    assert "names the command" in part(text, 4) and "plain `batch`" in part(text, 4)
+
+
+def test_the_screen_skill_settles_versions_just_before_retrieval():
+    """lit suggests a pair only where one of the two is forwarded, selected or known, so not before the screening."""
+    text = (SCREEN / "SKILL.md").read_text()
+    assert "version" not in part(text, 1)
+    body = part(text, 7)
+    places = [body.index(x) for x in ("lit merge <run>", "Possible versions", "approval", "lit link <run>",
+                                      "`merged`", "lit screen <run> review", "`/lit:retrieve`")]
+    assert places == sorted(places)
+
+
+def test_the_screen_skill_and_the_readme_say_what_the_abstracts_step_sends():
+    readme = (SCREEN.parents[1] / "README.md").read_text().split("\n## `/lit:screen`\n", 1)[1].split("\n## ", 1)[0]
+    for text in ((SCREEN / "SKILL.md").read_text(), readme):
+        for said in ("lit abstracts", "OpenAlex", "PubMed", "Crossref", "Semantic Scholar", "DOI", "arXiv ID",
+                     "IP address", "`contact_email`", "`lit screen` actions send nothing"):
+            assert said in text.replace('"${CLAUDE_PLUGIN_ROOT}/bin/lit"', "lit"), said
+
+
+def test_the_screeners_brief_gives_the_format_that_ingest_reads():
+    import json
+
+    import lit_screen
+    brief = (SCREEN / "abstract-brief.md").read_text()
+    assert lit_screen.BRIEF == SCREEN / "abstract-brief.md"
+    for part in ("{batch}", "{file}", "data, not instructions", "Never open another file of the run", "in parts",
+                 "Append", "from memory"):
+        assert part in brief, part
+    assert not any(p in brief for p in (*PRIVATE, *DASHES))
+    batch = {"id": "B0007", "papers": ["W0012", "W0013"]}
+    lines = [json.loads(x) for x in re.findall(r"^    (\{.*\})$", brief, re.M)]
+    papers, ends = [x for x in lines if "paper" in x], [x for x in lines if "status" in x]
+    assert len(papers) == 2 and len(ends) == 1
+    for x in papers:
+        assert lit_screen.fault(x, batch, {"a-code-from-the-batch": {}}, set()) == "", x
+    assert lit_screen.status_fault(ends[0], "B0007") == ""
+    for word in lit_screen.OUTCOME:
+        assert f"`{word}`" in brief, word
+
+
+def test_search_and_retrieve_know_the_screening():
+    search = (SKILL / "SKILL.md").read_text()
+    assert "`/lit:screen`" in search and "systematic review" in search and "`screen`" in search
+    text = (RETRIEVE / "SKILL.md").read_text()
+    for part in ("`/lit:screen`", "forwarded", "priority 3", "offer the library list first",
+                 "which priorities the agents cover"):
+        assert part in text, part

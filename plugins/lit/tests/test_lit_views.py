@@ -197,7 +197,7 @@ def test_retrieval_in_status(tmp_path):
         store.log_call(service="web", purpose="find", outcome="deferred", paper="W0004",
                        agent_status="not-searched", count=0, request="b")         # the last word counts
     lines = (run / "status.md").read_text().splitlines()
-    for line in ("- retrieved: 1; not retrieved: 4 (check 1, not tried 1, paywalled 1, scan 1)",
+    for line in ("- retrieved: 3 (2 waiting for `lit confirm`); not retrieved: 2 (not tried 1, paywalled 1)",
                  "- W0002: check: check pdfs/W0002.pdf, then `lit confirm <run> W0002 yes` or `no`",
                  "- W0003: scan: look at pdfs/W0003-p1.png, then `lit confirm <run> W0003 yes` or `no`",
                  "- agents: 0 found, 0 nothing, 1 not searched (0 searches)", "- not searched: W0004"):
