@@ -1,7 +1,6 @@
 """The user's checks (screening spec §7): review.csv and apply, decide, the pilot compared with the screeners, the
 random sample of the exclusions and its error rate."""
 import csv
-import io
 import json
 import math
 from collections import Counter
@@ -12,7 +11,8 @@ import lit_criteria
 import lit_merge
 import lit_screen
 from lit_store import Store
-from screen_kit import add, answer, batches, change, decisions, judge, lit, make, record, settings, state
+from screen_kit import (FULL, add, answer, batches, change, decisions, fill, full, judge, lit, make, read, record, settings,
+                        sheet, state)
 
 OUT = "exclude:no-towns"
 
@@ -39,23 +39,6 @@ def put(run, wid, *args, **kw):
 def loaded(run, what):
     with Store.open(run, "status") as store:
         return what(lit_screen.load(store))
-
-
-def sheet(run) -> list[dict]:
-    return list(csv.DictReader(io.StringIO((run / "review.csv").read_text(encoding="utf-8-sig"))))
-
-
-def fill(run, answers, *, sep=",", encoding="utf-8-sig") -> None:
-    """The user's decisions in review.csv, "exclude:no-towns:a note", saved as a spreadsheet saves it."""
-    rows = sheet(run)
-    for r in rows:
-        if r["paper"] in answers:
-            r["decision"], r["code"], r["note"] = (answers[r["paper"]].split(":") + ["", ""])[:3]
-    buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=list(rows[0]), delimiter=sep, lineterminator="\r\n")
-    w.writeheader()
-    w.writerows(rows)
-    (run / "review.csv").write_bytes(buf.getvalue().encode(encoding))
 
 
 def mine(run) -> list[tuple]:
@@ -134,8 +117,8 @@ def test_the_file_is_written_for_excel(tmp_path):
         put(run, w, "include", OUT)
     assert lit("screen", run, "review") == 0
     raw = (run / "review.csv").read_bytes()
-    assert raw.startswith(b"\xef\xbb\xbfwhy,stage,paper,title,authors,year,venue,doi,abstract,agents,seen,decision,"
-                          b"code,note\n")
+    assert raw.startswith(b"\xef\xbb\xbfwhy,stage,paper,title,authors,year,venue,doi,abstract,file,agents,seen,"
+                          b"decision,code,note\n")
     one, two = sheet(run)
     assert (one["title"], one["venue"], one["abstract"]) == ("'=SUM(1) of widgets", "'@Towns", "'-5% gizmos")
     assert one["authors"] == "Zoë Ünal; Jane Doe" and one["doi"] == "10.5555/w.1" and one["year"] == "2019"
@@ -248,7 +231,7 @@ def test_rows_that_name_no_paper_or_one_twice(run, capsys):
     split3(run)
     rows = sheet(run)
     rows = [{**rows[0], "decision": "include"}, {**rows[0], "decision": "unsure"},
-            {**rows[1], "paper": "W0099", "decision": "include"}, {**rows[2], "stage": "fulltext", "decision": "include"}]
+            {**rows[1], "paper": "W0099", "decision": "include"}, {**rows[2], "stage": "third", "decision": "include"}]
     with (run / "review.csv").open("w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))
         w.writeheader()
@@ -256,7 +239,7 @@ def test_rows_that_name_no_paper_or_one_twice(run, capsys):
     assert lit("screen", run, "apply") == 0
     err = capsys.readouterr().err
     assert "row 3 (W0001): the file has this paper twice" in err and "row 4 (W0099): no such paper" in err
-    assert "row 5 (W0003): full-text screening comes in lit 0.5.0" in err
+    assert "row 5 (W0003): a stage other than abstract and fulltext" in err
     assert mine(run) == [("W0001", "include", "", "")]
 
 
@@ -424,9 +407,7 @@ def test_a_decision_that_is_refused_records_nothing(run, capsys, args, message):
     assert message in capsys.readouterr().err and decisions(run) == []
 
 
-def test_decide_at_full_text_and_out_of_scope(run, capsys):
-    assert lit("screen", run, "decide", "include", "W0001", "--stage", "fulltext") == 2
-    assert "full-text screening comes in lit 0.5.0" in capsys.readouterr().err
+def test_decide_out_of_scope(run, capsys):
     settings(run, "[settings]", '[settings]\ntypes = ["book"]')
     assert decide(run, "include", "W0001") == 2 and "out of scope" in capsys.readouterr().err
     assert decisions(run) == []
@@ -588,6 +569,60 @@ def test_no_file_gives_the_agents_reason_for_a_paper_of_the_sample(tmp_path, cap
     assert {(r["why"], r["agents"], r["seen"]) for r in sheet(run)} == {("sample", "hidden until you decide", "")}
     lines = [x for text in (*views(run).values(), out.out, out.err) for x in text.splitlines()]
     assert not [x for x in lines if "W000" in x and any(y in x for y in ("no-towns", "as it says", "second pass"))]
+
+
+@pytest.mark.parametrize("stage", ["abstract", "fulltext"])
+def test_every_file_and_line_is_the_same_whatever_the_agents_said_of_an_unjudged_sample(tmp_path, capsys, stage):
+    """Which code excluded a paper of the sample, how near its quote is, and what a second pass said of it."""
+    said = []
+    for name in "ab":
+        (tmp_path / name).mkdir()
+        size = "sample = 0\nsample_fulltext = 3" if stage == "fulltext" else "sample = 3\nsample_fulltext = 0"
+        run = full(tmp_path / name, n=8, criteria=FULL.replace("readers = 1", f"readers = 1\n{size}"))
+        with Store.open(run, "screen") as store:
+            store.set_screening({"seed": "cd" * 16, "pilot": []})
+            sample = sorted((f"W{n:04d}" for n in range(1, 9)),
+                            key=lambda w: lit_screen.order("cd" * 16, f"sample:{stage}", w))[:3]
+            for w in (f"W{n:04d}" for n in range(1, 9)):
+                code = "exclude:no-towns" if name == "b" and w in sample else \
+                    "exclude:not-empirical" if stage == "abstract" else "exclude:no-comparison"
+                if stage == "abstract":
+                    judge(store, w, code, code)
+                else:
+                    read(store, w, code, check="uphold", quote="near" if name == "b" and w == sample[0] else "ok")
+            for w, second in ((sample[0], "include"), (sample[1], "exclude:no-towns")):
+                second = second if name == "a" else "exclude:no-comparison" if stage == "fulltext" else "unsure"
+                judge(store, w, second=second) if stage == "abstract" else read(store, w, second=second)
+            assert lit_screen.load(store).sample(stage) == sample
+        capsys.readouterr()
+        for args in (("review",), *(("batch", "--stage", stage, "--again", again, "--count") for again in ("second-pass", "stale")),
+                     ("batch", "--stage", stage, "--count")):
+            assert lit("screen", run, *args) == 0
+        lit("screen", run, "batch", "--stage", "abstract", "--again", "second-pass", "--all")
+        for bid, b in batches(run).items():
+            if not b["closed"]:
+                assert sample[2] in b["papers"]
+                lit("screen", run, "ingest", answer(run, bid, {sample[2]: "include" if name == "a" else "review"}, default=OUT))
+        out = capsys.readouterr()
+        said.append(({**views(run), "review.csv": (run / "review.csv").read_text(), "included": (run / "included.csv").read_text()},
+                     (out.out + out.err).replace(str(run), "RUN")))
+    files, printed = said[0]
+    for name in files:
+        assert files[name] == said[1][0][name], name
+    assert printed == said[1][1]
+    box = json.loads(files["prisma.json"])["excluded"] if stage == "abstract" else \
+        json.loads(files["prisma.json"])["full_text"]["excluded"]
+    assert box["total"] == 8 and box["hidden"] == 3 and sum(box["agents"].values()) == 5
+    assert "| in the sample, its reason hidden until judged | | 3 | 0 | 3 |" in files["prisma.md"]
+    assert all("3 in the sample, reasons hidden until judged" in files[f] for f in ("prisma.tex", "prisma.md"))
+    assert "  1 in the sample, its reason hidden until judged" in printed
+    if stage == "abstract":
+        assert "what they say is hidden until the user has judged the sample" in printed
+    else:
+        assert files["prisma.md"].count("In the sample: its reason is hidden") == 3
+    decide(run, "exclude", sample[0], "--code", "no-towns") if stage == "abstract" else \
+        lit("screen", run, "decide", "exclude", sample[0], "--stage", "fulltext", "--code", "no-towns")
+    assert "its reason hidden until judged | | 2 | 0 | 2 |" in (run / "prisma.md").read_text()
 
 
 # -- the sample ------------------------------------------------------------------------------------------------------

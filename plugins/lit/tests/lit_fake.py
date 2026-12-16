@@ -171,15 +171,13 @@ def _pdf_text(s: str) -> str:
     return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def pdf_bytes(*pages) -> bytes:
-    """A minimal PDF in plain ASCII, one page per list of lines, with a text layer pdftotext reads (Helvetica).
-    pdf_bytes([]) is a page without text: a scan, as the identity check sees it."""
-    n = len(pages)
+def _pdf(streams: list[str], encoding: str = "") -> bytes:
+    """A minimal PDF, one page per content stream, in Helvetica (Latin-1)."""
+    n = len(streams)
     objs = ["<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [" + " ".join(f"{4 + 2 * i} 0 R" for i in range(n)) + f"] /Count {n} >>",
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
-    for i, lines in enumerate(pages):
-        stream = "BT /F1 11 Tf 14 TL 72 720 Td " + " ".join(f"({_pdf_text(t)}) Tj T*" for t in lines) + " ET"
+            f"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica {encoding}>>"]
+    for i, stream in enumerate(streams):
         objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "
                     f"/Contents {5 + 2 * i} 0 R >>")
         objs.append(f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream")
@@ -190,7 +188,36 @@ def pdf_bytes(*pages) -> bytes:
     xref = len(out)
     out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
     out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
-    return out.encode("ascii")
+    return out.encode("latin-1")
+
+
+def pdf_bytes(*pages) -> bytes:
+    """A minimal PDF in plain ASCII, one page per list of lines, with a text layer pdftotext reads (Helvetica).
+    pdf_bytes([]) is a page without text: a scan, as the identity check sees it."""
+    return _pdf(["BT /F1 11 Tf 14 TL 72 720 Td " + " ".join(f"({_pdf_text(t)}) Tj T*" for t in lines) + " ET"
+                 for lines in pages])
+
+
+GLYPHS = {"\ufb01": "\x01", "\ufb02": "\x02", "\u2019": "\x03", "\u201c": "\x04", "\u201d": "\x05", "\u2212": "\x06"}
+
+
+def placed_pdf(*pages) -> bytes:
+    """A PDF laid out by hand: each page is a list of (x, y, text) or (x, y, text, size), the lines of a column 12
+    apart. Ligatures (fi, fl), curly quotes, a minus sign and Latin-1's letters are glyphs of their own, as a
+    publisher's PDF has them."""
+    def stream(page):
+        def line(x, y, text, size=10):
+            for char, code in GLYPHS.items():
+                text = text.replace(char, code)
+            return f"BT /F1 {size} Tf {x} {y} Td ({_pdf_text(text)}) Tj ET"
+        return "\n".join(line(*item) for item in page)
+    return _pdf([stream(p) for p in pages], "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences "
+                "[1 /fi /fl /quoteright /quotedblleft /quotedblright /minus] >> ")
+
+
+def column(lines, x=60, top=700) -> list[tuple]:
+    """Lines set one under another, from `top` down."""
+    return [(x, top - 12 * n, line) for n, line in enumerate(lines)]
 
 
 FILLER = ["This invented text fills a page with plain sentences about nothing in particular at all.",

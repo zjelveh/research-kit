@@ -198,6 +198,20 @@ def test_hand_written_files_are_never_written(run):
     assert {name: (run / name).read_bytes() for name in hand} == before
 
 
+@pytest.mark.parametrize("no", ["W0001", "W0002"])
+def test_a_no_never_touches_the_same_bytes_that_a_merge_kept(run, no):
+    """One PDF under two citations. The user says that it isn't one of the papers, and then that the two are one paper."""
+    put(run, "a.pdf", GOOD)
+    for wid in ("W0001", "W0002"):
+        assert lit_cli.main(["inbox", str(run), "--apply", "--as", f"a.pdf={wid}"]) == 0
+    assert lit_cli.main(["confirm", str(run), no, "no"]) == 0
+    for command in (["link", str(run), "W0001", "W0002"], ["merge", str(run)], ["inbox", str(run)]):
+        assert lit_cli.main(command) == 0
+        assert (run / "pdfs" / "W0001.pdf").read_bytes() == GOOD and retrieval(run)["W0001"] == "ok (library)"
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0                                  # and now it isn't
+    assert lit_cli.main(["inbox", str(run)]) == 0 and not list((run / "pdfs").glob("W0001*"))
+
+
 def test_confirm_needs_the_line_that_brought_the_file(run, capsys):
     (run / "pdfs").mkdir()
     (run / "pdfs" / "W0001.pdf").write_bytes(GOOD)                      # put there by hand: no line in calls.jsonl
@@ -638,6 +652,169 @@ def test_a_confirm_run_again_after_it_finished_says_so(run, monkeypatch, capsys,
     capsys.readouterr()
     assert lit_cli.main(["confirm", str(run), "W0001", answer]) == 0
     assert f"confirm: W0001: {value} (confirmed already)" in capsys.readouterr().out
-    assert lit_cli.main(["confirm", str(run), "W0001", "no" if answer == "yes" else "yes"]) == 2
     with Store.open(run, "status") as store:
         assert len([c for c in store.calls() if c.get("by") == "person" and not c.get("sha256")]) == 1
+    # a no after a yes takes the file out again (a wrong document found by reading it); a yes after a no has no file
+    assert lit_cli.main(["confirm", str(run), "W0001", "no" if answer == "yes" else "yes"]) == (0 if answer == "yes" else 2)
+    assert retrieval(run)["W0001"] == "missing: wrong-paper"
+
+
+# -- confirm no on an ok file, and bytes a person refused (screening spec §5) ---------------------------------------------
+
+def refuse_good(run) -> None:
+    """W0001's file came in by itself, and reading it showed that it is another paper."""
+    put(run, "good.pdf", GOOD)
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0 and retrieval(run)["W0001"] == "ok (library)"
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0
+
+
+def test_confirm_no_takes_an_ok_file_out(run, capsys):
+    refuse_good(run)
+    assert "confirm: W0001: missing: wrong-paper" in capsys.readouterr().out
+    assert retrieval(run)["W0001"] == "missing: wrong-paper" and not list((run / "pdfs").glob("W0001*"))
+    with Store.open(run, "status") as store:
+        last = store.calls()[-1]
+    assert (last["outcome"], last["by"], last["purpose"], last["identity"], last["file_sha256"]) == \
+        ("wrong-paper", "person", "inbox", "pass", hashlib.sha256(GOOD).hexdigest())
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0                       # run again
+    assert "(confirmed already)" in capsys.readouterr().out
+    assert lit_cli.main(["confirm", str(run), "W0001", "yes"]) == 2
+
+
+def test_yes_is_still_only_for_a_file_that_waits(run, capsys):
+    put(run, "good.pdf", GOOD)
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
+    assert lit_cli.main(["confirm", str(run), "W0001", "yes"]) == 2
+    assert "W0001 has no file waiting for a person (retrieval: ok (library))" in capsys.readouterr().err
+
+
+def test_the_inbox_files_bytes_a_person_refused_only_when_the_user_names_the_paper(run, capsys):
+    refuse_good(run)
+    capsys.readouterr()
+    put(run, "copy.pdf", GOOD)
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
+    assert capsys.readouterr().out.count("filed before (as W0001); skipped") == 2
+    assert retrieval(run)["W0001"] == "missing: wrong-paper" and not list((run / "pdfs").glob("W0001*"))
+    assert lit_cli.main(["inbox", str(run), "--apply", "--as", "copy.pdf=W0003"]) == 0      # it may be another paper's
+    assert "keeps that file" not in capsys.readouterr().out and retrieval(run)["W0003"] == "ok (library)"
+    put(run, "other.pdf", paper_pdf(PAPERS[0][1], "Jane Doe", "10.1234/w.1"))               # other bytes are welcome
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0 and retrieval(run)["W0001"] == "ok (library)"
+
+
+def test_as_undoes_a_mistaken_no(run, capsys):
+    refuse_good(run)
+    capsys.readouterr()
+    for end in ((), ("--apply",)):                                                            # it says so either way
+        assert lit_cli.main(["inbox", str(run), *end, "--as", "good.pdf=W0001"]) == 0
+        out = capsys.readouterr().out
+        assert "a person said that this file isn't W0001 (lit confirm no); --as files it all the same" in out
+        assert "keeps that file" not in out
+    assert retrieval(run)["W0001"] == "ok (library)" and (run / "pdfs" / "W0001.pdf").read_bytes() == GOOD
+    for again in (["inbox", str(run), "--apply"], ["status", str(run)], ["confirm", str(run), "W0001", "no"],
+                  ["inbox", str(run), "--apply"]):                             # the next no counts, and is undone by a name only
+        assert lit_cli.main(again) == 0
+    assert retrieval(run)["W0001"] == "missing: wrong-paper"
+
+
+def test_what_a_person_refused_holds_for_the_paper_it_merged_into(run, capsys):
+    refuse_good(run)
+    put(run, "b.pdf", paper_pdf(PAPERS[1][1], "Rob Roe"))
+    assert lit_cli.main(["inbox", str(run), "--apply", "--as", "b.pdf=W0002"]) == 0
+    assert lit_cli.main(["link", str(run), "W0001", "W0002"]) == 0
+    assert retrieval(run)["W0001"] == "ok (library)"                                        # W0002's file, not refused
+    capsys.readouterr()
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0                                # none of them by itself
+    assert "0 filed" in capsys.readouterr().out and (run / "pdfs" / "W0001.pdf").read_bytes() != GOOD
+    assert lit_cli.main(["inbox", str(run), "--apply", "--as", "good.pdf=W0001"]) == 0
+    assert "isn't W0001" in capsys.readouterr().out and (run / "pdfs" / "W0001.pdf").read_bytes() == GOOD
+
+
+def test_a_no_on_a_file_put_there_by_hand_blocks_no_other_file_s_link(run, capsys):
+    a, _ = two_files(run, w1=True)
+    (run / "pdfs" / "W0001.pdf").write_bytes(GOOD)
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 2
+    err = capsys.readouterr().err
+    assert "take pdfs/W0001.pdf out of the run yourself" in err and "--as" not in err and (run / "pdfs" / "W0001.pdf").exists()
+    (run / "pdfs" / "W0001.pdf").unlink()
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0 and retrieval(run)["W0001"] == "missing: wrong-paper"
+
+
+@pytest.mark.parametrize("value", ["check", "scan"])
+def test_a_no_never_deletes_a_file_put_there_by_hand_in_place_of_one_that_waits(run, capsys, value):
+    waiting = pdf_bytes([]) if value == "scan" else GOOD
+    with Store.open(run, "status") as store:
+        store.log_call(service="unpaywall", purpose="fetch", outcome="ok", paper="W0001", identity=value,
+                       sha256=hashlib.sha256(waiting).hexdigest())
+        store.set_retrieval("W0001", value)
+    (run / "pdfs").mkdir(exist_ok=True)
+    pdf = run / "pdfs" / "W0001.pdf"
+    pdf.write_bytes(b"%PDF by hand")
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 2
+    assert "take pdfs/W0001.pdf out of the run yourself" in capsys.readouterr().err
+    assert pdf.read_bytes() == b"%PDF by hand" and retrieval(run)["W0001"] == value
+    pdf.write_bytes(waiting)                                                                # the file that waits
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0
+    assert not pdf.exists() and retrieval(run)["W0001"] == "missing: wrong-paper"
+
+
+def test_the_line_of_a_paper_s_file_after_merges(run):
+    """W0002's file is set aside as .prev when W0001 has one of its own, so it isn't the paper's after a no either."""
+    a, b = two_files(run, w1=True)
+    sha = {x: hashlib.sha256(x).hexdigest() for x in (a, b, GOOD)}
+
+    def line():
+        with Store.open(run, "status") as store:
+            c = lit_retrieval.file_lines(store.calls(), store.retired())("W0001")
+            return c and (c.get("sha256") or c.get("file_sha256"))
+    assert line() == sha[a]
+    assert lit_cli.main(["link", str(run), "W0001", "W0002"]) == 0
+    assert line() == sha[a]
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0
+    assert line() is None
+    put(run, "good.pdf", GOOD)
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0 and line() == sha[GOOD]
+
+
+@pytest.mark.parametrize("point", ["before-the-files", "pdf-gone", "before-retrieval"])
+@pytest.mark.parametrize("again", ["confirm", "inbox"])
+def test_a_no_on_an_ok_file_that_stopped_is_finished(run, monkeypatch, capsys, point, again):
+    put(run, "good.pdf", GOOD)
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
+    stop = {"before-the-files": (Path, "unlink", lambda self, **k: self.name == "W0001.pdf"),
+            "pdf-gone": (Path, "unlink", lambda self, **k: self.name == "W0001.txt"),
+            "before-retrieval": (lit_store.Store, "set_retrieval", lambda *a, **k: True)}[point]
+    restore = stop_at(monkeypatch, stop[0], stop[1], when=stop[2])
+    with pytest.raises(KeyboardInterrupt):
+        lit_cli.main(["confirm", str(run), "W0001", "no"])
+    restore()
+    assert retrieval(run)["W0001"] == "ok (library)"
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"] if again == "confirm" else ["inbox", str(run)]) == 0
+    assert retrieval(run)["W0001"] == "missing: wrong-paper" and not list((run / "pdfs").glob("W0001*"))
+
+
+def test_a_stopped_no_on_a_merged_paper_never_refuses_the_file_set_aside(run, monkeypatch):
+    a, b = two_files(run, w1=True)
+    assert lit_cli.main(["link", str(run), "W0001", "W0002"]) == 0
+    restore = stop_at(monkeypatch, Path, "unlink", when=lambda self, **k: self.name == "W0001.txt")
+    with pytest.raises(KeyboardInterrupt):
+        lit_cli.main(["confirm", str(run), "W0001", "no"])
+    restore()
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0
+    assert retrieval(run)["W0001"] == "missing: wrong-paper"
+    with Store.open(run, "status") as store:
+        assert lit_retrieval.refused(store) == {("W0001", hashlib.sha256(a).hexdigest())}
+    assert (run / "pdfs" / "W0001.prev.pdf").read_bytes() == b
+
+
+@pytest.mark.parametrize("here", [True, False])
+def test_an_earlier_no_never_touches_the_file_that_a_merge_brought(run, here):
+    """W0001's file was refused after W0002's came in; the merge gives W0001 the file of W0002. The last decision on the
+    paper is the no, on a file that is gone. Also on a computer that has the store and not the PDFs."""
+    _, b = two_files(run, w1=True)
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0
+    assert lit_cli.main(["link", str(run), "W0001", "W0002"]) == 0
+    assert retrieval(run)["W0001"] == "ok (script)" and (run / "pdfs" / "W0001.pdf").read_bytes() == b
+    if not here:
+        (run / "pdfs" / "W0001.pdf").unlink()
+    assert lit_cli.main(["inbox", str(run)]) == 0
+    assert retrieval(run)["W0001"] == "ok (script)"

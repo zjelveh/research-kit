@@ -11,14 +11,14 @@ import lit_merge
 import lit_screen
 from lit_fake import make_run
 from lit_store import Store
-from screen_kit import (CRITERIA, add, answer, batches, change, decisions, judge, lit, make, record, settings, state)
+from screen_kit import (CRITERIA, UNSAMPLED, add, answer, batches, change, decisions, judge, lit, make, record, settings, state)
 
 ABSTRACT = ("--stage", "abstract")
 
 
 @pytest.fixture
 def run(tmp_path):
-    return make(tmp_path)
+    return make(tmp_path, criteria=UNSAMPLED)
 
 
 def batch(run, *more) -> int:
@@ -135,8 +135,7 @@ def test_the_count_without_an_abstract_comes_first(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("args,message", [
-    (("--stage", "fulltext"), "full-text screening comes in lit 0.5.0"),
-    (("--stage", "abstract", "--again", "checks"), "full-text screening comes in lit 0.5.0"),
+    (("--stage", "abstract", "--again", "checks"), "--again checks goes with --stage fulltext"),
     (("--stage", "abstract", "--pilot", "--again", "stale"), "not allowed with"),
     ((), "--stage"),
 ])

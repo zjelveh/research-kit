@@ -19,7 +19,7 @@ import lit_identity  # noqa: E402
 import lit_merge  # noqa: E402
 import lit_pdf  # noqa: E402
 from lit_download import PAGE_LINKS, Downloader, Got, is_pdf_url, pdf_links  # noqa: E402,F401 - shared names
-from lit_store import BESIDE, PAPER_FILES, atomic, free_stem, has_file  # noqa: E402
+from lit_store import BESIDE, PAPER_FILES, atomic, free_stem, has_file, moment  # noqa: E402
 
 SOURCE = {"fetch": "script", "find": "agent link", "inbox": "library"}
 LEFTOVERS = (".download-*", ".inbox-*", ".keep-*")   # temporary files a crash left in pdfs/
@@ -51,6 +51,18 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+_digests: dict[tuple, str] = {}         # a file's SHA-256, so that one command reads it once
+
+
+def digest(path: Path) -> str:
+    """The SHA-256 of a file in pdfs/, read again when another file took its name, or its size or time changed."""
+    stat = path.stat()
+    key = str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns
+    if key not in _digests:
+        _digests[key] = sha256(path)
+    return _digests[key]
+
+
 def decisions(store, calls: list[dict] | None = None) -> dict[str, dict]:
     """Each paper's last decision line, through retired.csv: a kept download, a filing (both with the file's sha256)
     or a person's confirm (any line with `by`)."""
@@ -59,6 +71,46 @@ def decisions(store, calls: list[dict] | None = None) -> dict[str, dict]:
         if c.get("paper") and c.get("by"):
             out[store.resolve(c["paper"], retired)] = c
     return out
+
+
+def refused(store, calls: list[dict] | None = None, retired: dict | None = None) -> set[tuple[str, str]]:
+    """(paper, sha256) of each file that a person's `confirm no` refused: filed for that paper again only when a person
+    names the paper (`lit inbox --as`), whatever the URL or the folder it comes from. A paper it merged into refuses it
+    too."""
+    retired = store.retired() if retired is None else retired
+    return {(store.resolve(c["paper"], retired), c["file_sha256"]) for c in (store.calls() if calls is None else calls)
+            if c.get("by") == "person" and c["outcome"] == "wrong-paper" and c.get("paper") and c.get("file_sha256")}
+
+
+def file_lines(calls: list[dict], retired: dict):
+    """A function that gives the line in calls.jsonl that says which file a paper has now (its `sha256`, or a confirm's
+    `file_sha256`), or None. The last line of all may be about another file: a merge keeps the kept paper's own file,
+    else takes the first that a paper brought into it, and sets the others aside (Store.rehome). After a `confirm no`,
+    only a later filing or a later merge brings one."""
+    own, into = {}, {}
+    for c in calls:
+        if c.get("by") and c.get("paper"):
+            own.setdefault(c["paper"], []).append(c)
+    for old, row in retired.items():
+        into.setdefault(row["merged_into"], []).append((old, moment(row["time"])))
+
+    def of(wid: str) -> dict | None:
+        no = None
+        for c in reversed(own.get(wid, ())):
+            if c["outcome"] != "ok":
+                no = moment(c["time"])
+                break
+            if c.get("sha256") or c.get("file_sha256"):
+                return c
+        return next((c for old, when in into.get(wid, ()) if (no is None or when >= no) and (c := of(old))), None)
+    return of
+
+
+def taken_out(store, wid: str) -> str:
+    """The SHA-256 of the file that a person's `confirm no` took out of a paper that has had none since; else ""."""
+    line = decisions(store).get(wid) or {}
+    return line.get("file_sha256") or "" if line.get("by") == "person" and line["outcome"] == "wrong-paper" \
+        and not has_file(store.works()[wid]["retrieval"]) else ""
 
 
 def arrived(pdf: Path, line: dict) -> bool:
@@ -82,21 +134,29 @@ def brought(store, wid: str, digest: str, calls: list[dict], retired: dict) -> d
                  and store.resolve(c["paper"], retired) == wid), None)
 
 
-def confirmed(store, wid: str, row: dict, line: dict | None, pdf: Path, calls: list[dict], retired: dict):
+def confirmed(store, wid: str, row: dict, line: dict | None, pdf: Path, calls: list[dict], retired: dict, line_of):
     """The retrieval a person's confirm gave a paper still waiting for one (check or scan) when that confirm stopped
     part-way: the paper's last decision is a person's confirm (a line with `by` and no sha256) of the file it has, or
     a no whose file is already gone. A confirm logs its file's sha256 as `file_sha256`, and binds to that file only;
-    an older line without it binds to a file whose own line shares its request. None otherwise."""
-    if not line or line.get("by") != "person" or line.get("sha256") or row["retrieval"] not in ("check", "scan"):
+    an older line without it binds to a file whose own line shares its request. After a no, a file that a merge brought
+    (or that the kept paper of a merge had) isn't the one refused, also when it has the same bytes: `line_of`
+    (file_lines) knows its line. None otherwise."""
+    if not line or line.get("by") != "person" or line.get("sha256"):
+        return None
+    if line["outcome"] == "wrong-paper" and line_of(wid) is not None:
+        return None
+    if row["retrieval"].startswith("ok"):
+        no = line["outcome"] == "wrong-paper" and line.get("file_sha256")
+        return "missing: wrong-paper" if no and (not pdf.is_file() or digest(pdf) == no) else None
+    if row["retrieval"] not in ("check", "scan"):
         return None
     if not pdf.is_file():
         return "missing: wrong-paper" if line["outcome"] == "wrong-paper" else None
-    digest = sha256(pdf)
     if line.get("file_sha256"):
-        if digest != line["file_sha256"]:
+        if digest(pdf) != line["file_sha256"]:
             return None
     else:
-        came = brought(store, wid, digest, calls, retired)
+        came = brought(store, wid, digest(pdf), calls, retired)
         if came is None or came.get("request") != line.get("request"):
             return None
     return ok_value(line["purpose"]) if line["outcome"] == "ok" else "missing: wrong-paper"
@@ -117,10 +177,10 @@ def recover(store) -> None:
     if not pdfs.is_dir():
         return
     calls, retired = store.calls(), store.retired()
-    last = decisions(store, calls)
+    last, line_of = decisions(store, calls), file_lines(calls, retired)
     for wid, row in store.works().items():
         pdf, line = pdfs / f"{wid}.pdf", last.get(wid)
-        settled = confirmed(store, wid, row, line, pdf, calls, retired)
+        settled = confirmed(store, wid, row, line, pdf, calls, retired, line_of)
         if settled:
             if not has_file(settled):
                 for ext in PAPER_FILES:
@@ -200,9 +260,16 @@ def keep(store, wid: str, tmp: Path, scan: bool) -> None:
 def settle_pdf(store, dl: Downloader, got: Got, paper: lit_identity.Paper, *, service: str = "download",
                **extra) -> tuple[str | None, str]:
     """A downloaded PDF examined and checked against its paper: kept, (its retrieval value, "ok"); or deleted,
-    (None, "wrong-paper"), or (None, "error") when it is unreadable. Logged either way, with its sha256 and size; a
-    kept file before it moves in, so recover() can finish its filing."""
+    (None, "wrong-paper"), also when a person refused these bytes for the paper, or (None, "error") when it is
+    unreadable. Logged either way, with its sha256 and size; a kept file before it moves in, so recover() can finish
+    its filing."""
+    if dl.refused is None:
+        dl.refused = refused(store)
     try:
+        if (paper.wid, got.sha256) in dl.refused:
+            dl.log(got, paper=paper.wid, outcome="wrong-paper", service=service,
+                   note="a person said that this file isn't the paper", **extra)
+            return None, "wrong-paper"
         t = examine(got.pdf)
         if t is None:
             dl.log(got, paper=paper.wid, outcome="error", service=service, note="unreadable PDF", **extra)

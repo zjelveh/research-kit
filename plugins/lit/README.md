@@ -7,7 +7,7 @@ lit is the second plugin in the research-kit marketplace. It searches the litera
 Install lit with `claude plugin install lit@research-kit`, after adding the marketplace as the [front page](../../README.md#install-and-quick-start) shows.
 
 - lit needs Python 3.11 or later as `python3`, or set `LIT_PYTHON` to one.
-- `/lit:retrieve` needs poppler (`pdftotext`, `pdftoppm`): `apt install poppler-utils`, or `brew install poppler`.
+- `/lit:retrieve`, and `/lit:screen` at full text, need poppler (`pdftotext`, `pdftoppm`): `apt install poppler-utils`, or `brew install poppler`.
 - A free [OpenAlex API key](https://help.openalex.org/api/authentication/), set as `OPENALEX_API_KEY` in your shell, is optional. It helps lit's searches and the reference lookup on a long bibliography. Without one, OpenAlex gives a small daily budget shared by everyone on your network.
 - lit's skills are available where lit is enabled. The kit's project template enables lit.
 
@@ -29,7 +29,9 @@ The first time, `/lit:search` runs `lit setup`, which writes the [settings](#set
 
 ## `/lit:screen`
 
-Use `/lit:screen` after a search, for a systematic review or a meta-analysis. It screens the papers on title and abstract. Screening on the full text comes in lit 0.5.0.
+Use `/lit:screen` after a search, for a systematic review or a meta-analysis. It screens the papers on title and abstract, and then reads the ones that went forward in full.
+
+On title and abstract:
 
 1. It writes the criteria with you, in `criteria.md`: what a paper must meet, and the reasons to exclude one, in order.
 2. You and two agents judge the same small pilot. lit shows where you differ, and you revise the criteria.
@@ -38,7 +40,14 @@ Use `/lit:screen` after a search, for a systematic review or a meta-analysis. It
 5. You settle the papers they disagree on, and judge a random sample of the exclusions without seeing the agents' reasons. You do this in a spreadsheet, `review.csv`.
 6. lit reports how many exclusions in the sample were wrong, with a 95% interval.
 
-Before the agents start, it says how many the papers take (two for every 100 papers) and waits for your approval. The papers that go forward join `/lit:retrieve`'s list.
+The papers that go forward join `/lit:retrieve`'s list. On the full text of those it gets:
+
+1. An agent reads each paper and decides, with quotes from the paper and their pages. A script looks every quote up in the paper's text. A paper with a quote that isn't there is read once more.
+2. Another agent checks each exclusion against the paper. Or you choose two independent readers for every paper (`readers = 2` in `criteria.md`), and lit reports how often they agree.
+3. You settle what is left: a paper the reader is unsure of, an exclusion the checker doesn't uphold, two readers who differ, a PDF that is another document.
+4. You judge a random sample of the exclusions again. At this stage each one means reading a PDF, so the sample is 10 unless you change it.
+
+Before any agents start, it says how many the work takes and waits for your approval: two for every 100 papers on title and abstract, and one for up to 5 papers or 200 pages on the full text. The readers and the checkers run on the model of your session.
 
 ### What screening writes
 
@@ -47,13 +56,14 @@ Before the agents start, it says how many the papers take (two for every 100 pap
 | `criteria.md` | Your rules. lit writes a template once and never changes the file again. |
 | `review.csv` | The papers that wait for you |
 | `decisions.jsonl` | Every decision by an agent or by you, with the criteria it was made under. A line is never changed. |
-| `prisma.md` | The PRISMA flow: a diagram, the counts, the exclusions by reason, the agents' agreement and the sample's error rate |
+| `prisma.md` | The PRISMA flow: a diagram, the counts, the exclusions by reason, the agents' agreement and the samples' error rates. Each paper excluded on its full text is listed with the reason and the quote behind it. |
+| `included.csv` | The included papers, with their citations and files |
 | `prisma.tex`, `prisma.json` | The diagram for a paper, and every count for a script |
-| `screen/` | The agents' batches and answers. Git ignores it. |
+| `screen/` | The agents' batches and answers, and the papers' text. Git ignores it. |
 
 The counts in `prisma.md` come from the record of the search and the decisions, and they add up at any moment.
 
-The `lit screen` actions send nothing, and the agents read only the files in the run folder. Before them, `/lit:screen` runs `lit abstracts`, which asks four services for the abstracts that are missing:
+The `lit screen` actions send nothing, and the agents read only the files in the run folder. They read the papers as part of your Claude Code session, like any file Claude reads. Before them, `/lit:screen` runs `lit abstracts`, which asks four services for the abstracts that are missing:
 
 | Sent, for the papers without an abstract | To |
 |---|---|

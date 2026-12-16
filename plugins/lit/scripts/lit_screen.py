@@ -1,24 +1,27 @@
 """Screening (screening spec §2, §4, §6): `lit screen <run> <action>`, and where each paper stands. No action makes a
 network call.
 
-init writes criteria.md's template. batch writes the next batch: up to 100 papers, one file per lens, each file a
-batch with its own id, in screen/abstract/, for agents that append JSON lines to screen/out/<batch>.jsonl. ingest
-reads those files and appends decisions; a batch closes with its file's status line, or with close. What a file left
-out is in no open batch and not judged by that lens, so the next batch has it. A batch's version and papers, never
-criteria.md's, are the ones its decisions are recorded under.
+init writes criteria.md's template. batch writes the next batch, on title and abstract up to 100 papers, one file per
+lens, each file a batch with its own id, in screen/abstract/, for agents that append JSON lines to
+screen/out/<batch>.jsonl; lit_fulltext has what is special to full text. ingest reads those files and appends
+decisions; a batch closes with its file's status line, or with close. What a file left out is in no open batch and not
+judged by that lens, so the next batch has it. A batch's version and papers, never criteria.md's, are the ones its
+decisions are recorded under.
 
-review writes review.csv: one row for each paper that waits for the user (§7), the pilot's and the sample's without
-the agents' decisions. apply records the rows the user filled in, each once, and decide a decision given in chat; both
-then say how the user and the agents differ. The sample is the first papers, in an order fixed by the run's seed, of
-those the two screeners excluded, whatever the user has decided since.
+review writes review.csv: one row for each paper and stage that waits for the user (§7), the pilot's and the sample's
+without the agents' decisions. apply records the rows the user filled in, each once, and decide a decision given in
+chat; both then say how the user and the agents differ. A decision at full text is on the paper's file: a row says which
+one it was written for. The sample is the first papers, in an order fixed by the run's seed, of those the agents
+excluded at a stage, whatever the user has decided since.
 
 load(store) reads the record once a command (the store drops it when something it read is written), and
-Screening.state() says where a paper stands at title and abstract, from the decisions alone: out of scope first; then
-a person's decision; then both screeners' under the current criteria, or the latest version both judged it under. The
-latest of the agents' decisions is the one from the newest batch, so a closed batch's file that comes in late never
-outranks a newer one. A pilot paper the user hasn't judged is undecided, whatever the agents said, so that no file of
-lit's and no command tells it. A merged paper's decisions are those of each paper it was, up to the merge, and of the
-paper it is since; when they differ it waits for the user, counted as forwarded."""
+Screening.state() says where a paper stands at a stage, from the decisions alone: out of scope first; then a person's
+decision; then the agents' under the current criteria, or the latest version they made a full set under (both
+screeners; at full text, what lit_fulltext.whole says, on the paper's current file). The latest of the agents'
+decisions is the one from the newest batch, so a closed batch's file that comes in late never outranks a newer one. A
+pilot paper the user hasn't judged is undecided, whatever the agents said, so that no file of lit's and no command
+tells it. A merged paper's decisions are those of each paper it was, up to the merge, and of the paper it is since;
+when they differ it waits for the user, on title and abstract counted as forwarded."""
 from __future__ import annotations
 
 import csv
@@ -28,38 +31,42 @@ import math
 import secrets
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lit_criteria  # noqa: E402
+import lit_fulltext  # noqa: E402 - it imports this module in functions only
+import lit_pdf  # noqa: E402
 import lit_plan  # noqa: E402
 from lit_ingest import agent_file, agent_lines, parse_line  # noqa: E402
 from lit_paths import LitError  # noqa: E402
-from lit_store import atomic, csv_text, num  # noqa: E402
+from lit_store import atomic, csv_text, has_file, moment, num  # noqa: E402
 from lit_views import counted, out_of_scope  # noqa: E402 - lit_views imports this module in functions only
 
 LENSES = ("include", "codes")                   # the two screeners; a third, "second-pass", has the include lens
-FULLTEXT_LATER = "full-text screening comes in lit 0.5.0"
 BATCH, SECTION, ABSTRACT_MAX, NOTE_MAX = 100, 25, 3000, 500
 BRIEF = Path(__file__).resolve().parents[1] / "skills" / "screen" / "abstract-brief.md"
+STAGE_NAMES = {"abstract": "title and abstract", "fulltext": "full text"}
 OUTCOME = {"include": "forward", "unsure": "forward", "exclude": "exclude", "review": "review"}
+CHOICES = {"abstract": tuple(OUTCOME), "fulltext": lit_fulltext.CHOICES}                # what the user can decide
 REVIEW = "review.csv"
-COLUMNS = ("why", "stage", "paper", "title", "authors", "year", "venue", "doi", "abstract", "agents", "seen", "decision",
-           "code", "note")
+COLUMNS = ("why", "stage", "paper", "title", "authors", "year", "venue", "doi", "abstract", "file", "agents", "seen",
+           "decision", "code", "note")
 NEEDED = ("why", "stage", "paper", "seen", "decision", "code", "note")      # what apply reads
 WHY = ("known-excluded", "pilot", "fulltext", "second-pass", "merged", "disagreement", "retracted", "sample")
 BLIND = ("pilot", "sample")                     # judged without the agents' decisions
 HIDDEN = "hidden until you decide"
+REASON_HIDDEN = "in the sample, its reason hidden until judged"         # in a count of exclusions by reason
 NOTICES = ("retraction", "partial_retraction", "withdrawal", "removal", "expression_of_concern")    # not corrections
 
 
 class State(NamedTuple):
-    """Where a paper stands at a stage. `kind` is what it counts as: out, undecided, forward, review or exclude;
-    `waiting`, whether the user has to decide. `by` is agents, person or "" (a merge that waits); `ids`, the
-    decisions it rests on; `why`, the reason it's out, is hidden (pilot) or goes to the user (merged, second-pass,
-    disagreement); `version`, the criteria it was decided under."""
+    """Where a paper stands at a stage. `kind` is what it counts as: on title and abstract, out, undecided, forward,
+    review or exclude; at full text, out (it isn't forwarded), undecided, include, review or exclude. `waiting`, whether
+    the user has to decide. `by` is agents, person or "" (a merge that waits); `ids`, the decisions it rests on; `why`,
+    the reason it's out, is hidden (pilot) or goes to the user (merged, second-pass, disagreement, and at full text
+    those of lit_fulltext.combined); `version`, the criteria it was decided under."""
     kind: str
     waiting: bool = False
     by: str = ""
@@ -74,9 +81,9 @@ def order(seed: str, purpose: str, wid: str) -> str:
     return hashlib.sha256(f"{seed}:{purpose}:{wid}".encode()).hexdigest()
 
 
-def forwards(decision: str) -> bool:
-    """Whether one screener's decision brings a paper forward: include or unsure."""
-    return OUTCOME[decision] == "forward"
+def forwards(decision: str, stage: str = "abstract") -> bool:
+    """Whether one decision brings a paper forward: include or unsure on title and abstract, include at full text."""
+    return OUTCOME[decision] == "forward" if stage == "abstract" else decision == "include"
 
 
 def kappa(pairs: list[tuple]) -> float | None:
@@ -132,13 +139,9 @@ def _latest(decisions) -> tuple[int, int]:
     return max(map(_order, decisions))
 
 
-def _time(text: str) -> datetime:
-    t = datetime.fromisoformat(text)
-    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
-
-
 def role(batch: dict) -> str:
-    """Who reads a batch: include, codes or second-pass; the `by` of its decisions."""
+    """Who reads a batch: include, codes or second-pass, and at full text reader, reader-2 or checker; the `by` of its
+    decisions."""
     return "second-pass" if batch["purpose"] == "second-pass" else batch["lens"]
 
 
@@ -147,7 +150,7 @@ class Screening:
 
     def __init__(self, store, criteria: dict | None = None):
         """`criteria`: rules not in the record yet, to count what they would change."""
-        self.works, self.retired = store.works(), store.retired()
+        self._store, self.run, self.works, self.retired = store, store.run, store.works(), store.retired()
         self.versions, self.criteria = lit_criteria.by_version(store), criteria or lit_criteria.current(store)
         if criteria:
             self.versions[criteria["version"]] = criteria
@@ -174,6 +177,9 @@ class Screening:
             self._made[(d["stage"], d["paper"])].append(d)
         self._states: dict[tuple, State] = {}
         self._affected: dict[tuple, lit_criteria.Affected] = {}
+        self._populations: dict[str, list[str]] = {}
+        self._pdfs: dict[str, str] = {}
+        self._logged = None                         # what calls.jsonl says of the papers' files, read when asked for
 
     # -- papers and their decisions ------------------------------------------------------------------------------------
     def papers(self) -> list[str]:
@@ -191,32 +197,81 @@ class Screening:
     def _pool(self, was: str, stage: str) -> list[dict]:
         """The decisions that speak for the paper once called `was`: those made on it under that ID, and those made
         on the papers it then merged into, since each merge. An agent's is made when its batch is written. In order,
-        the agents' and the person's each among their own."""
+        the agents' and the person's each among their own. At full text, only those read from the paper's current file,
+        and not a `duplicate` that a merge has settled since."""
         out, wid, seen = list(self._made.get((stage, was), ())), was, {was}
         while wid in self.retired and (into := self.retired[wid]["merged_into"]) not in seen:
-            since = _time(self.retired[wid]["time"])
+            since = moment(self.retired[wid]["time"])
             out += [d for d in self._made.get((stage, into), ())
-                    if _time(self.batches[d["batch"]]["time"] if d["batch"] else d["time"]) >= since]
+                    if moment(self.batches[d["batch"]]["time"] if d["batch"] else d["time"]) >= since]
             seen.add(into)
             wid = into
+        if stage == "fulltext" and out:
+            now = self.current_pdf(wid)
+            out = [d for d in out if d.get("pdf") in (None, now) and not self.settled(d, wid)]
         return sorted(out, key=_order)
 
-    # -- title and abstract (§4) -------------------------------------------------------------------------------------
-    def _pair(self, was: str) -> tuple[dict, dict] | None:
-        """The two screeners' decisions that count: under the current version when both judged the paper under it,
-        else under the version of the latest pair. A screener's latest decision under a version counts."""
-        sets: dict[str, dict] = defaultdict(dict)
-        for d in self._pool(was, "abstract"):
-            if d["by"] in LENSES:
-                sets[d["criteria"]][d["by"]] = d
-        full = {v: (s["include"], s["codes"]) for v, s in sets.items() if len(s) == 2}
+    def settled(self, decision: dict, wid: str) -> bool:
+        """Whether a `duplicate` is of a paper that has been joined with this one since."""
+        return decision["decision"] == "duplicate" and "of" in decision and self._resolve(decision["of"]) == wid
+
+    def joined(self, wid: str, seen: list[str]) -> str:
+        """The paper that this one was joined with since a row of review.csv was written, which shows the decisions
+        `seen`; "" when there is none. A row of the sample shows none: since the last one on the paper."""
+        if wid in self.retired:
+            return self._resolve(wid)
+        shows = [d for i in seen if (d := self.decision.get(i))] or self._made.get(("fulltext", wid), [])
+        last = max((moment(d["time"]) for d in shows), default=None)
+        return next((old for old, row in self.retired.items() if self._resolve(old) == wid
+                     and (last is None or moment(row["time"]) > last)), "")
+
+    def current_pdf(self, wid: str) -> str:
+        """The SHA-256 of the paper's file, or "" when it has none: read from the file, or, since a run can be on a
+        computer without its PDFs, as calls.jsonl says."""
+        wid = self._resolve(wid)
+        if wid not in self._pdfs:
+            self._pdfs[wid] = self._pdf(wid) if has_file(self.works[wid]["retrieval"]) else ""
+        return self._pdfs[wid]
+
+    def _pdf(self, wid: str) -> str:
+        import lit_retrieval
+        path = self._store.run / "pdfs" / f"{wid}.pdf"
+        if path.is_file():
+            return lit_retrieval.digest(path)
+        if self._logged is None:
+            self._logged = lit_retrieval.file_lines(self._store.calls(), self.retired)
+        line = self._logged(wid) or {}
+        return line.get("sha256") or line.get("file_sha256") or ""
+
+    # -- the decisions that count, at either stage (§6) --------------------------------------------------------------
+    def _full(self, was: str, stage: str, but: set = frozenset()) -> tuple[dict, ...] | None:
+        """The agents' decisions that count, without those in `but`: those made under the current version when they are a
+        full set, else under the version of the latest full set. On title and abstract a set is both screeners' (the
+        latest of each); at full text, what lit_fulltext.whole() says."""
+        made: dict[str, list[dict]] = defaultdict(list)
+        for d in self._pool(was, stage):
+            if d["by"] not in ("person", "second-pass") and d["id"] not in but:
+                made[d["criteria"]].append(d)
+        full = {v: s for v, ds in made.items()
+                if (s := lit_fulltext.whole(ds, self._alone) if stage == "fulltext" else both(ds))}
         return full.get(self.version) or max(full.values(), key=_latest, default=None)
 
-    def _pairs(self, wid: str) -> list[tuple[dict, dict]]:
-        """The pair that counts for each paper that this one was; the one that counts for it now comes last: one under
-        the current version, then the latest."""
-        pairs = [p for was in self._was.get(("abstract", wid), ()) if (p := self._pair(was))]
-        return sorted(pairs, key=lambda p: (p[0]["criteria"] == self.version, _latest(p)))
+    def _fulls(self, wid: str, stage: str) -> list[tuple[dict, ...]]:
+        """The set that counts for each paper that this one was; the one that counts for it now comes last: one under
+        the current version, then the latest, then that of the paper whose ID was kept (the lowest)."""
+        sets = [(s[0]["criteria"] == self.version, _latest(s), -num(was), s) for was in self._was.get((stage, wid), ())
+                if (s := self._full(was, stage))]
+        return [s for *_, s in sorted(sets, key=lambda x: x[:3])]
+
+    def _combined(self, made: tuple[dict, ...], stage: str) -> State:
+        """What a full set comes to (§4, §5)."""
+        if stage == "fulltext":
+            return lit_fulltext.combined(made, self._first)
+        kinds, version = [OUTCOME[d["decision"]] for d in made], made[0]["criteria"]
+        kind = next(k for k in ("forward", "review", "exclude") if k in kinds)
+        return State(kind, by="agents", ids=tuple(d["id"] for d in sorted(made, key=_number)), version=version,
+                     why="disagreement" if kind == "forward" and kinds.count("forward") == 1 else "",
+                     code=self._first([d["code"] for d in made], version) if kind == "exclude" else "")
 
     def _first(self, codes, version: str | None) -> str:
         """The first of some codes in a version's order."""
@@ -224,50 +279,60 @@ class Screening:
         places = {c["code"]: i for i, c in enumerate(rules["exclude"])} if rules else {}
         return min(codes, key=lambda c: places.get(c, len(places)))
 
-    def _part(self, was: str) -> State | None:
-        """What was decided on the paper once called `was`; None when nothing is in force."""
-        pool = self._pool(was, "abstract")
-        person = next((d for d in reversed(pool) if d["by"] == "person"), None)
+    def _part(self, was: str, stage: str, but: set = frozenset()) -> State | None:
+        """What was decided on the paper once called `was`, without the decisions in `but`; None when nothing is in force
+        and nothing waits."""
+        pool = [d for d in self._pool(was, stage) if d["id"] not in but]
+        kinds = OUTCOME if stage == "abstract" else lit_fulltext.SETTLED
+        person = next((d for d in reversed(pool) if d["by"] == "person" and d["decision"] in kinds), None)
         if person:
-            return State(OUTCOME[person["decision"]], by="person", code=person["code"], ids=(person["id"],),
+            return State(kinds[person["decision"]], by="person", code=person["code"], ids=(person["id"],),
                          version=person["criteria"])
-        pair = self._pair(was)
-        if pair is None:
-            return None
-        kinds, version = [OUTCOME[d["decision"]] for d in pair], pair[0]["criteria"]
-        kind = next(k for k in ("forward", "review", "exclude") if k in kinds)
-        out = State(kind, by="agents", ids=tuple(d["id"] for d in sorted(pair, key=_number)), version=version)
-        if kind == "forward":
-            return out._replace(why="disagreement" if kinds.count("forward") == 1 else "")
-        if kind == "review":
+        made = self._full(was, stage, but)
+        out = self._combined(made, stage) if made else None
+        if out is None or out.kind != "exclude":
             return out
-        out = out._replace(code=self._first([d["code"] for d in pair], version))
         second = next((d for d in reversed(pool) if d["by"] == "second-pass"), None)
-        if second is None or _order(second) < _latest(pair):                     # the paper was screened again since
+        if second is None or _order(second) < _latest(made):                     # the paper was judged again since
             return out
-        back = forwards(second["decision"])
+        back = forwards(second["decision"]) if stage == "abstract" else second["decision"] not in lit_fulltext.STAYS_OUT
         return out._replace(ids=(*out.ids, second["id"]), waiting=back, why="second-pass" if back else "")
 
     def state(self, wid: str, stage: str = "abstract") -> State:
-        if stage != "abstract":
-            raise ValueError(FULLTEXT_LATER)
-        wid = self._resolve(wid)
-        if wid not in self._states:
-            self._states[wid] = self._state(wid)
-        return self._states[wid]
+        """Where the paper stands, as every file and command says it. A paper of the sample that the user hasn't judged is
+        excluded, and nothing more: what a second pass said of it shows once it is judged."""
+        s = self._stands(wid, stage)
+        return s._replace(waiting=False, why="") if s.why == "second-pass" and self._resolve(wid) in self.sample(stage) else s
 
-    def _state(self, wid: str) -> State:
-        out = out_of_scope(self.works[wid], self.scope) if wid in self.works else []
-        if out:
-            return State("out", why=", ".join(out))
-        if wid in self._blinded and not self.by_person(wid, "abstract"):
-            return State("undecided", why="pilot")
-        parts = [s for was in self._was.get(("abstract", wid), ()) if (s := self._part(was))]
+    def _stands(self, wid: str, stage: str) -> State:
+        wid = self._resolve(wid)
+        if (stage, wid) not in self._states:
+            self._states[stage, wid] = self._state(wid, stage)
+        return self._states[stage, wid]
+
+    def _state(self, wid: str, stage: str) -> State:
+        if stage == "fulltext":                                # read only once it's forwarded, and while it has a file
+            before = self._stands(wid, "abstract")
+            if before.kind != "forward":
+                return State("out", why=before.why if before.kind == "out" else "not forwarded")
+            if not has_file(self.works[wid]["retrieval"]):
+                return State("undecided")
+        else:
+            out = out_of_scope(self.works[wid], self.scope) if wid in self.works else []
+            if out:
+                return State("out", why=", ".join(out))
+            if wid in self._blinded and not self.by_person(wid, "abstract"):
+                return State("undecided", why="pilot")
+        of = {was: s for was in self._was.get((stage, wid), ()) if (s := self._part(was, stage))}
+        # where the user had decided one of the papers that merged, what agents said of the merged paper since is of that
+        # one: of the others, only what was decided on them alone can differ with the user
+        known = {d["id"] for was, s in of.items() if s.by == "person" for d in self._pool(was, stage)}
+        parts = [s for was, p in of.items() if (s := p if p.by == "person" or not known else self._part(was, stage, known))]
         if not parts:
             return State("undecided")
         ids = tuple(sorted({i for s in parts for i in s.ids}, key=lambda i: int(i[1:])))
         if len({s.kind for s in parts}) > 1:
-            return State("forward", True, ids=ids, why="merged")
+            return State("forward" if stage == "abstract" else "undecided", True, ids=ids, why="merged")
         parts.sort(key=lambda s: _latest(self.decision[i] for i in s.ids))
         person = next((s for s in reversed(parts) if s.by == "person"), None)
         waiting = any(s.waiting for s in parts)
@@ -281,15 +346,20 @@ class Screening:
         settings say which papers are out of scope, so one of those could be among them."""
         return [] if self.error else [w for w in self.papers() if self.state(w).kind == "forward"]
 
-    def pairs(self) -> list[tuple[str, str]]:
-        """The screeners' decisions (include lens, codes lens) on each paper, for agreement: the pair that counts,
-        also where the user has decided since (every disagreement goes to the user, so leaving those out would leave
-        only agreement). The pilot and the papers out of scope are left out."""
+    def pairs(self, stage: str = "abstract") -> list[tuple[str, str]]:
+        """The two screeners' decisions on each paper (include lens, codes lens), or the two readers', for agreement:
+        the pair that counts, also where the user has decided since (every disagreement goes to the user, so leaving
+        those out would leave only agreement). The papers out of scope are left out, and at the pilot's own stage, the
+        pilot."""
         out = []
         for w in self.papers():
-            if w not in self.pilot and self.state(w).kind != "out":
-                out += [(a["decision"], b["decision"]) for a, b in self._pairs(w)[-1:]]
+            if not self._piloted(w, stage) and self.state(w, stage).kind != "out":
+                out += [(s[0]["decision"], s[1]["decision"]) for s in self._fulls(w, stage)[-1:] if two(s)]
         return out
+
+    def _piloted(self, wid: str, stage: str) -> bool:
+        """Whether a paper was judged in the pilot at this stage: the pilot is on title and abstract only."""
+        return stage == "abstract" and wid in self.pilot
 
     # -- what is screened again (§6) ---------------------------------------------------------------------------------
     def _blind(self, decision: dict) -> bool:
@@ -302,31 +372,34 @@ class Screening:
         by. The pilot that the user judged goes out with --pilot; a paper waiting for the user isn't screened again."""
         out = {}
         for w in self.papers():
-            s = self.state(w, stage)
-            if not s.waiting and (s.by == "agents" or s.by == "person" and w not in self.pilot):
-                why = next((r for was in self._was[(stage, w)] if (r := self._stale(was, w))), "")
+            s, with_pilot = self.state(w, stage), stage == "abstract" and w in self.pilot
+            if not s.waiting and (s.by == "agents" or s.by == "person" and not with_pilot):
+                why = next((r for was in self._was[(stage, w)] if (r := self._stale(was, w, stage))), "")
                 out.update({w: why} if why else {})
         return out
 
-    def _stale(self, was: str, wid: str) -> str:
-        pair = self._pair(was)
-        if pair is None:
+    def _stale(self, was: str, wid: str, stage: str) -> str:
+        made = self._full(was, stage)
+        if made is None:
             return ""
-        version = pair[0]["criteria"]
+        version = made[0]["criteria"]
         if version != self.version:
-            if version not in self._affected:
-                self._affected[version] = lit_criteria.affected(self.versions[version], self.criteria, "abstract")
-            change = self._affected[version]
+            if (stage, version) not in self._affected:
+                self._affected[stage, version] = lit_criteria.affected(self.versions[version], self.criteria, stage)
+            change = self._affected[stage, version]
             if change.everyone:
                 return "an [[include]] changed"
-            if all(d["decision"] == "exclude" for d in pair):
-                hit = [d["code"] for d in pair if d["code"] in change.codes]
+            if self._combined(made, stage).kind == "exclude":
+                hit = [d["code"] for d in made if d["code"] in change.codes]
                 if hit:
                     code = self._first(hit, version)
                     return f"excluded by {code} ({change.codes[code]})"
             elif change.others:
                 return "not excluded, and " + ", ".join(f"{c} was {what}" for c, what in change.others.items())
-        return "decided without an abstract" if self.works[wid]["abstract"] and any(map(self._blind, pair)) else ""
+            if change.quotes and self.state(wid, stage).kind == "include":
+                return f"included, and what to quote changed ({', '.join(change.quotes)})"
+        return "decided without an abstract" if stage == "abstract" and self.works[wid]["abstract"] \
+            and any(map(self._blind, made)) else ""
 
     # -- who is in the next batch (§4) -------------------------------------------------------------------------------
     def busy(self, by: str, stage: str = "abstract") -> set[str]:
@@ -334,15 +407,67 @@ class Screening:
         return {self._resolve(w) for b in self.batches.values()
                 if not b["closed"] and b["stage"] == stage and role(b) == by for w in b["papers"]}
 
-    def judged(self, wid: str, by: str) -> bool:
-        """Whether this screener has judged the paper, and each paper that merged into it, under the current version,
-        and with the abstract when there is one now."""
+    def judged(self, wid: str, by: str, stage: str = "abstract") -> bool:
+        """Whether this screener or reader has judged the paper, and each paper that merged into it, under the current
+        version: with the abstract when there is one now; at full text, from the current file, and not with a quote to
+        be given again."""
         def current(was: str) -> bool:
-            last = next((d for d in reversed(self._pool(was, "abstract")) if d["by"] == by
-                         and d["criteria"] == self.version), None)
-            return last is not None and not (self._blind(last) and self.works[wid]["abstract"])
-        return all(map(current, self._was.get(("abstract", wid)) or [wid]))
+            mine = [d for d in self._pool(was, stage) if d["by"] == by and d["criteria"] == self.version]
+            if stage == "fulltext":
+                return bool(mine) and not lit_fulltext.again(mine)
+            return bool(mine) and not (self._blind(mine[-1]) and self.works[wid]["abstract"])
+        return all(map(current, self._names(wid, stage) or [wid]))
 
+    def _names(self, wid: str, stage: str) -> list[str]:
+        """The IDs under which a paper has decisions that still speak for it: at full text, on its current file."""
+        names = self._was.get((stage, wid), [])
+        return names if stage == "abstract" else [was for was in names if self._pool(was, stage)]
+
+    # -- full text (§5) ----------------------------------------------------------------------------------------------
+    def readers(self) -> tuple[str, ...]:
+        """Who reads each paper: one reader, or two."""
+        return lit_fulltext.READERS[:self.criteria["settings"]["readers"]]
+
+    def _alone(self, decision: dict, checks: list[dict]) -> bool:
+        """Whether one reader (and a checker of an exclusion) is enough for this reading: by the setting when its batch
+        or its checker's was written, so that what was settled then stays settled, or by the setting now."""
+        return 1 in (len(self.readers()), *(self.batches[d["batch"]].get("readers") for d in (decision, *checks)))
+
+    def readable(self) -> list[str]:
+        """The forwarded papers whose file passed: the ones waiting for `lit confirm` aren't read yet."""
+        return [w for w in self.forwarded() if self.works[w]["retrieval"].startswith("ok")]
+
+    def to_read(self, by: str) -> list[str]:
+        """The papers that `batch --stage fulltext` sends to reader or reader-2, and `--again checks` to checker: those
+        undecided that it hasn't read, or the exclusions to check; none that is in an open batch for it."""
+        busy, out = self.busy(by, "fulltext"), []
+        for w in self.readable() if by == "checker" or by in self.readers() else ():
+            s = self.state(w, "fulltext")
+            if w not in busy and (self.to_check(w) if by == "checker" else s.kind == "undecided" and not s.waiting
+                                  and not self.judged(w, by, "fulltext")):
+                out.append(w)
+        return out
+
+    def to_repeat(self, wid: str, by: str) -> dict | None:
+        """A reader's decision, or the checker's, with a quote that isn't in the paper, when it's to be done once more."""
+        reading = self.to_check(wid) if by == "checker" else None
+        for was in self._names(wid, "fulltext"):
+            made = [d for d in self._pool(was, "fulltext") if d["by"] == by and d["criteria"] == self.version]
+            made = made if by != "checker" else lit_fulltext.checks_of(made, reading) if reading else []
+            if made and lit_fulltext.again(made):
+                return made[-1]
+        return None
+
+    def to_check(self, wid: str) -> dict | None:
+        """The one reader's exclusion, under the current version, that a checker has still to judge; None too when the
+        user has settled the paper, unless it is read again because the criteria changed."""
+        s, stage = self.state(wid, "fulltext"), "fulltext"
+        if len(self.readers()) == 2 or s.waiting or s.by == "person" and not self._fulls(wid, stage):
+            return None
+        sets = ([d for d in self._pool(was, stage) if d["criteria"] == self.version] for was in self._names(wid, stage))
+        return next((d for ds in sets if (d := lit_fulltext.to_check(ds, self._alone))), None)
+
+    # -- how the screening stands --------------------------------------------------------------------------------------
     def undecided(self) -> list[str]:
         return [w for w in self.papers() if self.state(w).kind == "undecided"]
 
@@ -360,47 +485,72 @@ class Screening:
             if s.by == "person" else None
 
     def judged_by_both(self, wid: str, stage: str = "abstract") -> bool:
-        """Whether both screeners have judged the paper, under one version."""
-        return bool(self._pairs(self._resolve(wid)))
+        """Whether both screeners, or two readers, have judged the paper, under one version."""
+        return any(map(two, self._fulls(self._resolve(wid), stage)))
 
-    def older(self) -> list[str]:
+    def judged_by_agents(self, wid: str, stage: str = "abstract") -> bool:
+        """Whether agents' decisions on the paper make a full set."""
+        return bool(self._fulls(self._resolve(wid), stage))
+
+    def checked(self, wid: str) -> bool:
+        """Whether a checker read the paper after its reader."""
+        return any(d["by"] == "checker" for made in self._fulls(self._resolve(wid), "fulltext") for d in made)
+
+    def readings(self, wid: str) -> list[dict]:
+        """The readers' decisions at full text that count for a paper, also where the user has decided since."""
+        sets = self._fulls(self._resolve(wid), "fulltext")
+        return [d for made in reversed(sets) for d in made if d["by"] in lit_fulltext.READERS]
+
+    def older(self, stage: str = "abstract") -> list[str]:
         """The papers whose decision in force is the user's, under earlier criteria."""
-        return [w for w in self.papers() if (s := self.state(w)).by == "person" and s.version != self.version]
+        return [w for w in self.papers() if (s := self.state(w, stage)).by == "person" and s.version != self.version]
 
     def pilot_left(self) -> list[str]:
         """The pilot's papers the user hasn't judged; those out of scope since aren't asked for."""
         return [w for w in self.pilot if self.state(w).kind != "out" and not self.by_person(w, "abstract")]
 
-    def unchecked(self) -> list[str]:
+    def unchecked(self, stage: str = "abstract") -> list[str]:
         """The exclusions by agents that no second pass has read."""
-        return [w for w in self.papers() if (s := self.state(w)).kind == "exclude" and s.by == "agents"
+        return [w for w in self.papers() if (s := self.state(w, stage)).kind == "exclude" and s.by == "agents"
                 and not any(self.decision[i]["by"] == "second-pass" for i in s.ids)]
 
     # -- the user's checks (§7) --------------------------------------------------------------------------------------
     def population(self, stage: str = "abstract") -> list[str]:
-        """The papers the two screeners excluded, in the sample's order: what the sample is drawn from. A paper's
-        place depends on the seed, and whether it's in on the screeners alone, so nothing the user decides moves it.
-        The pilot and the papers out of scope are left out."""
-        out = []
-        for w in self.papers():
-            if w not in self.pilot and self.state(w, stage).kind != "out":
-                pairs = self._pairs(w)
-                out += [w] if pairs and all(d["decision"] == "exclude" for p in pairs for d in p) else []
-        return sorted(out, key=lambda w: order(self.seed or "", f"sample:{stage}", w))
+        """The papers the agents excluded, in the sample's order: what the sample is drawn from. A paper's place
+        depends on the seed, and whether it's in on the agents alone, so nothing the user decides moves it.
+        The papers out of scope are left out, and at the pilot's own stage, the pilot."""
+        if stage not in self._populations:
+            out = []
+            for w in self.papers():
+                if not self._piloted(w, stage) and self._stands(w, stage).kind != "out":
+                    sets = self._fulls(w, stage)
+                    out += [w] if sets and all(self._combined(s, stage).kind == "exclude" for s in sets) else []
+            self._populations[stage] = sorted(out, key=lambda w: order(self.seed or "", f"sample:{stage}", w))
+        return self._populations[stage]
 
     def sample(self, stage: str = "abstract") -> list[str]:
-        return self.population(stage)[:self.criteria["settings"]["sample"]] if self.criteria else []
+        size = "sample" if stage == "abstract" else "sample_fulltext"
+        return self.population(stage)[:self.criteria["settings"][size]] if self.criteria else []
 
     def sample_left(self, stage: str = "abstract") -> list[str]:
         """The sample's papers the user hasn't judged."""
         return [w for w in self.sample(stage) if self.person(w, stage) is None]
 
-    def for_user(self) -> list[tuple[str, str]]:
-        """(why, paper) for everything that waits for the user, in review.csv's order, a paper once. A paper of the
-        pilot or the sample is there as that, whatever else holds, so that its judgement is blind."""
-        sample, out = set(self.sample_left()), []
+    def unseen(self, stage: str = "abstract") -> set[str]:
+        """The sample's papers the user hasn't judged: their reasons are hidden."""
+        return set(self.sample_left(stage))
+
+    def _told(self, wid: str, now: str) -> bool:
+        """Whether the user has decided on a paper, at either stage, knowing its notice."""
+        return any((self.person(wid, stage) or {}).get("notice") == now for stage in lit_criteria.STAGES)
+
+    def for_user(self, stage: str = "abstract") -> list[tuple[str, str]]:
+        """(why, paper) for everything that waits for the user at a stage, in review.csv's order, a paper once. A paper
+        of the pilot or the sample is there as that, whatever else holds, so that its judgement is blind. A retraction
+        is asked about once: at full text when the paper is included, else on title and abstract."""
+        sample, out = set(self.sample_left(stage)), []
         for w in self.papers():
-            s = self.state(w)
+            s = self.state(w, stage)
             if s.kind == "out":
                 why = ""
             elif s.why == "pilot" or w in sample:
@@ -408,12 +558,35 @@ class Screening:
             elif s.kind == "exclude" and s.by == "agents" and self.works[w]["known"]:
                 why = "known-excluded"
             elif s.waiting or s.why == "disagreement":
-                why = s.why
+                why = s.why if s.why in WHY else "fulltext"
             else:
-                now, last = notice(self.works[w]), self.person(w)
-                why = "retracted" if s.kind == "forward" and now and (last or {}).get("notice") != now else ""
+                now = notice(self.works[w])
+                asked = s.kind == "include" if stage == "fulltext" else \
+                    s.kind == "forward" and now and self.state(w, "fulltext").kind == "undecided"
+                why = "retracted" if now and asked and not self._told(w, now) else ""
             out += [(why, w)] if why else []
         return sorted(out, key=lambda row: WHY.index(row[0]))
+
+    def waiting(self) -> list[tuple[str, str, str]]:
+        """(why, stage, paper) for each row of review.csv, in its order."""
+        return sorted(((why, stage, w) for stage in lit_criteria.STAGES for why, w in self.for_user(stage)),
+                      key=lambda row: WHY.index(row[0]))
+
+    def unsettled(self) -> list[str]:
+        """The papers with a file that still have to be read or checked."""
+        return [w for w in self.forwarded() if has_file(self.works[w]["retrieval"])
+                and (s := self.state(w, "fulltext")).kind == "undecided" and not s.waiting]
+
+
+def both(made: list[dict]) -> tuple[dict, dict] | None:
+    """The two screeners' decisions on title and abstract, the latest of each; None when one is missing."""
+    last = {d["by"]: d for d in made}
+    return tuple(last[by] for by in LENSES) if set(LENSES) <= set(last) else None
+
+
+def two(made: tuple[dict, ...]) -> bool:
+    """Whether a full set is two agents' own judgements, not one's and its checker's."""
+    return len(made) > 1 and made[1]["by"] != "checker"
 
 
 def load(store) -> Screening:
@@ -451,17 +624,25 @@ def init(store) -> None:
 
 def batch(store, stage: str, pilot: bool = False, again: str | None = None, *, count: bool = False,
           everything: bool = False) -> None:
-    """Write the next batch: one file for each lens that has papers to read; with `everything`, all the batches that
-    the papers need. `count` writes nothing, and prints the papers by reason and the agents it would take."""
-    if stage == "fulltext" or again == "checks":
-        raise LitError(FULLTEXT_LATER)
+    """Write the next batch: one file for each lens or reader that has papers to read; with `everything`, all the
+    batches that the papers need. `count` writes nothing, and prints the papers by reason and the agents it would
+    take."""
+    fulltext = stage == "fulltext"
+    if again == "checks" and not fulltext:
+        raise LitError("--again checks goes with --stage fulltext: a checker reads exclusions at full text")
+    if pilot and fulltext:
+        raise LitError(f"the pilot is on title and abstract: lit screen {store.run} batch --stage abstract --pilot")
+    if fulltext:
+        lit_pdf.need()
+        if not count:
+            finish(store)
     criteria = lit_criteria.peek(store)[0] if count else lit_criteria.sync(store)
     if not lit_criteria.codes(criteria, stage):
-        raise LitError(f'{lit_criteria.FILE}: no [[exclude]] for title and abstract (stage = "abstract" or "both")')
+        raise LitError(f'{lit_criteria.FILE}: no [[exclude]] for {STAGE_NAMES[stage]} (stage = "{stage}" or "both")')
     scr = Screening(store, criteria) if count else load(store)
     if scr.error:
         raise LitError(scr.error)
-    first = ""                                             # what comes before these batches: they aren't written yet
+    first, stale = "", {}                                  # what comes before these batches: they aren't written yet
     if pilot:
         ids, drawn = pilot_papers(scr)
         if count and drawn:
@@ -469,57 +650,90 @@ def batch(store, stage: str, pilot: bool = False, again: str | None = None, *, c
         elif drawn:
             store.set_screening({"seed": scr.seed, "pilot": ids})
             scr = load(store)
-        papers, purpose = [w for w in ids if scr.state(w).kind != "out"], "pilot"
+        papers, readers, purpose = [w for w in ids if scr.state(w).kind != "out"], LENSES, "pilot"
     else:
         first = pilot_missing(store, scr)
         if first and not count:
             raise LitError(first)
         stale = scr.stale(stage) if again == "stale" else {}
-        papers = list(stale) if again == "stale" else scr.unchecked() if again else scr.undecided()
-        purpose = again or "screen"
-    if scr.criteria["settings"]["pilot"] and not scr.pilot and not scr.undecided():
+        papers, readers = due(scr, stage, again, stale)
+        purpose = again or ("read" if fulltext else "screen")
+    if not fulltext and scr.criteria["settings"]["pilot"] and not scr.pilot and not scr.undecided():
         print("screen: no pilot can be drawn: every paper in scope has been screened")
-    readers = ("second-pass",) if again == "second-pass" else LENSES
     print_open(store, scr, stage)
+    if fulltext:
+        papers = lit_fulltext.here(store, scr, papers)
     wanted = {}
     for by in readers:
-        busy = scr.busy(by)
-        wanted[by] = {w for w in papers if w not in busy and (by == "second-pass" or not scr.judged(w, by))}
+        busy, once = scr.busy(by, stage), by in ("second-pass", "checker")
+        wanted[by] = {w for w in papers if w not in busy and (once or not scr.judged(w, by, stage))}
     todo = sorted(set().union(*wanted.values()), key=num)
+    verb = "check" if again == "checks" else "read" if fulltext else "screen"
+    verb, at = verb + (" again" if again in ("stale", "second-pass") else ""), f" at {STAGE_NAMES[stage]}"
     if not todo:
-        print("screen: nothing to screen" + (" again" if again else "") + " at title and abstract")
+        print(f"screen: nothing to {verb}{at}")
+        if fulltext:
+            lit_fulltext.print_rest(store, scr, again)
         return
-    parts = [[(by, ids) for by in readers if (ids := [w for w in todo[n:n + BATCH] if w in wanted[by]])]
-             for n in range(0, len(todo), BATCH)]
-    print(f"screen: {counted(len(todo), 'paper')} to screen" + (" again" if again else ""))
-    if again or count:
-        why = {w: stale[w] if again == "stale" else f"excluded by {scr.state(w).code}" if again
-               else "not screened yet" if all(w in ids for ids in wanted.values()) else "judged by one screener only"
-               for w in todo}
-        for reason, n in Counter(why.values()).most_common():
-            print(f"  {n} {reason}")
-    mine = sum(scr.state(w).by == "person" for w in todo)
+    packs = lit_fulltext.packs(store, todo) if fulltext else [todo[n:n + BATCH] for n in range(0, len(todo), BATCH)]
+    parts = [[(by, ids) for by in readers if (ids := [w for w in pack if w in wanted[by]])] for pack in packs]
+    what = counted(len(todo), "exclusion" if again == "checks" else "paper")
+    print(f"screen: {what} to {verb}" + (at if fulltext else ""))
+    if again or count or fulltext:
+        unseen = scr.unseen(stage) if again else ()
+        why = {w: REASON_HIDDEN if w in unseen else stale.get(w)
+               or reason(scr, stage, again, w, all(w in ids for ids in wanted.values())) for w in todo}
+        for text, n in Counter(why.values()).most_common():
+            print(f"  {n} {text}")
+    mine = sum(scr.state(w, stage).by == "person" for w in todo)
     if mine:
         print(f"screen: the user has decided {mine} of them: "
               + ("that decision stands" if mine == 1 else "those decisions stand"))
-    bare = [w for w in todo if not scr.works[w]["abstract"]]
+    bare = [] if fulltext else [w for w in todo if not scr.works[w]["abstract"]]
     if bare:
         print(f"screen: without an abstract: {len(bare)} of them; look for those first with: lit abstracts {store.run}")
     if count:
-        n = sum(map(len, parts))
-        print(f"screen: it takes {counted(n, 'agent')} ({n} {'batch' if n == 1 else 'batches'} of up to {BATCH} papers)"
+        n, size = sum(map(len, parts)), lit_fulltext.SIZE if fulltext else f"{BATCH} papers"
+        print(f"screen: it takes {counted(n, 'agent')} ({n} {'batch' if n == 1 else 'batches'} of up to {size})"
               "; nothing was written")
         if first:
             print(f"screen: {first}")
+        if fulltext:
+            lit_fulltext.print_rest(store, scr, again)
         return
     if not scr.seed:                                      # no pilot: the sample's seed, fixed before any decision
         store.set_screening({"seed": secrets.token_hex(16), "pilot": []})
     now, later = (parts, []) if everything else (parts[:1], parts[1:])
     for by, ids in (x for part in now for x in part):
-        write_batch(store, scr, by, purpose, ids)
+        write_batch(store, scr, stage, by, purpose, ids)
     if later:
-        print(f"screen: {counted(len(todo) - BATCH, 'more paper')} for the next batches "
+        print(f"screen: {counted(sum(map(len, packs[1:])), 'more paper')} for the next batches "
               f"({counted(sum(map(len, later)), 'agent')})")
+    if fulltext:
+        lit_fulltext.print_rest(store, scr, again)
+
+
+def due(scr: Screening, stage: str, again: str | None, stale: dict) -> tuple[list[str], tuple[str, ...]]:
+    """The papers that a batch is for, whoever has read them, and who reads them."""
+    if again == "second-pass":
+        return scr.unchecked(stage), ("second-pass",)
+    if again == "checks":
+        return scr.to_read("checker"), ("checker",)
+    readers = LENSES if stage == "abstract" else scr.readers()
+    if again == "stale":
+        return list(stale), readers
+    return (scr.undecided() if stage == "abstract" else [w for by in readers for w in scr.to_read(by)]), readers
+
+
+def reason(scr: Screening, stage: str, again: str | None, wid: str, by_all: bool) -> str:
+    """Why a paper is in a batch; `by_all`, whether each of its readers is to read it."""
+    if again == "checks":
+        return f"excluded by {scr.to_check(wid)['code']}"
+    if again:
+        return f"excluded by {scr.state(wid, stage).code}"
+    if stage == "fulltext":
+        return lit_fulltext.reason(scr, wid)
+    return "not screened yet" if by_all else "judged by one screener only"
 
 
 def print_open(store, scr: Screening, stage: str) -> None:
@@ -558,20 +772,26 @@ def pilot_missing(store, scr: Screening) -> str:
     return ""
 
 
-def write_batch(store, scr: Screening, by: str, purpose: str, ids: list[str]) -> None:
-    """One reader's file, then its line in batches.jsonl: a crash between leaves a file no batch names, which the
-    next batch replaces. The codes lens reads in reverse."""
+def write_batch(store, scr: Screening, stage: str, by: str, purpose: str, ids: list[str]) -> None:
+    """One agent's file, then its line in batches.jsonl: a crash between leaves a file no batch names, which the next
+    batch replaces. The codes lens reads in reverse."""
+    folder(store)
+    ids = lit_fulltext.write_texts(store, scr, ids) if stage == "fulltext" else ids[::-1] if by == "codes" else ids
     if not ids:
         return
-    ids = ids[::-1] if by == "codes" else ids
-    bid, lens = store.next_batch(), "include" if by == "second-pass" else by
-    out, rel = out_file(store, bid), f"screen/abstract/{bid}-{by}.md"
-    folder(store)
+    bid = store.next_batch()
+    out, rel = out_file(store, bid), f"screen/{stage}/{bid}-{by}.md"
     out.parent.mkdir(exist_ok=True)
-    atomic(store.run / rel, batch_text(bid, lens, ids, scr, out))
-    store.add_batch(stage="abstract", purpose=purpose, lens=lens, criteria=scr.version, papers=ids,
-                    no_abstract=[w for w in ids if not scr.works[w]["abstract"]], file=rel)
-    print(f"{bid}: {by}, {counted(len(ids), 'paper')}\n  batch: {store.run.resolve() / rel}\n  brief: {BRIEF}\n"
+    if stage == "fulltext":
+        brief, more = BRIEF.with_name(lit_fulltext.brief(by)), lit_fulltext.batch_line(store, scr, by, ids)
+        text = lit_fulltext.batch_text(store, scr, bid, by, ids, out)
+    else:
+        lens = "include" if by == "second-pass" else by
+        brief, text = BRIEF, batch_text(bid, lens, ids, scr, out)
+        more = {"lens": lens, "no_abstract": [w for w in ids if not scr.works[w]["abstract"]]}
+    atomic(store.run / rel, text)
+    store.add_batch(stage=stage, purpose=purpose, criteria=scr.version, papers=ids, file=rel, **more)
+    print(f"{bid}: {by}, {counted(len(ids), 'paper')}\n  batch: {store.run.resolve() / rel}\n  brief: {brief}\n"
           f"  output: {out}")
 
 
@@ -584,18 +804,30 @@ LENS_TEXT = {
              "`include`, or `unsure` when you can't tell."}
 
 
-def batch_text(bid: str, lens: str, ids: list[str], scr: Screening, out: Path) -> str:
-    """A batch's file (§4): the question, the rules, how to read, the output, and the papers in sections of 25."""
-    rules = scr.criteria
-    parts = [f"# Batch {bid}: screening on title and abstract", "", "## The question", "", rules["question"], "",
+def rules_text(rules: dict, stage: str) -> list[str]:
+    """The question, the includes and a stage's codes, as a batch's file gives them."""
+    parts = ["## The question", "", rules["question"], "",
              "## A paper must meet every one of these", "", *[f"- {i['what']}" for i in rules["include"]], "",
              "## Exclusion codes, in order: the first that applies is the reason", ""]
-    for n, c in enumerate(lit_criteria.codes(rules, "abstract"), 1):
+    for n, c in enumerate(lit_criteria.codes(rules, stage), 1):
         parts.append(f"{n}. `{c['code']}`: {c['what']}")
         parts += [f"   - {name}: {'; '.join(c[key])}" for name, key in (("Examples", "examples"),
                                                                         ("Exceptions", "exceptions")) if c[key]]
-        parts += ["   - The title alone can establish it."] if c["from_title"] else []
-    parts += ["", "## How to read", "", LENS_TEXT[lens], "",
+        parts += ["   - The title alone can establish it."] if c["from_title"] and stage == "abstract" else []
+    return [*parts, ""]
+
+
+def ending(bid: str, n: int, did: str) -> list[str]:
+    """How an agent ends its file."""
+    return ["Then end the file with:", "", f'    {{"batch": "{bid}", "status": "done", "screened": {n}}}', "",
+            f'When you stop early, write "stopped" for "done", and the number of papers you {did}.', ""]
+
+
+def batch_text(bid: str, lens: str, ids: list[str], scr: Screening, out: Path) -> str:
+    """A batch's file (§4): the question, the rules, how to read, the output, and the papers in sections of 25."""
+    last, *rest = ending(bid, len(ids), "screened")
+    parts = [f"# Batch {bid}: screening on title and abstract", "", *rules_text(scr.criteria, "abstract"),
+             "## How to read", "", LENS_TEXT[lens], "",
               "- Exclude only when the title or the abstract states what the code says. What they don't mention is no "
               "evidence for a code.",
               "- Judge from what this file says, never from what you remember of a paper.",
@@ -606,9 +838,7 @@ def batch_text(bid: str, lens: str, ids: list[str], scr: Screening, out: Path) -
               f"Append one JSON line per paper, as you go, to `{out}`:", "",
               '    {"paper": "W0012", "decision": "include", "note": "<25 words or fewer>"}',
               '    {"paper": "W0012", "decision": "exclude", "code": "<a code above>", "note": "<25 words or fewer>"}',
-              "", "`decision` is include, unsure, exclude or review. Each paper gets one line. Then end the file with:",
-              "", f'    {{"batch": "{bid}", "status": "done", "screened": {len(ids)}}}', "",
-              'When you stop early, write "stopped" for "done", and the number of papers you screened.', ""]
+              "", f"`decision` is include, unsure, exclude or review. Each paper gets one line. {last}", *rest]
     total = math.ceil(len(ids) / SECTION)
     for n in range(total):
         parts += [f"## Section {n + 1} of {total}", ""]
@@ -631,7 +861,7 @@ def cut(abstract: str) -> str:
 
 def again_with(store, batch: dict, left: int) -> str:
     """The command that sends out again what a batch left out. Only the one that wrote the batch finds them."""
-    flags = {"stale": " --again stale", "second-pass": " --again second-pass"}
+    flags = {"stale": " --again stale", "second-pass": " --again second-pass", "checks": " --again checks"}
     if ((lit_criteria.current(store) or {}).get("settings") or {}).get("pilot"):      # 0: plain batch finds them
         flags["pilot"] = " --pilot"
     return (f"{counted(left, 'paper')}; send {'it' if left == 1 else 'them'} out again with: lit screen {store.run} "
@@ -662,46 +892,80 @@ def ingest(store, files: list[Path]) -> None:
     if any(b["purpose"] == "pilot" for _, b in todo):
         for line in pilot_lines(load(store)):
             print(line)
+    if any(b["stage"] == "fulltext" for _, b in todo):
+        lit_fulltext.print_next(store, load(store))
+
+
+class Answers:
+    """What a screener's line may say on title and abstract, and what is recorded of it."""
+    key, words = "decision", tuple(OUTCOME)
+
+    def __init__(self, store, batch: dict):
+        self.batch = batch
+        self.codes = {c["code"]: c for c in lit_criteria.codes(lit_criteria.by_version(store)[batch["criteria"]],
+                                                              batch["stage"])}
+
+    def fault(self, obj: dict) -> str:
+        """What else is wrong with a line that fault() passes; "" when nothing is."""
+        return ""
+
+    def fields(self, obj: dict) -> dict:
+        """The decision's fields. Without an abstract, only a code that the title can establish excludes."""
+        decision, code = obj["decision"], obj["code"] if obj["decision"] == "exclude" else ""
+        note = clipped(obj.get("note"))
+        if code and obj["paper"] in self.batch["no_abstract"] and not self.codes[code]["from_title"]:
+            decision, code, note = "unsure", "", f"exclude ({code}) without an abstract: {note}".rstrip(": ")
+        return {"decision": decision, "code": code, "note": note}
+
+    def more(self) -> str:
+        """Anything else to say of the file once it's recorded."""
+        return ""
+
+
+def clipped(text) -> str:
+    """An agent's text on one line, cut at NOTE_MAX; "" for anything that isn't a text."""
+    text = flat(text) if isinstance(text, str) else ""
+    return text if len(text) <= NOTE_MAX else text[:NOTE_MAX] + "..."
 
 
 def ingest_file(store, path: Path, batch: dict) -> None:
     """One file's lines as decisions, under the batch's version. A paper already recorded for the batch is skipped, so
     a file read twice, or again after a crash, adds nothing. Its status line closes the batch."""
     bid = batch["id"]
-    codes = {c["code"]: c for c in lit_criteria.codes(lit_criteria.by_version(store)[batch["criteria"]],
-                                                      batch["stage"])}
-    had = {d["paper"] for d in store.decisions() if d["batch"] == bid}
+    answers = (lit_fulltext.Answers if batch["stage"] == "fulltext" else Answers)(store, batch)
+    had, scr = {d["paper"] for d in store.decisions() if d["batch"] == bid}, load(store)
+    papers = {scr._resolve(w) for w in batch["papers"]}                     # the sample is of papers judged before
+    unseen = any(scr.judged_by_agents(w, batch["stage"]) for w in papers) and scr.unseen(batch["stage"]) & papers
     seen, made, status = set(), Counter(), None
     for n, line in agent_lines(path):
-        obj = parse_line(line)
+        obj, fields = parse_line(line), None
         if isinstance(obj, dict) and "status" in obj:
             why = status_fault(obj, bid)
             status = status if why else obj["status"]
         else:
-            why = fault(obj, batch, codes, seen)
+            why = fault(obj, batch, answers.codes, seen, answers.key, answers.words) or answers.fault(obj)
+            if not why:
+                seen.add(obj["paper"])
+                try:
+                    fields = answers.fields(obj) if obj["paper"] not in had else None
+                except lit_fulltext.Skipped as e:
+                    why = str(e)
         if why:
             print(f"lit: {path.name}:{n}: {why}; skipped", file=sys.stderr)
-        if why or "status" in obj:
-            continue
-        wid, decision = obj["paper"], obj["decision"]
-        seen.add(wid)
-        if wid in had:
-            continue
-        code = obj["code"] if decision == "exclude" else ""
-        note = flat(obj["note"]) if isinstance(obj.get("note"), str) else ""
-        note = note if len(note) <= NOTE_MAX else note[:NOTE_MAX] + "..."
-        if code and wid in batch["no_abstract"] and not codes[code]["from_title"]:
-            decision, code, note = "unsure", "", f"exclude ({code}) without an abstract: {note}".rstrip(": ")
-        store.add_decision(paper=wid, stage=batch["stage"], batch=bid, by=role(batch), criteria=batch["criteria"],
-                           decision=decision, code=code, note=note)
-        made[decision] += 1
+        if fields:
+            store.add_decision(paper=obj["paper"], stage=batch["stage"], batch=bid, by=role(batch),
+                               criteria=batch["criteria"], **fields)
+            made[fields["decision"]] += 1
     left = len(batch["papers"]) - len(had) - made.total()
     said = f"screen: {bid} ({role(batch)}): {counted(made.total(), 'decision')} recorded"
     if made and any(load(store).state(w).why == "pilot" for w in batch["papers"]):
         said += "; what they say is hidden until the user has judged the pilot"
+    elif made and unseen:
+        said += "; what they say is hidden until the user has judged the sample"
     elif made:
-        said += ": " + ", ".join(f"{made[k]} {k}" for k in OUTCOME if made[k])
+        said += ": " + ", ".join(f"{made[k]} {k}" for k in answers.words if made[k])
     said += f"; {len(had)} recorded before" if had else ""
+    said += answers.more()
     if status:
         store.close_batch(bid, status)
     if not status and not batch["closed"]:
@@ -719,17 +983,18 @@ def status_fault(obj: dict, bid: str) -> str:
     return "" if obj["status"] in ("done", "stopped") else "a status other than done or stopped"
 
 
-def fault(obj, batch: dict, codes: dict, seen: set) -> str:
-    """What is wrong with a decision line; "" when nothing is. A value an agent wrote is quoted, and cut."""
-    if not isinstance(obj, dict) or not isinstance(obj.get("paper"), str) or "decision" not in obj:
+def fault(obj, batch: dict, codes: dict, seen: set, key: str = "decision", words: tuple = tuple(OUTCOME)) -> str:
+    """What is wrong with an agent's line about a paper, whose answer is under `key`; "" when nothing is. A value an
+    agent wrote is quoted, and cut."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("paper"), str) or key not in obj:
         return "not a decision or status line"
     if obj["paper"] not in batch["papers"]:
         return f"{obj['paper'][:40]!r} is not in {batch['id']}"
     if obj["paper"] in seen:
         return f"{obj['paper']} is in the file twice"
-    if not isinstance(obj["decision"], str) or obj["decision"] not in OUTCOME:
-        return f"a decision other than {', '.join(OUTCOME)}"
-    if obj["decision"] == "exclude" and (not isinstance(obj.get("code"), str) or obj["code"] not in codes):
+    if not isinstance(obj[key], str) or obj[key] not in words:
+        return f"a {key} other than {', '.join(words)}"
+    if obj[key] == "exclude" and (not isinstance(obj.get("code"), str) or obj["code"] not in codes):
         return "an exclusion without one of the batch's codes"
     return ""
 
@@ -746,30 +1011,65 @@ def close(store, bid: str) -> None:
 
 # -- the user's checks (§7) --------------------------------------------------------------------------------------------
 
+def finish(store) -> None:
+    """What a command that stopped part-way left of the papers' files: a wrong document taken out halfway is out."""
+    import lit_retrieval
+    if (store.run / "pdfs").is_dir():
+        lit_retrieval.recover(store)
+
+
 def ready(store) -> Screening:
     """The screening under criteria.md as it is now, for an action of the user's; a bad plan or criteria stops it."""
     lit_criteria.sync(store)
+    finish(store)
     scr = load(store)
     if scr.error:
         raise LitError(scr.error)
     return scr
 
 
-def shown(scr: Screening, wid: str) -> str:
+def blocked(scr: Screening, wid: str, stage: str) -> str:
+    """Why the user can't decide a paper at a stage, in words that follow its ID; "" when they can. Only a forwarded
+    paper with a file that passed is decided at full text."""
+    s, value = scr.state(wid), scr.works[wid]["retrieval"]
+    if s.kind == "out":
+        return f"out of scope by plan.md's settings ({s.why})"
+    if stage == "abstract":
+        return ""
+    if s.kind != "forward":
+        return {"undecided": "not screened on title and abstract yet", "exclude": "excluded on title and abstract",
+                "review": "set aside as a review on title and abstract"}[s.kind]
+    if not has_file(value):
+        return "without a file, and a paper is decided at full text only on its PDF"
+    return "" if value.startswith("ok") else f"waiting for a person to settle its file: lit confirm {scr.run} {wid} yes|no"
+
+
+def shown(scr: Screening, wid: str, stage: str = "abstract") -> str:
     """What the record says of a paper, for a row that isn't blind: a notice of retraction, then each decision that
-    counts, with the ID it was made under when the paper has merged since."""
-    parts = [f"notice: {notice(scr.works[wid])}"] if notice(scr.works[wid]) else []
-    for d in (scr.decision[i] for i in scr.state(wid).ids):
-        who = {"person": "you", "second-pass": "second pass"}.get(d["by"], f"{d['by']} lens")
+    counts, with the ID it was made under when the paper has merged since; at full text, why it waits comes first."""
+    parts, s = [f"notice: {notice(scr.works[wid])}"] if notice(scr.works[wid]) else [], scr.state(wid, stage)
+    parts += lit_fulltext.asks(scr, wid, s) if stage == "fulltext" else []
+    for d in (scr.decision[i] for i in s.ids):
+        who = {"person": "you", "second-pass": "second pass"}.get(
+            d["by"], lit_fulltext.NAMES.get(d["by"], f"{d['by']} lens"))
         parts.append((f"as {d['paper']}, " if d["paper"] != wid else "") + f"{who}: {said(d)}"
-                     + (f", {d['note']}" if d["note"] else ""))
+                     + ("; " + "; ".join(more) if stage == "fulltext" and (more := lit_fulltext.grounds(d)) else "")
+                     + (f", {d['note']}" if d["note"] and stage == "abstract" else ""))
     return " | ".join(parts)
 
 
-def by_why(todo: list[tuple[str, str]]) -> str:
-    """What waits for the user, in numbers: 2 disagreement, 10 sample."""
-    kinds = Counter(why for why, _ in todo)
-    return ", ".join(f"{kinds[k]} {k}" for k in WHY if kinds[k])
+def by_why(scr: Screening, rows: list[tuple[str, str, str]]) -> str:
+    """What waits for the user, in numbers: 2 disagreement, 10 sample; at full text: 1 unsure."""
+    kinds = {stage: Counter(why for why, at, _ in rows if at == stage) for stage in lit_criteria.STAGES}
+    out = [", ".join(f"{kinds['abstract'][k]} {k}" for k in WHY if kinds["abstract"][k]),
+           lit_fulltext.by_why(scr, [(why, w) for why, at, w in rows if at == "fulltext"])]
+    return "; ".join(x for x in out if x)
+
+
+def how_many(rows: list[tuple[str, str, str]]) -> str:
+    """The papers that wait, and the rows when a paper has one at each stage."""
+    papers = len({w for _, _, w in rows})
+    return counted(papers, "paper") if papers == len(rows) else f"{len(rows)} rows on {counted(papers, 'paper')}"
 
 
 def cell(text: str) -> str:
@@ -778,14 +1078,19 @@ def cell(text: str) -> str:
     return f"'{text}" if text[:1] in ("=", "+", "-", "@") else text
 
 
-def seen_ids(scr: Screening, wid: str, why: str) -> list[str]:
+def seen_ids(scr: Screening, wid: str, why: str, stage: str = "abstract") -> list[str]:
     """The decisions on record that a row doesn't hide: all of them, or the user's own in a blind row."""
-    return [d["id"] for d in scr.on(wid, "abstract") if d["by"] == "person" or why not in BLIND]
+    return [d["id"] for d in scr.on(wid, stage) if d["by"] == "person" or why not in BLIND]
+
+
+def file_mark(scr: Screening, wid: str) -> str:
+    """Which PDF a row at full text is about."""
+    return f"pdf:{scr.current_pdf(wid)[:12]}"
 
 
 def review(store) -> None:
-    """review.csv: a row for each paper that waits for the user. A file with rows that apply could still record is
-    never replaced."""
+    """review.csv: a row for each paper and stage that waits for the user. A file with rows that apply could still
+    record is never replaced."""
     scr, path = ready(store), store.run / REVIEW
     if path.exists():
         rows = read_rows(scr, read_review(path))
@@ -800,26 +1105,34 @@ def review(store) -> None:
                       + (f": {r.fields['note']}" if r.fields["note"] else "") + ", which wasn't recorded")
             if r.status == "cleared":
                 print(f"lit: {r.where}: {r.why}", file=sys.stderr)
-    todo, rows = scr.for_user(), []
-    for why, w in todo:
-        work = scr.works[w]
-        row = {"why": why, "stage": "abstract", "paper": w, **{k: work[k] for k in ("title", "authors", "year", "venue",
-                                                                                    "doi")},
-               "abstract": cut(work["abstract"]), "agents": HIDDEN if why in BLIND else shown(scr, w),
-               "seen": " ".join(seen_ids(scr, w, why))}
+    todo, rows = scr.waiting(), []
+    for why, stage, w in todo:
+        work, full = scr.works[w], stage == "fulltext"
+        row = {"why": why, "stage": stage, "paper": w, **{k: work[k] for k in ("title", "authors", "year", "venue",
+                                                                               "doi")},
+               "abstract": cut(work["abstract"]), "file": f"pdfs/{w}.pdf" if full else "",
+               "agents": HIDDEN if why in BLIND else shown(scr, w, stage),
+               "seen": " ".join([*seen_ids(scr, w, why, stage), *([file_mark(scr, w)] if full else [])])}
         rows.append({k: cell(v) for k, v in row.items()})
     atomic(path, "\ufeff" + csv_text(COLUMNS, rows))
     if not todo:
         print(f"screen: nothing waits for the user; {path} has no rows")
     else:
-        print(f"screen: wrote {path}: {counted(len(todo), 'paper')} for the user ({by_why(todo)})")
-        print(f"  decision: {', '.join(OUTCOME)}; code, with exclude: "
-              + ", ".join(c["code"] for c in lit_criteria.codes(scr.criteria, "abstract")))
+        print(f"screen: wrote {path}: {how_many(todo)} for the user ({by_why(scr, todo)})")
+        for stage, name in STAGE_NAMES.items():
+            if any(at == stage for _, at, _ in todo):
+                print(f"  decision{' at full text' if stage == 'fulltext' else ''}: {', '.join(CHOICES[stage])}; code, with "
+                      "exclude: " + ", ".join(c["code"] for c in lit_criteria.codes(scr.criteria, stage)))
         print(f"  then: lit screen {store.run} apply")
+    sampled = {stage for why, stage, _ in todo if why == "sample"}
     left = sum(w not in scr.pilot for w in scr.undecided())                   # the sample leaves the pilot out
-    if left and any(why == "sample" for why, _ in todo):
+    if left and "abstract" in sampled:
         print(f"screen: {counted(left, 'paper')} {'isn' if left == 1 else 'aren'}'t screened yet, so the sample can still "
               "change")
+    left = len(scr.unsettled())
+    if left and "fulltext" in sampled:
+        print(f"screen: {counted(left, 'paper')} {'is' if left == 1 else 'are'} still to be read or checked, so the sample "
+              "at full text can still change")
 
 
 def read_review(path: Path) -> list[dict]:
@@ -845,28 +1158,31 @@ def read_review(path: Path) -> list[dict]:
 
 
 class Row(NamedTuple):
-    """A row of review.csv that the user filled in. `status`: new (to be recorded), applied (recorded before), cleared
-    (applied, and its decision deleted since), stale (it can't be recorded any more) or bad (the user has to correct
-    it)."""
+    """A row of review.csv that the user filled in. `status`: new (to be recorded), applied (recorded before), settled
+    (a duplicate whose papers were joined since), cleared (applied, and its decision deleted since), stale (it can't be
+    recorded any more) or bad (the user has to correct it)."""
     where: str
+    stage: str
     paper: str
     status: str
     why: str
     fields: dict
 
 
-def person_fault(scr: Screening, decision: str, code: str) -> str:
-    """What is wrong with a decision of the user's at title and abstract; "" when nothing is."""
-    codes = [c["code"] for c in lit_criteria.codes(scr.criteria, "abstract")]
+def person_fault(scr: Screening, decision: str, code: str, stage: str = "abstract", wid: str = "") -> str:
+    """What is wrong with a decision of the user's at a stage; "" when nothing is."""
+    codes = [c["code"] for c in lit_criteria.codes(scr.criteria, stage)]
     if not decision:
         return "no decision"
-    if decision not in OUTCOME:
-        return f"a decision other than {', '.join(OUTCOME)}"
+    if decision == "duplicate" and stage == "fulltext":
+        return f"a duplicate is settled with: {lit_fulltext.link(scr, wid)}"
+    if decision not in CHOICES[stage]:
+        return f"a decision{' at full text' if stage == 'fulltext' else ''} other than {', '.join(CHOICES[stage])}"
     if decision != "exclude":
         return "a code goes with exclude only" if code else ""
     if not code:
         return f"exclude needs a code: {', '.join(codes)}"
-    return "" if code in codes else f"{code[:40]!r} isn't a code for title and abstract ({', '.join(codes)})"
+    return "" if code in codes else f"{code[:40]!r} isn't a code for {STAGE_NAMES[stage]} ({', '.join(codes)})"
 
 
 def read_rows(scr: Screening, rows: list[dict]) -> list[Row]:
@@ -875,16 +1191,16 @@ def read_rows(scr: Screening, rows: list[dict]) -> list[Row]:
     out, had = [], set()
     for n, row in enumerate(rows, 2):
         row = {**dict.fromkeys(NEEDED, ""), "agents": "", **row}
-        wid, why = row["paper"], row["why"]
+        wid, asked, stage = row["paper"], row["why"], row["stage"]
         fields = {"decision": row["decision"].lower(), "code": row["code"].lower(), "note": flat(row["note"])}
-        seen = row["seen"].split()
-        own = [d for d in scr.on(wid, "abstract") if d["paper"] == wid and d["by"] == "person" and d.get("seen") == seen] \
-            if row["stage"] == "abstract" and not fields["decision"] else []
+        seen, known = row["seen"].split(), stage in STAGE_NAMES
+        own = [d for d in scr.on(wid, stage) if d["paper"] == wid and d["by"] == "person" and d.get("seen") == seen] \
+            if known and not fields["decision"] else []
 
-        def add(status, text="", fields=fields, where=f"{REVIEW} row {n} ({wid[:40]})", wid=wid):
-            out.append(Row(where, wid, status, text, fields))
+        def add(status, text="", fields=fields, where=f"{REVIEW} row {n} ({wid[:40]})", stage=stage, wid=wid):
+            out.append(Row(where, stage, wid, status, text, fields))
         if own:
-            last = next(d for d in reversed(scr.on(wid, "abstract")) if d["by"] == "person")
+            last = next(d for d in reversed(scr.on(wid, stage)) if d["by"] == "person")
             if any(fields[k] and fields[k] != own[-1][k] for k in ("code", "note")):
                 add("bad", f"a new code or note with no decision; fill in the decision too (on record: {said(last)})")
                 continue
@@ -893,28 +1209,35 @@ def read_rows(scr: Screening, rows: list[dict]) -> list[Row]:
             continue
         if not any(fields.values()):
             continue
-        if row["stage"] != "abstract":
-            add("bad", FULLTEXT_LATER if row["stage"] == "fulltext" else "a stage other than abstract")
+        if not known:
+            add("bad", f"a stage other than {' and '.join(STAGE_NAMES)}")
             continue
         if wid not in scr.works and wid not in scr.retired:
             add("bad", "no such paper in works.csv")
             continue
-        if wid in had:
+        if (stage, wid) in had:
             add("bad", "the file has this paper twice")
             continue
-        had.add(wid)
-        since = [scr.decision[i] for i in seen_ids(scr, wid, why) if i not in seen]
+        had.add((stage, wid))
+        since = [scr.decision[i] for i in seen_ids(scr, wid, asked, stage) if i not in seen]
         own = [d for d in since if d["paper"] == wid and d.get("seen") == seen]
-        fault = person_fault(scr, fields["decision"], fields["code"])
-        gone = scr.state(wid).why if scr.state(wid).kind == "out" else ""
+        fault = person_fault(scr, fields["decision"], fields["code"], stage, wid)
+        twin = scr.joined(wid, seen) if fields["decision"] == "duplicate" and stage == "fulltext" else ""
+        gone = lit_fulltext.unrecorded(scr, wid) if fields["decision"] == "wrong-document" and stage == "fulltext" else ""
         if own and all(own[-1][k] == v for k, v in fields.items()):
             add("applied")
+        elif twin:
+            add("settled", f"joined with {twin} since: the duplicate is settled")
         elif wid in scr.retired:
             add("stale", f"it merged into {scr._resolve(wid)} since the file was written")
         elif own != since:
             add("stale", "its screening changed since the file was written")
-        elif gone:
-            add("stale", f"out of scope by plan.md's settings ({gone})")
+        elif gone and not fault and f"pdf:{gone[:12]}" in seen:              # an apply that stopped took its file out
+            add("new", fields={**fields, "seen": seen, "pdf": gone})
+        elif why := blocked(scr, wid, stage):
+            add("stale", why)
+        elif stage == "fulltext" and file_mark(scr, wid) not in seen:
+            add("stale", "its PDF was replaced since the file was written")
         elif fault:
             add("bad", fault)
         else:
@@ -928,54 +1251,75 @@ def apply(store) -> None:
     scr, path = ready(store), store.run / REVIEW
     if not path.exists():
         raise LitError(f"no {REVIEW} in {store.run}; write it with: lit screen {store.run} review")
-    rows = read_rows(scr, read_review(path))
+    rows, todo = read_rows(scr, read_review(path)), []
     for r in rows:
-        if r.why:
+        why = r.why or (lit_fulltext.cant_refuse(store, r.paper) if r.status == "new" and r.fields["decision"]
+                        == "wrong-document" and "pdf" not in r.fields else "")
+        if r.status == "settled":
+            print(f"screen: {r.where}: {why}")
+        elif why:
             again = f"; lit screen {store.run} review writes the rows anew" if r.status == "stale" else ""
-            print(f"lit: {r.where}: {r.why}" + ("" if r.status == "cleared" else f"; skipped{again}"), file=sys.stderr)
-    record(store, [(r.paper, r.fields) for r in rows if r.status == "new"], f"no new decisions in {REVIEW}")
+            print(f"lit: {r.where}: {why}" + ("" if r.status == "cleared" else f"; skipped{again}"), file=sys.stderr)
+        elif r.status == "new":
+            todo.append((r.paper, r.stage, r.fields))
+    record(store, todo, f"no new decisions in {REVIEW}")
 
 
 def decide(store, decision: str, papers: list[str], stage: str, code: str = "", note: str = "") -> None:
-    """Record the user's decision, given in chat, on one or more papers: on all of them, or on none."""
-    if stage == "fulltext":
-        raise LitError(FULLTEXT_LATER)
+    """Record the user's decision, given in chat, on one or more papers: on all of them, or on none. One that stopped
+    part-way can be run again for all of them: a wrong document that is out already only needs its decision."""
+    from lit_retrieval import taken_out
     scr = ready(store)
-    if fault := person_fault(scr, decision, code):
+    if fault := person_fault(scr, decision, code, stage):
         raise LitError(fault)
     todo = {}
     for w in papers:
         wid = scr._resolve(w)
         if wid not in scr.works:
             raise LitError(f"{w}: no such paper in works.csv")
-        if scr.state(wid).kind == "out":
-            raise LitError(f"{wid} is out of scope by plan.md's settings ({scr.state(wid).why}); it can be decided when "
-                           "they change")
+        out = {"pdf": taken_out(store, wid)} if decision == "wrong-document" and taken_out(store, wid) else {}
+        if out and not lit_fulltext.unrecorded(scr, wid):
+            print(f"screen: {wid}: its PDF is out already, and the decision is on record")
+            continue
+        if not out and (why := blocked(scr, wid, stage)):
+            raise LitError(f"{wid} is {why}" + ("; it can be decided when they change" if scr.state(wid).kind == "out"
+                                                else ""))
+        if decision == "wrong-document" and not out and (why := lit_fulltext.cant_refuse(store, wid)):
+            raise LitError(why)
         if wid != w:
             print(f"lit: {w} merged into {wid}; using {wid}", file=sys.stderr)
         told = notice(scr.works[wid])
         if told:
             print(f"screen: {wid} has a notice: {told}")
-        todo[wid] = {"decision": decision, "code": code, "note": flat(note), **({"notice": told} if told else {})}
-    record(store, list(todo.items()), "")
+        todo[wid] = {"decision": decision, "code": code, "note": flat(note), **({"notice": told} if told else {}), **out}
+    record(store, [(wid, stage, fields) for wid, fields in todo.items()], "no new decision")
 
 
-def record(store, todo: list[tuple[str, dict]], nothing: str) -> None:
-    """The user's decisions into the record; then how the user and the agents differ, where the papers are the
-    pilot's or the sample's, and how many still wait."""
-    version = load(store).version
-    for wid, fields in todo:
-        store.add_decision(paper=wid, stage="abstract", by="person", criteria=version, **fields)
-    made, scr = Counter(f["decision"] for _, f in todo), load(store)
+def record(store, todo: list[tuple[str, str, dict]], nothing: str) -> None:
+    """The user's decisions into the record, those at full text with the PDF they are on; then how the user and the
+    agents differ, where the papers are the pilot's or a sample's, and how many still wait. A wrong document is taken
+    out of the run first, as `lit confirm <W> no` does it: when the command stops before the decision is recorded, the
+    log of the file's going tells the next one (fields then has its `pdf`)."""
+    scr = load(store)
+    version, sampled = scr.version, {stage: set(scr.sample(stage)) for stage in {stage for _, stage, _ in todo}}
+    pdfs = {wid: scr.current_pdf(wid) for wid, stage, _ in todo if stage == "fulltext"}
+    for wid, stage, fields in todo:
+        if fields["decision"] == "wrong-document" and "pdf" not in fields:
+            lit_fulltext.refuse(store, wid)
+        store.add_decision(paper=wid, stage=stage, by="person", criteria=version,
+                           **({"pdf": pdfs[wid]} if stage == "fulltext" else {}) | fields)
+    made, scr = Counter(f["decision"] for _, _, f in todo), load(store)
     print(f"screen: {counted(len(todo), 'decision')} recorded: "
-          + ", ".join(f"{made[k]} {k}" for k in OUTCOME if made[k]) if todo else f"screen: {nothing}")
-    if any(w in scr.pilot for w, _ in todo):
+          + ", ".join(f"{made[k]} {k}" for k in dict.fromkeys(k for ks in CHOICES.values() for k in ks) if made[k])
+          if todo else f"screen: {nothing}")
+    if any(w in scr.pilot and stage == "abstract" for w, stage, _ in todo):
         print("\n".join(pilot_lines(scr)))
-    if set(scr.sample()) & {w for w, _ in todo}:
-        print("\n".join(f"sample: {x}" for x in sample_lines(scr, str(store.run))))
-    left = scr.for_user()
-    print(f"screen: {counted(len(left), 'paper')} still {'waits' if len(left) == 1 else 'wait'} for the user "
-          f"({by_why(left)}); list with: lit screen {store.run} review" if left
+    for stage, name in (("abstract", "sample"), ("fulltext", "sample at full text")):
+        if {w for w, at, _ in todo if at == stage} & (sampled.get(stage, set()) | set(scr.sample(stage))):
+            print("\n".join(f"{name}: {x}" for x in sample_lines(scr, str(store.run), stage)))
+    left = scr.waiting()
+    print(f"screen: {how_many(left)} still {'waits' if len(left) == 1 else 'wait'} for the user "
+          f"({by_why(scr, left)}); list with: lit screen {store.run} review" if left
           else "screen: nothing more waits for the user")
 
 
@@ -1007,24 +1351,25 @@ def pilot_lines(scr: Screening) -> list[str]:
     return out
 
 
-def estimate(scr: Screening) -> dict:
-    """The sample's numbers: its size, the population's, how many the user has still to judge and, once there are
-    none, how many exclusions were wrong (the user brings the paper forward), with the rate's interval unless the
+def estimate(scr: Screening, stage: str = "abstract") -> dict:
+    """A stage's sample in numbers: its size, the population's, how many the user has still to judge and, once there
+    are none, how many exclusions were wrong (the user brings the paper forward), with the rate's interval unless the
     sample is every exclusion."""
-    population, sample, left = scr.population(), scr.sample(), scr.sample_left()
+    population, sample, left = scr.population(stage), scr.sample(stage), scr.sample_left(stage)
     out = {"size": len(sample), "population": len(population), "left": len(left), "wrong": None, "interval": None}
     if sample and not left:
-        out["wrong"] = sum(forwards(scr.person(w)["decision"]) for w in sample)
+        out["wrong"] = sum(forwards(scr.person(w, stage)["decision"], stage) for w in sample)
         out["interval"] = interval(out["wrong"], len(sample)) if len(sample) < len(population) else None
     return out
 
 
-def sample_lines(scr: Screening, run: str) -> list[str]:
-    """The sample in words; no rate until the user has judged all of it. `run` is how the advice names the run."""
-    limits, e = scr.criteria["settings"], estimate(scr)
+def sample_lines(scr: Screening, run: str, stage: str = "abstract") -> list[str]:
+    """A stage's sample in words; no rate until the user has judged all of it. `run` is how the advice names the
+    run."""
+    limits, e, size = scr.criteria["settings"], estimate(scr, stage), "sample" if stage == "abstract" else "sample_fulltext"
     n, total, wrong = e["size"], e["population"], e["wrong"]
-    if not limits["sample"]:
-        return [f"no sample (sample = 0 in {lit_criteria.FILE})"]
+    if not limits[size]:
+        return [f"no sample ({size} = 0 in {lit_criteria.FILE})"]
     if not total:
         return ["no exclusions by the agents yet"]
     if e["left"]:
@@ -1038,7 +1383,7 @@ def sample_lines(scr: Screening, run: str) -> list[str]:
         out = [f"0 of {n} wrong: at most {hi:.1%} (95% interval), so at most about {most:,} of the {total:,} exclusions"
                if not wrong else f"{wrong} of {n} wrong: {wrong / n:.1%} (95% interval {lo:.1%} to {hi:.1%}), so about "
                f"{least:,} to {most:,} of the {total:,} exclusions"]
-    if wrong > limits["max_errors"] and scr.unchecked():
+    if wrong > limits["max_errors"] and scr.unchecked(stage):
         out.append(f"more than max_errors ({limits['max_errors']}): a second pass over the exclusions is advised, with: "
-                   f"lit screen {run} batch --stage abstract --again second-pass")
+                   f"lit screen {run} batch --stage {stage} --again second-pass")
     return out

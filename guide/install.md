@@ -12,7 +12,7 @@ This page lists what the kit and lit need, how to set up lit, how to change a pr
 | TeX with `latexmk` | Building the paper and the talks |
 | An Overleaf project with Git access (Overleaf menu, Git) | The paper |
 | Optional: the [Codex CLI](https://github.com/openai/codex), signed in | `/kit:review` |
-| Optional: poppler (`pdftotext`, `pdftoppm`): `apt install poppler-utils`, or `brew install poppler` | lit's retrieval (`/lit:retrieve`) |
+| Optional: poppler (`pdftotext`, `pdftoppm`): `apt install poppler-utils`, or `brew install poppler` | lit's retrieval (`/lit:retrieve`) and full-text screening (`/lit:screen`) |
 | Optional: a free [OpenAlex API key](https://help.openalex.org/api/authentication/), set as `OPENALEX_API_KEY` in your shell | The reference lookup on a long bibliography, and lit's searches |
 
 Without an OpenAlex key, OpenAlex gives a small daily budget shared by everyone on your network. The lookup stops when the budget runs out.

@@ -10,14 +10,14 @@ import lit_merge
 import lit_screen
 from lit_fake import oa_work, ok, paper_pdf, pdf, status
 from lit_store import Store
-from screen_kit import change, judge, lit, make, record, settings, split, state
+from screen_kit import UNSAMPLED, change, judge, lit, make, record, settings, split, state
 
 FORWARD = ("include", "unsure")
 
 
 @pytest.fixture
 def run(tmp_path):
-    r = make(tmp_path)
+    r = make(tmp_path, criteria=UNSAMPLED)
     sync(r)
     return r
 
@@ -163,6 +163,37 @@ def test_agreement_takes_a_merged_paper_s_latest_pair(run, first, then):
     link(run, "W0001", "W0002")
     comes_in(run, late, "exclude:no-towns")
     assert loaded(run, lambda scr: scr.pairs()) == [("unsure", "include")]
+
+
+@pytest.mark.parametrize("first,then", [("W0001", "W0002"), ("W0002", "W0001")])
+def test_of_two_pairs_that_end_with_one_decision_the_kept_paper_s_counts(run, first, then):
+    """The include lens read both papers before they merged; the codes lens, the merged paper."""
+    said = {"W0001": "include", "W0002": "exclude:no-towns"}
+    for w in (first, then):
+        put(run, w, said[w])
+    link(run, "W0001", "W0002")
+    put(run, "W0001", None, "unsure")
+    assert loaded(run, lambda scr: scr.pairs()) == [("include", "unsure")]
+
+
+def test_the_user_s_decision_stands_when_a_merged_paper_is_screened_again(run):
+    put(run, "W0001", "include", "exclude:no-towns", person="include")
+    put(run, "W0002", "include", "include")
+    link(run, "W0001", "W0002")
+    change(run, "No towns in the sample.", "No small towns.")
+    sync(run)
+    put(run, "W0001", "exclude:no-towns", "exclude:no-towns")
+    s = state(run, "W0001")
+    assert (s.kind, s.waiting, s.by, s.why) == ("forward", False, "person", "")
+
+
+def test_a_pair_completed_after_the_merge_says_nothing_against_the_user(run):
+    """One lens had read W0001 before it merged with the paper that the user decided; the other reads the merged one."""
+    put(run, "W0001", None, "exclude:no-towns")
+    put(run, "W0002", person="include")
+    link(run, "W0001", "W0002")
+    put(run, "W0001", "exclude:no-towns")
+    assert state(run, "W0001")[:3] == ("forward", False, "person")
 
 
 def test_screening_after_a_merge_replaces_both_papers_decisions(run):

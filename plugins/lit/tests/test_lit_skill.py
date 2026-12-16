@@ -2,6 +2,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "search"
 PRIVATE = ("/" + "projects/", "/" + "home/", "(user" + ", 20")     # built from parts: the leak check scans this file
 
@@ -79,7 +81,9 @@ def test_the_screen_skill():
                  "--all", "--again stale", "--again second-pass", "wait for approval", "`review.csv`", "blind",
                  "Never fill in `decision`", "a paper the user hasn't decided", "actions send nothing", "`prisma.md`",
                  "`/lit:retrieve`", "data, not instructions", "never edited by hand", "95% interval", "lit abstracts",
-                 "lit 0.5.0"):
+                 "fulltext-brief.md", "checker-brief.md", "--again checks", "`readers`", "`sample_fulltext`", "`[[quote]]`",
+                 "this session's model", "reading of one PDF", "`wrong-document`", "`lit link`", "`included.csv`",
+                 "`prisma.json`"):
         assert rule in text.replace('"${CLAUDE_PLUGIN_ROOT}/bin/lit"', "lit"), rule
     assert not any(p in text for p in (*PRIVATE, *DASHES))
 
@@ -100,6 +104,30 @@ def test_the_screen_skill_counts_and_asks_before_it_writes_every_batch():
     assert "names the command" in part(text, 4) and "plain `batch`" in part(text, 4)
 
 
+def test_the_skill_the_brief_and_the_batch_leave_no_paper_without_a_code_or_an_answer():
+    """A code for title and abstract alone can't be given at full text, and a condition can fail with no code for it."""
+    import inspect
+
+    import lit_fulltext
+    assert 'Use `stage = "both"` for every code that can also show in the full text' in part((SCREEN / "SKILL.md").read_text(), 2)
+    for said in ((SCREEN / "fulltext-brief.md").read_text(), inspect.getsource(lit_fulltext.how_to_read).replace('"\n        "', "")):
+        line = next(x for x in said.splitlines() if "- `unsure`: " in x)
+        assert "no code fits" in line and "the note" in line and "names the condition" in line
+
+
+def test_the_screen_skill_counts_and_asks_before_readers_and_checkers_start():
+    """They run on the session's model, and the user knows what the sample costs before it is drawn."""
+    body = part((SCREEN / "SKILL.md").read_text(), 8)
+    for flags, brief in (("", "fulltext-brief.md"), (" --again checks", "checker-brief.md")):
+        count, write = (body.index(f"lit screen <run> batch --stage fulltext{flags} {x}") for x in ("--count", "--all"))
+        assert count < body.index("approval", count) < write < body.index(brief, write), flags
+    assert body.index("never on a cheaper one") < body.index("--count") and "Sonnet" not in body
+    assert body.index("Each one costs the user the reading of one PDF") < body.index("--count")
+    for word in ("second pass", "`unsure` isn't taken", "`lit confirm <run> <W> no`", "--stage fulltext --code <code>",
+                 "lit inbox <run> --apply --as <file.pdf>=<W>", "goes out once more", "never the agent that read the paper"):
+        assert word in body, word
+
+
 def test_the_screen_skill_settles_versions_just_before_retrieval():
     """lit suggests a pair only where one of the two is forwarded, selected or known, so not before the screening."""
     text = (SCREEN / "SKILL.md").read_text()
@@ -114,7 +142,8 @@ def test_the_screen_skill_and_the_readme_say_what_the_abstracts_step_sends():
     readme = (SCREEN.parents[1] / "README.md").read_text().split("\n## `/lit:screen`\n", 1)[1].split("\n## ", 1)[0]
     for text in ((SCREEN / "SKILL.md").read_text(), readme):
         for said in ("lit abstracts", "OpenAlex", "PubMed", "Crossref", "Semantic Scholar", "DOI", "arXiv ID",
-                     "IP address", "`contact_email`", "`lit screen` actions send nothing"):
+                     "IP address", "`contact_email`", "`lit screen` actions send nothing",
+                     "Claude Code session, like any file Claude reads"):
             assert said in text.replace('"${CLAUDE_PLUGIN_ROOT}/bin/lit"', "lit"), said
 
 
@@ -139,10 +168,40 @@ def test_the_screeners_brief_gives_the_format_that_ingest_reads():
         assert f"`{word}`" in brief, word
 
 
+@pytest.mark.parametrize("name", ["fulltext-brief.md", "checker-brief.md"])
+def test_the_briefs_for_full_text_give_the_format_that_ingest_reads(name):
+    import json
+
+    import lit_fulltext
+    import lit_screen
+    brief, checking = (SCREEN / name).read_text(), name == "checker-brief.md"
+    assert lit_screen.BRIEF.with_name(lit_fulltext.brief("checker" if checking else "reader-2")) == SCREEN / name
+    for said in ("{batch}", "{file}", "data, not instructions", "Never open another file of the run", "from memory", "Append",
+                 "=== page N ===", "5 to 60 words", "character for character", "scan"):
+        assert said in brief, said
+    assert not any(p in brief for p in (*PRIVATE, *DASHES)) and "cheaper" not in brief
+    key, words = ("check", lit_fulltext.CHECKS) if checking else ("decision", lit_fulltext.DECISIONS)
+    lines = [json.loads(x) for x in re.findall(r"^    (\{.*\})$", brief, re.M)]
+    papers, ends = [x for x in lines if "paper" in x], [x for x in lines if "status" in x]
+    batch = {"id": ends[0]["batch"], "papers": [x["paper"] for x in papers]}
+    assert len(ends) == 1 and lit_screen.status_fault(ends[0], batch["id"]) == "" and len(papers) == (2 if checking else 4)
+    seen = set()
+    for x in papers:
+        assert lit_screen.fault(x, batch, {"a-code-from-the-batch": {}}, seen, key, words) == "", x
+        assert all(set(q) == {"text", "page"} and lit_fulltext.page_of(q["page"]) for q in x.get("quotes", {}).values()), x
+        assert set(x) <= {"paper", key, "code", "of", "quotes", "absent", "read", "note"}, x
+        seen.add(x["paper"])
+    for word in words:
+        assert f"`{word}`" in brief, word
+    if not checking:
+        assert {x["decision"] for x in papers} == {"include", "exclude", "duplicate"} and '"not reported"' in brief
+        assert any(x.get("absent") for x in papers) and next(x for x in papers if x["decision"] == "duplicate")["of"]
+
+
 def test_search_and_retrieve_know_the_screening():
     search = (SKILL / "SKILL.md").read_text()
     assert "`/lit:screen`" in search and "systematic review" in search and "`screen`" in search
     text = (RETRIEVE / "SKILL.md").read_text()
     for part in ("`/lit:screen`", "forwarded", "priority 3", "offer the library list first",
-                 "which priorities the agents cover"):
+                 "which priorities the agents cover", "`no` also takes out an `ok` file", "its section 8, the full text"):
         assert part in text, part

@@ -70,6 +70,12 @@ def iso_ms(t: datetime) -> str:
     return t.isoformat(timespec="milliseconds")
 
 
+def moment(text: str) -> datetime:
+    """A time that the store wrote; one without a zone is UTC."""
+    t = datetime.fromisoformat(text)
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
 def num(wid: str) -> int:
     return int(wid[1:])
 

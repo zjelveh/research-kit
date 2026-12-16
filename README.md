@@ -75,7 +75,7 @@ Then, in Claude Code, run `/kit:new-project <name>`. The first time, it sets up 
 | lit skill | What it does |
 |---|---|
 | `/lit:search` | Plans and runs a literature search on the indexes and the web, with a record of every call |
-| `/lit:screen` | Screens the papers on title and abstract by your written criteria, and reports the PRISMA flow |
+| `/lit:screen` | Screens the papers by your written criteria, on title and abstract and then on the full text, and reports the PRISMA flow |
 | `/lit:retrieve` | Gets the full texts of the papers you select |
 
 ## Guide

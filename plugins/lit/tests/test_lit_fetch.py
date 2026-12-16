@@ -235,6 +235,24 @@ def test_a_persons_no_holds_for_later_fetches(tmp_path, net):
     assert state(run)[0] == "missing: wrong-paper"
 
 
+def test_the_bytes_that_a_person_refused_are_not_kept_from_another_url(tmp_path, net):
+    run = make(tmp_path, rec("openalex", "W1", title=TITLE, authors=["Jane Doe"], year=2019, openalex="W1"))
+    first = {"pdf_url": "https://files.example.org/w1.pdf"}
+    apis(net, oa=oa_work(1, TITLE, primary_location=first))
+    net.add("files.example.org", "/w1.pdf", pdf(RIGHT))
+    net.add("copies.example.org", "/w1.pdf", pdf(RIGHT))
+    assert lit_cli.main(["fetch", str(run)]) == 0 and state(run)[0] == "ok (script)"
+    assert lit_cli.main(["confirm", str(run), "W0001", "no"]) == 0                  # a wrong document, found by reading
+    with Store.open(run, "search") as store:
+        store.add_records([rec("crossref", "x", openalex="W1", title=TITLE, url="https://copies.example.org/w1.pdf")])
+    assert lit_cli.main(["fetch", str(run)]) == 0
+    assert downloads(net)[-1] == "https://copies.example.org/w1.pdf"
+    value, calls = state(run)
+    assert value == "missing: wrong-paper" and not list((run / "pdfs").glob("*.pdf"))
+    last = [c for c in calls if c["service"] == "download"][-1]
+    assert last["outcome"] == "wrong-paper" and "a person said" in last["note"]
+
+
 def test_index_pages_and_doi_org_with_a_trailing_dot_are_not_landing_pages():
     recs = [rec("openalex", "W1", title=TITLE, url="https://openalex.org./W1", doi="10.1234/w.1",
                 oa_landing=["https://doi.org./10.1234/w.1", "https://repo.example.org/item/1"])]

@@ -29,17 +29,19 @@ USAGE = """usage: lit <command> [args]
                                   that the screening forwards)
   inbox <run> [folder] [--apply] [--as <file.pdf>=W0012 ...]
                                   match the PDFs a person downloaded to the selected papers; file them with --apply
-  confirm <run> W0012 yes|no      settle a file waiting for a person (a check or a scan)
-  screen <run> <action>           screen the papers on title and abstract by the rules in criteria.md:
+  confirm <run> W0012 yes|no      settle a file waiting for a person (a check or a scan); no also takes out a file
+                                  that turned out to be another document
+  screen <run> <action>           screen the papers by the rules in criteria.md, on title and abstract, then full text:
     init                          write criteria.md's template
-    batch --stage abstract [--pilot | --again stale|second-pass] [--count] [--all]
+    batch --stage abstract|fulltext [--pilot | --again stale|second-pass|checks] [--count] [--all]
                                   write the next batch for agents, or --all of them; --count only counts
     ingest <file>...              record agents' answers
     close B0001                   close a batch whose agent died
     review                        write review.csv: everything that waits for the user
     apply                         record the decisions the user filled in there
-    decide include|unsure|exclude|review W0012 ... --stage abstract [--code C] [--note T]
-                                  record a decision the user gave in chat
+    decide include|unsure|exclude|review|wrong-document W0012 ... --stage abstract|fulltext [--code C] [--note T]
+                                  record a decision the user gave in chat; unsure is for title and abstract,
+                                  wrong-document for full text
   status <run>                    rebuild status.md, recall.md and needs_download.md; print the OpenAlex budget
   usage [--all|--project DIR] [--since DATE] [--skill PFX ...] [--runs] | --run <run>
                                   time and tokens per skill run, from Claude Code's session files"""
@@ -185,7 +187,8 @@ def cmd_screen(args: list[str]) -> int:
     actions.add_parser("review", help="write review.csv: everything that waits for the user")
     actions.add_parser("apply", help="record the decisions the user filled in")
     decide = actions.add_parser("decide", help="record a decision the user gave in chat")
-    decide.add_argument("decision", choices=tuple(lit_screen.OUTCOME))
+    decide.add_argument("decision", choices=tuple(dict.fromkeys(
+        word for words in lit_screen.CHOICES.values() for word in words)))
     decide.add_argument("papers", nargs="+", metavar="W0012")
     decide.add_argument("--stage", required=True, choices=("abstract", "fulltext"))
     decide.add_argument("--code", default="")

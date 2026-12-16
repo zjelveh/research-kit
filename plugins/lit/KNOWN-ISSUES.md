@@ -74,18 +74,43 @@
 
 ## Screening
 
-- **No full text yet.** lit 0.4.0 screens on title and abstract. The full-text boxes of the PRISMA flow say "not screened yet", and `--stage fulltext` is refused, until lit 0.5.0.
-- **The screeners are agents of one model,** so they can share a mistake. Their agreement says how alike they read, and the user's sample says how often they're wrong.
+- **The screeners, the readers and the checkers are agents of one model,** so they can share a mistake. Their agreement says how alike they read, and the user's samples say how often they're wrong.
 - **The interval** for the wrong exclusions is the exact (Clopper-Pearson) 95% interval of the sample. It treats the sample as small next to all the exclusions, so it's too wide when the sample is most of them. When the sample is every exclusion, lit gives the count and no interval.
 - **The sample can change** while exclusions still come in: the draw is fixed by the run's seed, and a new exclusion can take a place in it. A paper pushed out keeps the user's decision and leaves the estimate. Judge the sample once nothing is left to screen.
-- **The agents' decisions on the pilot** are hidden in lit's views and in what its commands print until the user has judged the paper. They are in `decisions.jsonl` and in `screen/out/` all the same.
-- **Counts can hint at the sample.** Its rows hide the agents' reasons, but `prisma.md` counts all the exclusions by code. When there are few of them, or all have one code, the counts give reasons away.
-- **The user's decision isn't always blind.** The pilot and the sample are. A paper that the user judged for another reason first, and that enters the sample later, counts with the decision it has.
+- **The agents' decisions on the pilot** are hidden in lit's views and in what its commands print until the user has judged the paper. They are in `decisions.jsonl` and in `screen/out/` all the same. So are those on a sample at full text, and the batch of an exclusion's checker, in `screen/fulltext/`, has the reader's reason.
+- **Counts can hint at a sample.** Until the user judges a paper of the sample, lit counts it without its code. But `ingest` counted each file's answers before the sample was drawn from them, and after a change to the criteria, the papers that go out again are those with the changed code. When there are few exclusions, or all have one code, these counts can give a reason away.
+- **The reason for an exclusion at full text** is in `prisma.md`, except for the sample's papers that the user hasn't judged. A paper that enters the sample later, when another leaves it, was listed with its reason before.
+- **The user's decision isn't always blind.** The pilot and the samples are. A paper that the user judged for another reason first, and that enters the sample later, counts with the decision it has.
 - **`review.csv`** is read as UTF-8 or Windows-1252, with commas or semicolons. A file saved as a workbook (`.xlsx`) is refused. An apostrophe before `=`, `+`, `-` or `@` keeps a spreadsheet from running a title as a formula.
 - **A row out of date** is skipped and named: its paper was screened again, merged or decided in chat after the file was written. `review` writes the rows anew.
 - **A merged paper** whose two versions were decided differently waits for the user. Until then it counts as forwarded, and `fetch` gets it.
 - **Notices of retraction** found after the user's decision bring the paper back to `review.csv` once. A correction or an erratum doesn't.
 - **An abstract over 3,000 characters** is cut in the batches and in `review.csv`, with a note.
+- **The sample at full text is small,** because each paper in it means reading a PDF. With none wrong of 10, the error rate can still be as high as 31%. `sample_fulltext` in `criteria.md` sets its size.
+- **The pilot's papers** are left out of the sample and of the agreement on title and abstract, where the pilot judged them. At full text they count like the rest.
+- **The quote check reads poppler's text.** A true quote can fail:
+  - where that text mixes two columns, or a footnote or a heading with the text around it;
+  - where a page or a column ends inside the quote and more than 25 words of other text stand beside the break, or any at all when the break is within the quote's first two words or its last two;
+  - where a page ends between a number and its sign;
+  - where the PDF's font gives its minus sign, or its `<`, as another character.
+
+  The paper is then read once more. When the second quote fails too, the user decides. On ten invented papers made with LaTeX, a browser and an office program, every quote copied from the text file passed. Of the sentences in the papers' sources, 89% passed. The text file has the others in another order, or in pieces.
+- **What the quote check lets through.** On the same papers it stopped every changed number, sign, `%` and currency, every dropped "not", and every word changed for its opposite. These can still pass:
+  - Two passages joined where one ends a page and the other starts the next: 4 in 1,000 of the joins tried.
+  - A quote with one word left out, at its very start: 2 in 1,000.
+  - A word one letter off that is a word of its own, such as "adapted" for "adopted", when the paper has the quoted word nowhere. It is `near`, so `prisma.md` lists it.
+  - "Atypical" for "a typical": spaces never count.
+  - A small word that moves: "teachers reported that the schools failed" for "teachers that reported the schools failed". It is `near`, so `prisma.md` lists it.
+  - A true quote that misleads, such as one that starts just after "it isn't the case that". With one reader, the checker reads what stands around an exclusion's quote. Nothing reads around an include's.
+- **Numbers are compared as they are written.** `0,35` isn't `0.35`, and `p = 0.05` isn't `p < 0.05`. A dash between two numbers with a space on each side can be a minus or a range, and so can one at the start of a line: lit takes it for either.
+- **A quote that is nearly the paper's** (a misspelling, a small word such as "the", a footnote's mark) counts, and `prisma.md` lists it. So does a quote from the reference list, which can be another work's title. lit finds that list by its heading. Where poppler reads a page's columns in the wrong order, the heading can come after the list, and a quote from it counts as any other.
+- **A manuscript's line numbers** are left out of the text file, where a page has 8 or more of them on lines of their own. Line numbers on the same line as the text are left in, and can make a quote fail. So are those from 1900 to 2099, which could be a table's years. A numbered list with 8 or more items of one line each, and no point after its numbers, loses them.
+- **What a paper doesn't have** can't be looked up by a script. With one reader, the checker reads for it. With two, only the other reader's decision speaks to it.
+- **A scan's quotes** can't be looked up. An include that rests on them counts, and `prisma.md` lists it. An exclusion that rests on them alone goes to the user.
+- **A decision at full text is on one PDF.** When the file is replaced, also by another copy of the same paper, the paper is read again, and the user's decision on it lapses too.
+- **Full-text batches need the PDFs** in `pdfs/`. On a computer without them, `batch` names the papers it leaves out.
+- **A reader can name a duplicate** only of a paper in its own batch. `status.md` lists papers with the same file under "Identical files".
+- **With two readers,** a paper goes to the user only once both have read it, also when the first one is unsure or says that the PDF is another document.
 - **Counts are of papers.** lit merges a paper's versions, but doesn't know when two papers report one study.
 - **A record's column in the PRISMA flow** (databases or other methods) comes from the search that found it. For a search no longer in `plan.md`, it comes from the calls that lit logged.
 - **Identical files** are found by comparing the PDFs in `pdfs/`, so `status.md` lists none on a computer without them.
@@ -111,7 +136,7 @@
 - **The inbox ranks** the selected papers by the DOI on page 1, then a pass, then a paper still missing, then the count of title words matched, then the author. It files a PDF only when its best match passes, and never over a paper's `ok` file; a `check`, a scan, a tie, a short title, a replacement and a correction need `--as`, which files a PDF whatever the check says.
 - **A file filed before** (its SHA-256 in any earlier filing or kept download, or a `.prev` copy's) is skipped, so copies left in the inbox don't flip a paper's file on a rerun; `--as` files it anyway, and only sets the retrieval when the bytes already are that paper's file. A replaced file is set aside as `<W>.prev.pdf`, or the next free name (`<W>.prev-2.pdf`, `<W>.prev-3.pdf`, ...): lit never overwrites a copy it set aside.
 - **`--as` onto bytes filed as another paper** files them and warns: the other paper keeps its file and its retrieval until a person corrects it (with `--as` for its own file, or `confirm` when it waits for one).
-- **`confirm <W> no`** deletes the file. When `--as` had replaced a good file, that copy is still in `pdfs/`, as `<W>.prev.pdf` (or, when that name was taken, the next free one: `<W>.prev-2.pdf`, ...): put it in the inbox and file it again with `lit inbox --as`. lit doesn't restore it by itself.
+- **`confirm <W> no`** deletes the file, also an `ok` one that turned out to be another document. `fetch`, the agents' links and a plain `inbox` never file those bytes for that paper again. `--as` does, to undo a mistaken `no`. When `--as` had replaced a good file, that copy is still in `pdfs/`, as `<W>.prev.pdf` (or, when that name was taken, the next free one: `<W>.prev-2.pdf`, ...): put it in the inbox and file it again with `lit inbox --as`. lit doesn't restore it by itself.
 - **The inbox is never modified:** its files are read and copied, never moved; unmatched and unreadable files stay, and their names aren't logged. One exception: a filing is logged before its file moves in, so when an inbox stops between the two and the file is never filed, its name stays in `calls.jsonl`.
 - **Merges** move a retired paper's PDF, text and page image to the kept paper (as `<kept>.prev.pdf` when it has its own, or `<kept>.prev-<old>.pdf` when that name is taken), and its earlier copies (`<old>.prev*`) to the next free names; a merge never overwrites a file, and the inbox counts every `.prev` copy as filed before. Its retrieval goes with the file the kept paper ends up with, also when a crash left the retired paper's row in `works.csv`.
 

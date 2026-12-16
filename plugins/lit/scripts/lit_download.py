@@ -374,6 +374,7 @@ class Downloader:
         self.last: dict[str, float] = {}
         self.strikes: Counter = Counter()
         self.answered: dict[tuple[str, str], str] = {}
+        self.refused: set | None = None             # lit_retrieval.refused(), read at the first PDF
 
     def _pace(self, host: str) -> None:
         wait = self.last.get(host, float("-inf")) + HOST_PAUSE_S - lit_http._monotonic()

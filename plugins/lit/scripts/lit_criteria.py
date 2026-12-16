@@ -21,7 +21,7 @@ from lit_plan import header_of, toml_block  # noqa: E402
 
 FILE = "criteria.md"
 STAGES = ("abstract", "fulltext")
-SETTINGS = {"readers": 1, "pilot": 50, "sample": 50, "max_errors": 2}
+SETTINGS = {"readers": 1, "pilot": 50, "sample": 50, "sample_fulltext": 10, "max_errors": 2}
 RULES = ("include", "exclude", "quote")             # what makes a version
 BLOCK = ("question", "settings", *RULES)
 RESERVED_CODES = ("include", "unsure", "exclude", "review", "duplicate", "wrong-document", "no-abstract")
@@ -39,7 +39,8 @@ question = "replace with the review's question"
 [settings]
 readers = 1         # full text: 1 reader with a checker on every exclusion, or 2 independent readers
 pilot = 50          # papers screened by you and by the agents before the full run; 0 for no pilot
-sample = 50         # exclusions drawn at random for you to judge, per stage
+sample = 50         # exclusions on title and abstract drawn at random for you to judge
+sample_fulltext = 10  # the same at full text, where each one means reading a PDF
 max_errors = 2      # more wrong exclusions than this in the sample: lit advises a second pass
 
 [[include]]         # every one must hold
@@ -48,7 +49,7 @@ what = "replace with a condition"
 [[exclude]]         # checked in this order; the first that applies is the reason
 code = "not-empirical"
 what = "No data and no estimates: theory, commentary, a protocol."
-stage = "abstract"  # abstract, fulltext or both
+stage = "both"      # abstract, fulltext, or both: both for every reason that the full text can show too
 examples = []
 exceptions = []     # for example: "a protocol whose results were published is unsure"
 from_title = false  # true when the title alone can establish it
@@ -183,14 +184,19 @@ def sync(store) -> dict:
     return block
 
 
+def log(store) -> list[dict]:
+    """criteria.jsonl's lines, a setting that an earlier lit didn't have at its default."""
+    return [{**line, "settings": {**SETTINGS, **line["settings"]}} for line in store.criteria_log()]
+
+
 def current(store) -> dict | None:
     """The rules now in force, from the store: criteria.jsonl's last line."""
-    return (store.criteria_log() or [None])[-1]
+    return (log(store) or [None])[-1]
 
 
 def by_version(store) -> dict[str, dict]:
     """Each version's rules, with the question and settings it was last used with."""
-    return {line["version"]: line for line in store.criteria_log()}
+    return {line["version"]: line for line in log(store)}
 
 
 def wordings(log: list[dict]) -> dict[str, str]:

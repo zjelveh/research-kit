@@ -13,10 +13,10 @@ import lit_prisma
 import lit_screen
 from lit_fake import cr_item, ok
 from lit_store import Store
-from screen_kit import answer, batches, change, judge, lit, make, record, settings
+from screen_kit import (UNSAMPLED, adds_up, answer, batches, change, data, judge, lit, make, number, record, section, settings)
 
 OUT = "exclude:no-towns"
-FILES = ("prisma.md", "prisma.json", "prisma.tex")
+FILES = ("prisma.md", "prisma.json", "prisma.tex", "included.csv")
 WEB = '''[[strand]]
 id = "s1"
 source = "openalex"
@@ -40,33 +40,9 @@ def sync(run):
         lit_criteria.sync(store)
 
 
-def data(run) -> dict:
-    return json.loads((run / "prisma.json").read_text())
-
-
-def adds_up(run) -> dict:
-    """Each box is what reaches the next level, and what was removed or is open between them."""
-    c = data(run)
-    both = ("databases", "other")
-    for col in both:
-        assert sum(c["identified"][col]["by_source"].values()) == c["identified"][col]["total"]
-        assert c["identified"][col]["total"] - c["duplicates"][col] == c["papers"][col]
-    assert sum(c["papers"][col] for col in both) == c["papers"]["total"]
-    assert sum(c["out_of_scope"][k] for k in ("language", "type", "year")) == c["out_of_scope"]["total"]
-    assert c["papers"]["total"] == c["out_of_scope"]["total"] + c["open"]["not_screened"] + c["screened"]
-    assert c["screened"] == c["excluded"]["total"] + c["reviews"]["total"] + c["open"]["waiting"] + c["sought"]
-    assert c["excluded"]["total"] == sum(sum(c["excluded"][who].values()) for who in ("agents", "person"))
-    assert c["sought"] == c["retrieved"] + c["not_retrieved"]["total"]
-    assert c["not_retrieved"]["total"] == sum(c["not_retrieved"]["by_reason"].values())
-    assert c["open"]["in_batches"] <= c["open"]["not_screened"]
-    with Store.open(run, "status") as store:                                  # and the papers are the run's
-        assert c["papers"]["total"] == len(store.works())
-    return c
-
-
 def everything(tmp_path):
     """Each way a paper comes in, and each place it can be."""
-    run = make(tmp_path, n=0, strands=WEB, settings='languages = ["en"]\nyears = "2000-"\ntypes = ["article"]\n')
+    run = make(tmp_path, n=0, criteria=UNSAMPLED, strands=WEB, settings='languages = ["en"]\nyears = "2000-"\ntypes = ["article"]\n')
     with Store.open(run, "search") as store:
         special = {1: {"language": "fr", "year": 1990}, 2: {"year": 1990}, 3: {"type": "book"}}
         store.add_records([record(i, **special.get(i, {})) for i in range(1, 13)], strand="s1")
@@ -108,14 +84,15 @@ def test_every_box_adds_up_at_every_point(tmp_path):
                                                    ids[11]: OUT}, leave=(ids[12],)))
     c = adds_up(run)
     assert (c["screened"], c["open"]["not_screened"], c["open"]["in_batches"]) == (12, 1, 0)
-    assert c["excluded"] == {"agents": {"no-towns": 3}, "person": {}, "total": 3}
+    assert c["excluded"] == {"agents": {"no-towns": 3}, "person": {}, "hidden": 0, "total": 3}
     assert c["reviews"] == {"agents": 1, "person": 0, "total": 1} and c["sought"] == 8
     put(run, ids[7], second="include")                                        # the second pass brings one back: waiting
     c = adds_up(run)
     assert c["open"]["waiting"] == 1 and c["excluded"]["total"] == 2 and c["sought"] == 8
     put(run, ids[11], person="exclude:not-empirical")
     c = adds_up(run)
-    assert c["excluded"] == {"agents": {"no-towns": 2}, "person": {"not-empirical": 1}, "total": 3} and c["sought"] == 7
+    assert c["excluded"] == {"agents": {"no-towns": 2}, "person": {"not-empirical": 1}, "hidden": 0, "total": 3}
+    assert c["sought"] == 7
     assert lit("link", run, ids[9], ids[10]) == 0                             # one excluded, one forwarded
     c = adds_up(run)
     assert c["open"]["merged"] == 1 and c["sought"] == 7 and c["excluded"]["total"] == 2
@@ -196,11 +173,8 @@ def test_the_three_files_say_that_lit_wrote_them(tmp_path):
     before = [(run / f).read_bytes() for f in FILES]
     lit("status", run)
     assert [(run / f).read_bytes() for f in FILES] == before                  # nothing in them moves by itself
-    assert not (run / "included.csv").exists()                                # full text, lit 0.5.0
-
-
-def number(text) -> int:
-    return int(re.match(r"[\d,]+", text).group().replace(",", ""))
+    assert (run / "included.csv").read_text() == "paper,title,authors,year,venue,doi,file\n"          # none read yet
+    assert "`included.csv` lists the included papers. lit generates it" in (run / "prisma.md").read_text()
 
 
 def test_the_table_and_the_diagrams_hold_the_json_s_numbers(tmp_path):
@@ -221,8 +195,8 @@ def test_the_table_and_the_diagrams_hold_the_json_s_numbers(tmp_path):
                          ("Sought for retrieval", c["sought"]), ("Not retrieved", c["not_retrieved"]["total"]),
                          ("With a file", c["retrieved"])):
         assert number(rows[label]) == value, label
-    assert rows["Assessed at full text"] == rows["Included"] == "not screened yet (lit 0.5.0)"
-    assert "| `not-empirical` | No data and no estimates. | 0 | 1 | 1 |" in text and c["full_text"] is None
+    assert rows["Assessed at full text"] == rows["Included"] == "0" and "## Excluded at full text" not in text
+    assert "| `not-empirical` | No data and no estimates. | 0 | 1 | 1 |" in text
     mermaid = text.split("```mermaid\n")[1].split("```")[0]
     tex = (run / "prisma.tex").read_text()
     for body in (mermaid, tex):
@@ -273,7 +247,7 @@ def test_a_bad_plan_keeps_the_old_files_and_names_the_error(tmp_path, capsys):
     (run / "plan.md").write_text("# no block\n")
     capsys.readouterr()
     assert lit("status", run) == 0
-    assert "prisma.md, prisma.json and prisma.tex are the old ones: plan.md" in capsys.readouterr().err
+    assert "prisma.md, prisma.json, prisma.tex and included.csv are the old ones: plan.md" in capsys.readouterr().err
     assert [(run / f).read_bytes() for f in FILES] == before
     (run / "plan.md").write_text(good)
     lit("status", run)
@@ -310,11 +284,6 @@ def test_prisma_tex_compiles_and_no_box_covers_another(tmp_path):
 
 
 # -- status.md -------------------------------------------------------------------------------------------------------
-
-def section(run, name) -> list[str]:
-    text = (run / "status.md").read_text()
-    return text.split(f"\n## {name}\n\n")[1].split("\n\n## ")[0].splitlines() if f"\n## {name}\n" in text else []
-
 
 def test_status_has_no_screening_section_before_any_screening(tmp_path):
     run = make(tmp_path, criteria=None)

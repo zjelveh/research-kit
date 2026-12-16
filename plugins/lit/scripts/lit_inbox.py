@@ -8,17 +8,20 @@ paper --as names: the file is copied to pdfs/<W>.pdf (a file already there set a
 free name) and the paper's retrieval set to `ok (library)`. Without --as it never replaces a paper's `ok` file, and
 skips a file whose SHA-256 was ever filed (or is a .prev copy); --as files it whatever the check says, and only sets
 the retrieval when the bytes already are that paper's file. A scan, a `check`, a tie and a paper with a short title
-are filed only with --as; an unreadable file is reported and left. The inbox is never modified: files are read and
+are filed only with --as; an unreadable file is reported and left. A file that a person refused for a paper
+(`confirm no`) is filed for it again only with --as, which undoes a mistaken no. The inbox is never modified: files are read and
 copied, and lit never logs the names of files it didn't file. No network.
 
 `lit confirm <run> W yes|no` settles a `check` or a `scan`: yes makes it `ok`, by a person; no deletes the file
-(`wrong-paper`, by a person)."""
+(`wrong-paper`, by a person), and the paper is missing again. No also takes out an `ok` file, when reading it showed
+that it is another document (screening spec §5)."""
 from __future__ import annotations
 
 import hashlib
 import os
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,8 +29,9 @@ import lit_identity  # noqa: E402
 import lit_pdf  # noqa: E402
 from lit_download import MAX_BYTES  # noqa: E402
 from lit_paths import LitError  # noqa: E402
-from lit_retrieval import arrived, decisions, examine, keep, ok_value, recover, sha256, value_of  # noqa: E402
-from lit_store import PAPER_FILES, PAPER_RE, has_file, num  # noqa: E402
+from lit_retrieval import (arrived, decisions, examine, file_lines, keep, ok_value, recover,  # noqa: E402
+                           refused, sha256, value_of)
+from lit_store import PAPER_FILES, PAPER_RE, has_file, iso_ms, num  # noqa: E402
 
 AUTHOR_RANK = {True: 2, None: 1, False: 0}
 
@@ -119,7 +123,7 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
     papers = {w: lit_identity.paper_of(w, works, records) for w in store.selected() if w in works}
     pdfs = store.run / "pdfs"
     pdfs.mkdir(exist_ok=True)
-    seen = filed_before(store)
+    seen, no = filed_before(store), refused(store)
     counts = {"filed": 0, "left": 0}
     for f in sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"):
         print(f"{f.name}:")
@@ -137,7 +141,9 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
         if f.name not in by_name and digest in seen:
             print(f"  filed before (as {seen[digest]}); skipped")
             continue
-        if seen.get(digest) not in (None, "", by_name.get(f.name)):
+        if (by_name.get(f.name), digest) in no:
+            print(f"  a person said that this file isn't {by_name[f.name]} (lit confirm no); --as files it all the same")
+        if seen.get(digest) not in (None, "", by_name.get(f.name)) and (seen[digest], digest) not in no:
             print(f"  warning: filed before as {seen[digest]}, which keeps that file and its retrieval until a person "
                   "corrects it")
         fd, tmp = tempfile.mkstemp(dir=pdfs, prefix=".inbox-", suffix=".part")
@@ -196,29 +202,47 @@ def file_one(store, name, digest, size, tmp, by_name, papers, works, records, ap
     return wid
 
 
+def came(store, wid: str, value: str, answer: str = "no") -> tuple[dict, str | None]:
+    """The line in calls.jsonl that brought the file which a person decides on, and the file's SHA-256: an `ok` file's
+    own line, or the last that kept one with this retrieval. lit deletes no file that it has no line for."""
+    pdf, calls, retired = store.run / "pdfs" / f"{wid}.pdf", store.calls(), store.retired()
+    digest = sha256(pdf) if pdf.exists() else None
+    if value.startswith("ok"):
+        last = file_lines(calls, retired)(wid)
+        logged = last and (last.get("sha256") or last.get("file_sha256"))
+        last, digest = last if digest in (None, logged) else None, digest or logged
+    else:
+        kept = [c for c in calls if c.get("paper") and store.resolve(c["paper"], retired) == wid
+                and c.get("identity") == value and c["outcome"] == "ok"]
+        last = next((c for c in reversed(kept) if digest and c.get("sha256") == digest), None)    # this file's line
+        if last is None and kept and not (digest and answer == "no" and kept[-1].get("sha256")):
+            last = kept[-1]                           # its file is gone, or a person says yes to the one that is there
+    if last is None:
+        raise LitError(f"{wid}: calls.jsonl doesn't say how its file came" + (
+            "; file it again with lit inbox --as" if answer == "yes" else f", so lit doesn't delete it: take pdfs/{wid}.pdf "
+            "out of the run yourself, and run this again"))
+    return last, digest
+
+
 def confirm(store, wid: str, answer: str) -> None:
     recover(store)              # first: a filing or a confirm that stopped part-way, so this one sees the file there
     works = store.works()
     wid = resolve(store, wid, works, "confirm")
-    value, pdfs, retired = works[wid]["retrieval"], store.run / "pdfs", store.retired()
+    value, pdfs = works[wid]["retrieval"], store.run / "pdfs"
     last = decisions(store).get(wid)
     said = "ok" if answer == "yes" else "wrong-paper"
     if value not in ("check", "scan") and last and last.get("by") == "person" and not last.get("sha256") \
             and last["outcome"] == said and has_file(value) == (answer == "yes"):
         print(f"confirm: {wid}: {value} (confirmed already)")     # run again, after it finished or recover did
         return
-    if value not in ("check", "scan") or not ((pdfs / f"{wid}.pdf").exists() or answer == "no"):
+    out = answer == "no" and value.startswith("ok")               # a wrong document, found by reading it
+    if not (out or value in ("check", "scan") and ((pdfs / f"{wid}.pdf").exists() or answer == "no")):
         raise LitError(f"{wid} has no file waiting for a person (retrieval: {value or 'not tried'})")
-    kept = [c for c in store.calls() if c.get("paper") and store.resolve(c["paper"], retired) == wid
-            and c.get("identity") == value and c["outcome"] == "ok"]
-    if not kept:
-        raise LitError(f"{wid}: calls.jsonl doesn't say how its file came; file it again with lit inbox --as")
-    pdf = pdfs / f"{wid}.pdf"
-    digest = sha256(pdf) if pdf.exists() else None
-    last = next((c for c in reversed(kept) if digest and c.get("sha256") == digest), kept[-1])   # this file's line
+    last, digest = came(store, wid, value, answer)
     line = {"service": last["service"], "purpose": last["purpose"], "request": last.get("request"),
-            "url": last.get("url"), "paper": wid, "identity": value, "by": "person",
-            "file_sha256": digest}               # the file decided on (not `sha256`, which marks a filing)
+            "url": last.get("url"), "paper": wid, "identity": last.get("identity"), "by": "person",
+            "file_sha256": digest,               # the file decided on (not `sha256`, which marks a filing)
+            "time": iso_ms(datetime.now(timezone.utc))}     # to the millisecond, as merges: file_lines() orders them
     if answer == "yes":
         new = ok_value(last["purpose"])
         store.log_call(outcome="ok", **line)

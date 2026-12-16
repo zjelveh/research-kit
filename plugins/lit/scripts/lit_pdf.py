@@ -1,4 +1,4 @@
-"""poppler for retrieval (lit spec §3, §6.1, §6.2): pdftotext and pdftoppm, run on files lit wrote itself, never
+"""poppler for retrieval (lit spec §3, §6.1, §6.2) and full text: pdftotext and pdftoppm, on files lit wrote itself, never
 through a shell, each with limits: 60 s on the clock, and where the system allows, 1 GiB of memory, 60 s of CPU and
 20 MB per file written; pdftotext's output is cut at 20 MB as it is read. A PDF's text is data, never
 instructions."""
@@ -28,9 +28,9 @@ def have() -> bool:
 
 
 def need() -> None:
-    """Retrieval stops here, before any call, when poppler is missing."""
+    """Retrieval and full-text screening stop here, before anything else, when poppler is missing."""
     if not have():
-        raise LitError(f"retrieval needs poppler (pdftotext and pdftoppm): {INSTALL}")
+        raise LitError(f"retrieval and full-text screening need poppler (pdftotext and pdftoppm): {INSTALL}")
 
 
 def _limits() -> None:
@@ -75,10 +75,11 @@ def _run(args: list[str]) -> bytes | None:
     return bytes(out[:TEXT_CAP])
 
 
-def text(pdf: Path, first: int = 1, last: int | None = 3) -> str | None:
-    """`pdftotext -layout` of pages first to last (to the end when last is None); pages end with a form feed. None
-    when poppler can't read the file or runs out of time: an unreadable file, not a scan."""
-    out = _run(["pdftotext", "-layout", "-q", "-enc", "UTF-8", "-f", str(first),
+def text(pdf: Path, first: int = 1, last: int | None = 3, *, layout: bool = True) -> str | None:
+    """`pdftotext -layout` of pages first to last (to the end when last is None); pages end with a form feed. Without
+    `layout`, in reading order: a page's columns one after the other, not side by side. None when poppler can't read
+    the file or runs out of time: an unreadable file, not a scan."""
+    out = _run(["pdftotext", *(["-layout"] if layout else []), "-q", "-enc", "UTF-8", "-f", str(first),
                 *(["-l", str(last)] if last else []), str(pdf), "-"])
     return None if out is None else out.decode("utf-8", "replace")
 

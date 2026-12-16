@@ -177,6 +177,6 @@ def setup() -> int:
     if shutil.which("pdftotext") and shutil.which("pdftoppm"):
         print("lit: poppler (pdftotext, pdftoppm) found")
     else:
-        print("lit: poppler (pdftotext, pdftoppm) missing; retrieval (/lit:retrieve) needs it: "
+        print("lit: poppler (pdftotext, pdftoppm) missing; /lit:retrieve, and /lit:screen at full text, need it: "
               "apt install poppler-utils, or brew install poppler")
     return 0

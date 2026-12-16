@@ -245,22 +245,26 @@ def screening_lines(store, works: dict) -> list[str]:
            + (f"{second} excluded but brought forward by a second pass, " if second else "")
            + f"{counted(kinds['review'], 'review')} set aside, {kinds['undecided']} not screened yet"
            + (f" ({', '.join(parts)})" if parts else "")]
+    out += full_text_line(scr)
     opened = [f"{bid} ({lit_screen.role(b)}, {counted(len(b['papers']), 'paper')})" for bid, b in scr.batches.items()
               if not b["closed"]]
     out += [f"- open batches: {', '.join(opened)}"] if opened else []
-    waiting = scr.for_user()
+    waiting = scr.waiting()
     if waiting:
-        out.append(f"- waiting for the user: {len(waiting)} ({lit_screen.by_why(waiting)}): `lit screen <run> review`")
+        out.append(f"- waiting for the user: {len(waiting)} ({lit_screen.by_why(scr, waiting)}): `lit screen <run> "
+                   "review`")
     if scr.pilot:
         out.append(f"- pilot: the user has judged {len(scr.pilot) - len(scr.pilot_left())} of "
                    f"{counted(len(scr.pilot), 'paper')}")
     out += [f"- sample: {x}" for x in lit_screen.sample_lines(scr, "<run>")]
-    stale = scr.stale()
-    if stale:
-        out.append(f"- screened under earlier criteria, and stale: {counted(len(stale), 'paper')}; count them with "
-                   "`lit screen <run> batch --stage abstract --again stale --count`")
-    old = scr.older()
-    out += [f"- decided by the user under earlier criteria: {', '.join(old)}"] if old else []
+    if scr.population("fulltext"):
+        out += [f"- sample at full text: {x}" for x in lit_screen.sample_lines(scr, "<run>", "fulltext")]
+    for stage, what, at in (("abstract", "screened", ""), ("fulltext", "read", " at full text")):
+        stale, old = scr.stale(stage), scr.older(stage)
+        if stale:
+            out.append(f"- {what}{at} under earlier criteria, and stale: {counted(len(stale), 'paper')}; count them with "
+                       f"`lit screen <run> batch --stage {stage} --again stale --count`")
+        out += [f"- decided by the user{at} under earlier criteria: {', '.join(old)}"] if old else []
     mine = dict.fromkeys(store.resolve(w) for w in lit_plan.read_selected(store.run / "selected.txt"))
     mine = [w for w in mine if w in states and states[w].why != "pilot"]               # blind until the user judges it
     out_of = [w for w in mine if states[w].kind == "out"]
@@ -274,6 +278,18 @@ def screening_lines(store, works: dict) -> list[str]:
     gone = [w for w in mine if states[w].kind == "exclude"]
     out += [f"- in selected.txt but excluded: {', '.join(gone)}"] if gone else []
     return out
+
+
+def full_text_line(scr) -> list[str]:
+    """Where the forwarded papers with a file stand at full text, as prisma.md counts them; [] while there is none."""
+    import lit_fulltext
+    import lit_prisma
+    c = lit_prisma.full_text(scr)
+    left = [f"{c['unsettled'][k]} {what}" for k, what in lit_fulltext.LEFT.items() if c["unsettled"][k]]
+    return [f"- full text: {c['included']['total']} included, {c['excluded']['total']} excluded, "
+            f"{counted(c['reviews']['total'], 'review')} set aside, {c['waiting']['total']} waiting for the user, "
+            f"{c['unsettled']['total']} still to be read or checked" + (f" ({', '.join(left)})" if left else "")] \
+        if c["assessed"] or c["unsettled"]["total"] else []
 
 
 def find_lines(store, works: dict) -> list[str]:

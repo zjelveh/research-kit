@@ -21,7 +21,7 @@ def test_lits_own_readme():
     """lit's README ships with the plugin: what lit is, its skills, the lookup, time and tokens, settings, folders."""
     readme = (LIT / "README.md").read_text()
     for part in ("claude plugin install lit@research-kit", "poppler", "Python 3.11", "`/lit:search`", "`/lit:screen`",
-                 "`/lit:retrieve`", "`criteria.md`", "`review.csv`", "`prisma.md`", "`prisma.tex`", "`prisma.json`",
+                 "`/lit:retrieve`", "`criteria.md`", "`review.csv`", "`prisma.md`", "`prisma.tex`", "`prisma.json`", "`included.csv`",
                  "`library_proxy`", "`library_search`", "~/.local/share/lit", "`check_bib.py --lookup`",
                  "licenses/research-desk", "(KNOWN-ISSUES.md)",
                  "`lit usage`", "`lit usage --run <run>`", "`cleanupPeriodDays`",
@@ -47,12 +47,15 @@ def test_known_issues_for_both_plugins():
 def test_the_screening_s_known_issues_and_its_readme_section():
     lit = (LIT / "KNOWN-ISSUES.md").read_text()
     issues = lit.split("\n## Screening\n", 1)[1].split("\n## ", 1)[0]
-    for part in ("**No full text yet.**", "**Counts are of papers.**", "**The interval**", "**`review.csv`**",
-                 "**A merged paper**", "`inbox`, `screen`"):
+    for part in ("**Counts are of papers.**", "**The interval**", "**`review.csv`**", "**A merged paper**",
+                 "**The quote check reads poppler's text.**", "**Numbers are compared as they are written.**",
+                 "**A scan's quotes**", "**A decision at full text is on one PDF.**", "**The sample at full text is small,**",
+                 "`inbox`, `screen`"):
         assert part in (issues if part.startswith("**") else lit), part
     readme = (LIT / "README.md").read_text()
     section = readme.split("\n## `/lit:screen`\n", 1)[1].split("\n## ", 1)[0]
-    for part in ("actions send nothing", "two agents", "random sample", "95% interval", "lit 0.5.0"):
+    for part in ("actions send nothing", "two agents", "random sample", "95% interval", "in full", "checks each exclusion",
+                 "`readers = 2`", "looks every quote up", "means reading a PDF", "the model of your session", "`included.csv`"):
         assert part in section, part
     for text in (issues, section, (REPO / "README.md").read_text()):
         assert not any(dash in text for dash in ("\u2013", "\u2014"))

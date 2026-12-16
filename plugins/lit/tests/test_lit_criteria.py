@@ -63,7 +63,7 @@ def read(tmp_path, old="", new=""):
 def test_the_block_is_read_with_defaults(tmp_path):
     c = read(tmp_path)
     assert c["question"] == "Do widgets help small towns?"
-    assert c["settings"] == {"readers": 1, "pilot": 4, "sample": 50, "max_errors": 2}
+    assert c["settings"] == {"readers": 1, "pilot": 4, "sample": 50, "sample_fulltext": 10, "max_errors": 2}
     assert c["include"] == [{"what": "The paper studies widgets."}, {"what": "It reports an estimate."}]
     assert c["exclude"][0] == {"code": "not-empirical", "what": "No data and no estimates.", "stage": "abstract",
                                "examples": ["an editorial"], "exceptions": [], "from_title": True}
@@ -77,6 +77,8 @@ def test_the_template_can_be_read(tmp_path):
     c = lit_criteria.read(write(tmp_path, lit_criteria.TEMPLATE))
     assert c["settings"] == lit_criteria.SETTINGS
     assert [x["code"] for x in c["exclude"]] == ["not-empirical"] and c["quote"][0]["field"] == "design"
+    for stage in lit_criteria.STAGES:                                                # an editorial is one in full, too
+        assert [x["code"] for x in lit_criteria.codes(c, stage)] == ["not-empirical"]
 
 
 @pytest.mark.parametrize("old,new,where", [
@@ -88,6 +90,7 @@ def test_the_template_can_be_read(tmp_path):
     ("pilot = 4", 'pilot = "all"', ":10: pilot: "),
     ("pilot = 4", "pilot = 4\nsample = 2.5", ":11: sample: "),
     ("pilot = 4", "pilot = 4\nmax_errors = -2", ":11: max_errors: "),
+    ("pilot = 4", "pilot = 4\nsample_fulltext = -1", ":11: sample_fulltext: "),
     ("pilot = 4", "pilot = 4\nsamples = 2", ":11: samples: not a setting"),
     ('what = "The paper studies widgets."', 'what = " "', ":13: what: "),
     ('what = "It reports an estimate."', 'why = "It reports an estimate."', ":16: why: "),
@@ -192,6 +195,22 @@ def test_sync_logs_the_block_when_anything_in_it_changed(tmp_path):
         assert lit_criteria.sync(store)["version"] == one["version"] and len(store.criteria_log()) == 4
 
 
+def test_a_log_from_an_earlier_lit_gets_the_new_setting_s_default(tmp_path):
+    """criteria.jsonl from lit 0.4.0 has no sample_fulltext; the same criteria.md is no new line."""
+    run = make_run(tmp_path)
+    write(run)
+    with Store.open(run, "screen") as store:
+        block = lit_criteria.read(run / "criteria.md")
+        del block["settings"]["sample_fulltext"]
+        store.add_criteria(block)
+        assert lit_criteria.current(store)["settings"]["sample_fulltext"] == 10
+        assert lit_criteria.by_version(store)[block["version"]]["settings"]["sample_fulltext"] == 10
+        lit_criteria.sync(store)
+        assert len(store.criteria_log()) == 1
+        write(run, CRITERIA.replace("pilot = 4", "pilot = 4\nsample_fulltext = 3"))
+        assert lit_criteria.sync(store)["settings"]["sample_fulltext"] == 3 and len(store.criteria_log()) == 2
+
+
 def changed(tmp_path, old, new, stage="abstract"):
     return lit_criteria.affected(read(tmp_path), read(tmp_path, old, new), stage)
 
@@ -220,6 +239,10 @@ NONE = (False, {}, {}, ())
     ('stage = "both"', 'stage = "fulltext"', "abstract", (False, {"no-towns": "moved out of this stage"}, {}, ())),
     ('stage = "both"', 'stage = "abstract"', "abstract", NONE),
     ('stage = "fulltext"', 'stage = "both"', "abstract", (False, {}, {"no-comparison": "added"}, ())),
+    ("No comparison group.", "No group to compare with.", "fulltext",
+     (False, {"no-comparison": "changed"}, {"no-comparison": "changed"}, ())),
+    ('stage = "both"', 'stage = "abstract"', "fulltext", (False, {"no-towns": "moved out of this stage"}, {}, ())),
+    ('stage = "abstract"', 'stage = "both"', "fulltext", (False, {}, {"not-empirical": "added"}, ())),
     ("[[quote]]", '[[exclude]]\ncode = "too-old"\nwhat = "Data before 1950."\nstage = "abstract"\n\n[[quote]]',
      "abstract", (False, {}, {"too-old": "added"}, ())),
     ("how the comparison group was formed", "how groups were formed", "abstract", NONE),
