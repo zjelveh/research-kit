@@ -8,6 +8,7 @@ import yaml
 KIT = Path(__file__).resolve().parents[2]
 SKILLS = KIT / "plugins" / "kit" / "skills"
 SCRIPTS = KIT / "plugins" / "kit" / "scripts"
+GUIDE = KIT / "guide"                       # the README's guide pages
 EXPECTED = {"writing", "slides", "checkpoint", "learn", "notes", "lit", "numbers", "new-project", "review", "figures",
             "code", "tables", "release"}
 PRIVATE = ("/" + "projects/", "/" + "home/", "(user" + ", 20")  # built from parts: this file is scanned by the leak check
@@ -108,7 +109,9 @@ def test_checkpoint_reports_the_code_map_and_the_readme_lists_code():
     text = (SKILLS / "checkpoint" / "SKILL.md").read_text()
     assert "8. **Code map**" in text and "steps 1–8" in text
     readme = (KIT / "README.md").read_text()
-    assert "| `/kit:code` |" in readme and "explore/" in readme and "/kit:figures, /kit:code," in readme
+    assert "| `/kit:code` |" in readme and "explore scripts" in readme
+    assert "analysis/explore/" in (GUIDE / "code-and-parameters.md").read_text()
+    assert "/kit:figures, /kit:code," in (GUIDE / "how-it-works.md").read_text()      # the detailed diagram
 
 
 def test_a_declared_inputs_maker_is_a_rerunnable_build_in_the_docs(capsys):
@@ -120,8 +123,8 @@ def test_a_declared_inputs_maker_is_a_rerunnable_build_in_the_docs(capsys):
     assert "A declared input's own maker is a build that one command reruns" in section2         # run-all rule 5
     assert "neither `# input-ok:` nor `release_ok:`" in section2
     assert "**Inputs to check:**" in text[:text.index("## 2.")]
-    readme = (KIT / "README.md").read_text()
-    assert "never explore, scratch or archived code, the paper's own code, or the paper's outputs" in readme
+    guide = (GUIDE / "code-and-parameters.md").read_text()
+    assert "never explore, scratch or archived code, the paper's own code, or the paper's outputs" in guide
     assert "is never cleared: the maker moves" in (SKILLS / "release" / "SKILL.md").read_text()
     assert "**A declared input's maker is checked in this repo only**" in (
         KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
@@ -201,7 +204,7 @@ def test_numbers_points_to_tables_for_the_writer():
     tables = (TABLES / "SKILL.md").read_text()
     assert "**Adding it:**" in tables and "scaffold.py add-tables" in tables and "tables.py render" in tables
     readme = (KIT / "README.md").read_text()
-    assert "| `/kit:tables` |" in readme and "/kit:code, /kit:tables," in readme
+    assert "| `/kit:tables` |" in readme and "/kit:code, /kit:tables," in (GUIDE / "how-it-works.md").read_text()
 
 
 # --- references spec: the lookup and the referee read -----------------------------------------------------------------
@@ -275,8 +278,9 @@ def test_the_lookup_names_crossref_for_a_doi_answered_with_another_doi():
     check_bib = (SCRIPTS / "check_bib.py").read_text()
     assert "Crossref" in check_bib.split('"""')[1]
     assert re.search(r'"--lookup", action="store_true",\s*help="[^"]*Crossref', check_bib)
+    writing = (GUIDE / "writing.md").read_text().splitlines()
+    assert "Crossref" in next(x for x in writing if "`check_bib.py --lookup` also checks each cited entry" in x)
     readme = (KIT / "README.md").read_text().splitlines()
-    assert "Crossref" in next(x for x in readme if "`check_bib.py --lookup` also checks each cited entry" in x)
     assert "Crossref" in next(x for x in readme if x.startswith("| `/kit:lit` |"))
 
 
@@ -290,7 +294,7 @@ def test_research_desk_credit_and_licence_ship_with_the_plugin():
     assert plugin["license"] == "MIT AND Apache-2.0"
     readme = (KIT / "README.md").read_text()
     assert "Research Desk" in readme and "Naji Kayal" in readme and "plugins/kit/licenses/research-desk" in readme
-    assert "`referee-checklist`" in readme
+    assert "`referee-checklist`" in (GUIDE / "customizing.md").read_text()
     issues = (KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
     assert "## Reference lookup (`check_bib.py --lookup`)" in issues
 
@@ -368,8 +372,8 @@ def test_the_defaults_carry_the_pronoun_and_report_number_rules():
 
 
 def test_readme_and_known_issues_cover_reports():
-    readme = (KIT / "README.md").read_text()
-    assert "check_report.py" in readme and "`reports:`" in readme and "_provenance.md" in readme
+    writing = (GUIDE / "writing.md").read_text()
+    assert "check_report.py" in writing and "`reports:`" in writing and "_provenance.md" in writing
     issues = (KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text()
     reports = section(issues, "## Reports (`check_report.py`)", end="\n## ")
     for line in ("Reports are not results to the release audit", "a report kept outside `docs/` goes into the replication "

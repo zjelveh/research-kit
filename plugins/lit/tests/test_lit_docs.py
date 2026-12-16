@@ -1,19 +1,34 @@
-"""README and KNOWN-ISSUES name lit (lit spec §7; lit usage spec §9)."""
+"""The READMEs, the guide and KNOWN-ISSUES name lit (lit spec §7; lit usage spec §9; README overhaul spec)."""
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+LIT = REPO / "plugins" / "lit"
 
 
 def test_the_readme_lists_lit():
     readme = (REPO / "README.md").read_text()
-    for part in ("claude plugin install lit@research-kit", "poppler", "Python 3.11", "`/lit:search`", "`/lit:retrieve`",
-                 "`library_proxy`", "`library_search`",
+    for part in ("claude plugin install lit@research-kit", "Python 3.11", "`/lit:search`", "`/lit:retrieve`",
                  "plugins/lit/licenses/research-desk", "plugins/kit/licenses/research-desk",
-                 "plugins/lit/KNOWN-ISSUES.md", "~/.local/share/lit", "claude plugin uninstall lit@research-kit",
+                 "plugins/lit/KNOWN-ISSUES.md", "(plugins/lit/README.md)"):
+        assert part in readme, part
+    install = (REPO / "guide" / "install.md").read_text()
+    for part in ("poppler", "`library_proxy`", "`library_search`", "~/.local/share/lit",
+                 "claude plugin uninstall lit@research-kit"):
+        assert part in install, part
+
+
+def test_lits_own_readme():
+    """lit's README ships with the plugin: what lit is, its skills, the lookup, time and tokens, settings, folders."""
+    readme = (LIT / "README.md").read_text()
+    for part in ("claude plugin install lit@research-kit", "poppler", "Python 3.11", "`/lit:search`", "`/lit:retrieve`",
+                 "`library_proxy`", "`library_search`", "~/.local/share/lit", "`check_bib.py --lookup`",
+                 "licenses/research-desk", "(KNOWN-ISSUES.md)",
                  "`lit usage`", "`lit usage --run <run>`", "`cleanupPeriodDays`",
                  "waiting on rate limits, retries and pacing", "changes the cache's format"):
         assert part in readme, part
-    assert readme.index("## Time and tokens") < readme.index("## Changing the defaults")
+    assert "\n## Time and tokens\n" in readme and "Nothing from the draft is sent" in readme
+    assert "Crossref" in next(x for x in readme.splitlines() if x.startswith("- It checks each cited entry"))
+    assert "\n## Changing the defaults\n" in (REPO / "guide" / "customizing.md").read_text()
 
 
 def test_known_issues_for_both_plugins():

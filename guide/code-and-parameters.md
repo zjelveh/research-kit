@@ -1,0 +1,138 @@
+# Code and parameters
+
+This page covers how the kit keeps the paper's code ready for release: the library, what the pipeline makes, the parameter files, the code gate and the data the paper starts from. Back to the [front page](../README.md).
+
+## `/kit:code`
+
+Use `/kit:code` when you write or change analysis code, or when a commit is blocked by the code gate.
+
+- Before writing code, Claude reads the project's code map: the library's functions and the parameters.
+- Definitions go in the project's library. Every number, date and path goes in the parameter files.
+- A quick question gets a short, dated script in `analysis/explore/` that calls the library. Claude doesn't write a fresh copy of the loading and sample logic.
+- A pre-commit check, the [code gate](#the-code-gate), blocks typed values and functions in pipeline scripts.
+
+## The library
+
+The library is the paper's code as it will be released. Every step that produces a result in the paper is a function there: data preparation, samples, estimation, the computations behind each number, the tables and the figures.
+
+- **Where it is.** The library is the project's package under `pkg/`, or the folders and files named in `library:` in `.claude/research.yml`, such as `library: [analysis/R]`.
+- **An R library folder** is loaded by one file. `kit scaffold.py add-loader analysis/R` writes and commits `analysis/R/load.R`, which sources every `.R` file in the folder except tests. A script then starts with `source("analysis/params.R")` and `source("analysis/R/load.R")`.
+- **Pipeline scripts** only drive: they read parameters, call the library in order and write outputs.
+- **A run-all script** runs the pipeline scripts, so a replicator runs one command.
+- **The `make_numbers` scripts** are drivers too. They read values from committed results, and anything they compute comes from a library function.
+- **New work.** A request calls the library. A library function that nearly fits is extended. A genuine one-off goes in an explore script that calls the library.
+- **A git hook** blocks a commit that adds a function to a pipeline script.
+
+### The code map
+
+| Command | What it prints |
+|---|---|
+| `kit code_map.py --project .` | The library's functions, with how many files call each one, and the parameters, with the scripts that use them |
+| `kit code_map.py --project . --files <files>` | For changed files: typed values, repeated code, near copies of functions, paper outputs with several writers, and data read around the library |
+| `kit code_map.py --project . --all` | Everything, for a clean-up |
+
+## What the pipeline makes
+
+The code map also works out, from the code's text:
+
+- which scripts the pipeline runs. It starts from the run-all script (`run_all.R` or `run_all.py`, or the scripts named in `run_all:` in `.claude/research.yml`) and follows the scripts they call;
+- which script reads and writes each data file.
+
+From that it lists:
+
+- the files the pipeline reads that only scripts outside the pipeline write, such as a result made once by a script that was never added to the run-all;
+- the paper's tables and figures that no pipeline script names.
+
+### The run-all rules
+
+The map checks the run-all against the kit's rules (`/kit:code` has all five):
+
+- In a project that declares its inputs, the run-all runs the input check first.
+- The run-all runs the numbers scripts last.
+
+So one command rebuilds every result and `numbers.tex`. A new project (`kit scaffold.py new`) gets a starting run-all that does both.
+
+### Frozen results
+
+A result kept on purpose, because its inputs or its run can't be repeated, is declared in `analysis/frozen.yml`:
+
+```
+kit frozen.py add <file> --made-by <script> --why "<reason>"
+```
+
+The command records the file's SHA-256. The map then lists the file only if it goes missing, changes, or isn't tracked by git.
+
+## The parameter files
+
+Every number, date and path the code uses lives in a parameter file, with a comment saying what it is and why. Code reads a value with `param("name")`. A git hook blocks a commit that types such a value on a new or edited line.
+
+| File | What it holds |
+|---|---|
+| `analysis/params.yml` | What the pipeline uses. A change to one of its values needs your approval. |
+| `analysis/explore/params.yml` | The one-off values of quick questions |
+
+The format is a small subset of YAML that R and Python read without packages:
+
+```yaml
+# Smallest group the tables report; smaller groups are suppressed.
+min_group_size: 20
+# First and last year of the analysis panel.
+panel_years: [1990, 2019]
+# The cleaned analysis dataset, relative to the project root.
+analysis_data: 'data/analysis.parquet'
+```
+
+- Each entry has a comment line above it.
+- Values are numbers, single-quoted strings (dates and paths always quoted), `true` or `false`, or a one-line list.
+- An unknown name, or a missing `analysis/params.yml`, is an error.
+
+### Reading the values
+
+| Language | Setup | Then |
+|---|---|---|
+| R | `source("analysis/params.R")` | `param("min_group_size")` |
+| Python | put `analysis/` on `sys.path`, then `from params import param, param_path` | `param("min_group_size")` |
+
+- `param_path("analysis_data")` gives a path parameter joined to the project root.
+- The readers find the parameter files from their own place, so scripts may run from any folder in the project.
+- Figure sizes, line widths, marker sizes, font sizes and the palette are parameters too. A figure's look is set in one place, and the plotting code types no numbers.
+- A package can't read the parameter files, since it has to work outside the paper. Its functions take values as arguments, and the calling script passes `param(...)`.
+
+## The code gate
+
+The code repo's pre-commit hook flags these, on the lines a commit adds or changes:
+
+| Check | What it flags | Notes |
+|---|---|---|
+| Typed values | Numbers other than 0, 1, 2 and 100, dates, and paths or file names | A line that has to keep a value ends with `# literal: <reason>`, which `/kit:review` sees. |
+| Functions in pipeline scripts | A new function or class defined in a pipeline script (a driver's `main` or `parse_args` aside) | Functions belong in the library. The library, packages, explore scripts and the run-all script may define them, and a function a script already had may still be edited. |
+| Parameter names | A `param()` name that neither parameter file has, an explore parameter read by pipeline code, or `param()` called in a package | A format problem in a parameter file blocks every commit until it is fixed. |
+| Near copies | A new library function that nearly copies another library function once local names and values are set aside, such as a pool loader with a cutoff of 30 beside the same loader with 20 | One function with an argument does for both. A real difference ends the definition line with `# distinct: <reason>`. |
+| A removed writer | Deleting a script, or moving it into an archive folder, while a script the pipeline runs still reads a file that only the leaving script writes | Allowed when that file is declared in `analysis/frozen.yml`. The finding prints the `frozen.py add` command for a file kept on purpose. |
+| Archived R code | In a project that uses R, archived R code (in an `archive/`, `_archive/`, `legacy/` or `retired/` folder) whose folder has no `.renvignore` with the line `*` | Without that file, renv records in `renv.lock` the packages that only archived code uses, and a replicator's `renv::restore()` installs them. |
+
+- Tests, archived code (`archive/`, `_archive/`, `legacy/` and `retired/` folders, and the top-level `docs/` and `notes/` folders), `renv/`, `.venv/`, hidden folders and the paper clone are exempt from the other checks.
+- `kit lint_code.py --project . --all` counts a project's existing findings by file.
+
+## Data the paper starts from
+
+Some files git can't hold: large, restricted or case-level data another pipeline makes. They are declared in `analysis/inputs.yml` with `kit inputs.py add`. Each entry records:
+
+- what makes the file: a build one command reruns, another repo or an outside source (never explore, scratch or archived code, the paper's own code, or the paper's outputs);
+- why the paper needs it;
+- how a replicator gets it;
+- the SHA-256 of the version accepted.
+
+A folder of such files is one entry. The entry has a pattern of the files the paper reads, and each one's SHA-256 in a `sha256sum` listing.
+
+- A check script in the project runs before the pipeline and stops on a missing or changed file, with or without the kit.
+- The pipeline may read these files but never write them.
+
+## Projects made before these files
+
+Run `kit scaffold.py add-params` in the project.
+
+- It adds the parameter files and readers the project lacks, ignores `analysis/explore/out/`, commits those files, and turns the code gate on.
+- It refuses, and changes nothing, if the project has its own file of the same name.
+- Running it again refreshes the kit's readers.
+- Existing code keeps committing. Only new and edited lines are checked, and a function a script already had may still be edited.
