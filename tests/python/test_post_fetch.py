@@ -138,6 +138,20 @@ def test_two_urls_that_give_one_name(p, claude):
     assert names(p) == [f"sources/example-org-report-{DAY}-2.pdf", f"sources/example-org-report-{DAY}.pdf"]
 
 
+@pytest.mark.parametrize("url,stem", [("https://arxiv.org/pdf/1512.03385", "arxiv-org-1512-03385"),
+                                      ("https://arxiv.org/pdf/2301.00001v2", "arxiv-org-2301-00001v2"),
+                                      ("https://example.org/a/report.v2.pdf", "example-org-report-v2"),
+                                      ("https://example.org/a/Index.HTML", "example-org-Index"),
+                                      ("https://example.org/x%2F", "example-org-x"),
+                                      ("https://example.org/a/notes.final", "example-org-notes"),
+                                      ("https://example.org/a/.", "example-org-a"),
+                                      ("https://example.org/a/%2E/", "example-org-a")])
+def test_a_dot_in_the_urls_last_part_is_kept_unless_it_starts_an_extension(p, claude, url, stem):
+    put(claude.results(p) / "webfetch-1.pdf", DOC)
+    assert hook(given(claude, p, url=url), p)[0] == 0
+    assert names(p) == [f"sources/{stem}-{DAY}.pdf"]
+
+
 def test_a_signed_url_is_cleaned_and_odd_urls_give_a_name(p, claude):
     put(claude.results(p) / "webfetch-1.pdf", DOC)
     assert hook(given(claude, p, url="https://me:pw@files.example.org/?X-Amz-Signature=abc"), p)[0] == 0
@@ -270,6 +284,77 @@ def test_a_fetch_whose_answer_names_no_file_stores_only_what_was_saved_just_now(
     data["tool_response"] = "A report."
     said = hook(data, p)[1]
     assert names(p) == ["sources/webfetch-1.pdf"] and "another file of WebFetch's" in said
+
+
+def unnamed(claude, p, size, url=URL):
+    """The hook's input after a fetch whose answer gives the size of what it saved but not its name, as the answer of
+    Claude Code's web-fetch agent to a PDF does (live test, 2026-12-17)."""
+    data = given(claude, p, url=url)
+    data["tool_response"] = {"bytes": size, "code": 200, "codeText": "OK", "url": url,
+                             "result": "%PDF-1.5 ...\n[Binary content (application/pdf, 2.1MB) was saved to a local "
+                                       "file for the caller.]"}
+    return data
+
+
+def test_a_file_the_answer_doesnt_name_but_whose_size_it_gives_is_this_fetchs(p, claude):
+    """Its link and its name, and Claude is told; another file saved just now, of another size, is stored as before."""
+    put(claude.results(p) / "webfetch-7.pdf", DOC)
+    put(claude.results(p) / "webfetch-8.pdf", OTHER)
+    code, said, err = hook(unnamed(claude, p, len(DOC)), p)
+    name = f"sources/example-org-Annual-Report-{DAY}.pdf"
+    assert (code, err) == (0, "") and sorted(names(p)) == sorted([name, "sources/webfetch-8.pdf"])
+    assert f"the fetched file is stored as {p / 'notes' / 'lit' / name};" in said
+    assert "another file of WebFetch's is stored as" in said and "Name it once you know what it is" in said
+    assert rows(p)[name]["url"] == URL and rows(p)["sources/webfetch-8.pdf"]["url"] == ""
+    assert hook(unnamed(claude, p, len(DOC)), p)[1].startswith("research-kit: the fetched file is stored here already")
+
+
+def test_two_files_of_the_answers_size_with_other_bytes_get_no_link(p, claude):
+    one, two = pdf("Report of the town of Aaaa"), pdf("Report of the town of Bbbb")
+    assert len(one) == len(two) and one != two
+    put(claude.results(p) / "webfetch-7.pdf", one)
+    put(claude.results(p) / "webfetch-8.pdf", two)
+    said = hook(unnamed(claude, p, len(one)), p)[1]
+    assert sorted(names(p)) == ["sources/webfetch-7.pdf", "sources/webfetch-8.pdf"]
+    assert {r["url"] for r in rows(p).values()} == {""} and "the fetched file" not in said
+
+
+def test_two_files_of_the_answers_size_with_the_same_bytes_both_get_it(p, claude):
+    put(claude.results(p) / "webfetch-7.pdf", DOC)
+    put(claude.results(p) / "webfetch-8.pdf", DOC)
+    said = hook(unnamed(claude, p, len(DOC)), p)[1]
+    assert names(p) == [f"sources/example-org-Annual-Report-{DAY}.pdf"] and rows(p)[names(p)[0]]["url"] == URL
+    assert "the fetched file is stored as" in said
+
+
+def test_a_private_share_link_of_a_file_of_the_answers_size_is_not_recorded(p, claude):
+    put(claude.results(p) / "webfetch-7.pdf", DOC)
+    said = hook(unnamed(claude, p, len(DOC), url="https://www.dropbox.com/scl/fi/abc/memo.pdf?dl=1"), p)[1]
+    (row,) = rows(p).values()
+    assert row["url"] == "" and "a private share link: no link stored" in said and "dropbox" not in row["file"]
+
+
+def test_a_file_of_the_answers_size_that_goes_while_it_is_read_leaves_the_others_to_be_stored(p, claude, monkeypatch):
+    gone = put(claude.results(p) / "webfetch-7.pdf", DOC)
+    other = put(claude.results(p) / "webfetch-8.pdf", OTHER)
+    real = post_fetch.sha256
+
+    def vanishing(path):
+        if path == gone:
+            raise FileNotFoundError(path)
+        return real(path)
+    monkeypatch.setattr(post_fetch, "sha256", vanishing)
+    files, mine = post_fetch.this_fetch([claude.results(p)], "{}", len(DOC))
+    assert sorted(files) == [gone, other] and mine == set()
+
+
+def test_a_size_that_no_file_saved_just_now_has_leaves_them_without_a_link(p, claude):
+    put(claude.results(p) / "webfetch-7.pdf", DOC)
+    for size in (len(DOC) + 1, True, "12", None):
+        data = unnamed(claude, p, size)
+        said = hook(data, p)[1]
+        assert names(p) == ["sources/webfetch-7.pdf"] and rows(p)["sources/webfetch-7.pdf"]["url"] == ""
+        assert "the fetched file" not in said
 
 
 def test_a_file_whose_size_is_still_changing_is_left(p, claude, monkeypatch):

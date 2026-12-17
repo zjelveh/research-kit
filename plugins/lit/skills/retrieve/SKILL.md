@@ -7,11 +7,11 @@ description: Use when getting the full text of papers selected in a lit run fold
 
 Retrieval gets the PDFs of a run's selected papers and checks that each one is the paper. lit is the only writer of its store; each command holds the run's lock, and a second one on the same run exits 77.
 
-**No citation from memory (hard rule).** A paper's details come from the run's records, never from memory. A PDF is the paper only when lit's identity check passes, or a person confirms it. The caller's rules apply on top: in a research-kit project, `/kit:lit`'s `.bib` and `map.md` rules; in a course, every citation is retrieved from its source before it enters `readings.bib`.
+**No citation from memory (hard rule).** A paper's details come from the run's records, never from memory. A PDF is the paper only when lit's identity check passes, or a person confirms it. The caller's rules apply on top: in a research-kit project, `/kit:lit`'s `.bib` and `map.md` rules.
 
 ## 1. The selection
 
-`selected.txt` comes from the caller: the user (and, for a reading list, the course session) chooses the papers, one ID per line (`W0012`), with a priority from 1 (first) to 3 (default 2). Never add a paper to it yourself.
+`selected.txt` comes from the caller: the user, or the session that runs lit for them, chooses the papers, one ID per line (`W0012`), with a priority from 1 (first) to 3 (default 2). Never add a paper to it yourself.
 
 In a run screened with `/lit:screen`, every forwarded paper is selected too, at priority 3, with no line in `selected.txt`. A line there gives a paper a higher priority.
 

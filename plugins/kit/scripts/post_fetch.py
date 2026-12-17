@@ -10,9 +10,11 @@ or the transcript's path isn't there.
 
 Only this fetch's file is stored, in the project of the folder that the fetch ran in (the input's `cwd`), with the
 library built from that folder as `sources.py` builds it: the file that the answer names; when it names none, a
-webfetch- file saved in the last RECENT_S (15) seconds, whose size no longer changes. An older file, such as one of a
-fetch made while the session was in another folder, is left to `sources.py strays`, so that it never reaches this
-project's index; one saved in those 15 seconds by a fetch in another folder can still be taken."""
+webfetch- file saved in the last RECENT_S (15) seconds, whose size no longer changes, and which is this fetch's when it
+has the size that the answer gives (the answer of Claude Code's web-fetch agent to a PDF says only that a file was
+saved). An older file, such as one of a fetch made while the session was in another folder, is left to `sources.py
+strays`, so that it never reaches this project's index; one saved in those 15 seconds by a fetch in another folder can
+still be taken."""
 from __future__ import annotations
 
 import datetime as dt
@@ -97,14 +99,34 @@ def still_written(path: Path) -> bool:
     return (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns)
 
 
-def this_fetch(folders: list[Path], answer: str) -> tuple[list[Path], bool]:
-    """(the files of this fetch, whether the answer names them): those it names, else those saved just now."""
+def size_of(data: dict) -> int | None:
+    """The size that the answer gives of what was fetched, when it gives one."""
+    response = data.get("tool_response")
+    size = response.get("bytes") if isinstance(response, dict) else None
+    return size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else None
+
+
+def this_fetch(folders: list[Path], answer: str, size: int | None) -> tuple[list[Path], set[Path]]:
+    """(the files to store, those of them that are this fetch's): the files that the answer names; when it names none,
+    those saved just now, of which this fetch's are those of the size that the answer gives, when they have one set of
+    bytes (two documents of that size: none is known to be this fetch's)."""
     files = saved_files(folders)
     named = [p for p in files if named_in(p, answer)]
     if named:
-        return named, True
+        return named, set(named)
     now = time.time()
-    return [p for p in files if now - p.stat().st_mtime <= RECENT_S and not still_written(p)], False
+    recent = [p for p in files if now - p.stat().st_mtime <= RECENT_S and not still_written(p)]
+    sized = {p for p in recent if size is not None and p.stat().st_size == size}
+    shas = {digest(p) for p in sized}
+    return recent, sized if len(shas) == 1 and None not in shas else set()
+
+
+def digest(path: Path) -> str | None:
+    """A file's sha256; None for one that went meanwhile, which store() then says of, storing the others."""
+    try:
+        return sha256(path)
+    except OSError:
+        return None
 
 
 def stem_of(url: str, path: Path) -> str:
@@ -113,7 +135,11 @@ def stem_of(url: str, path: Path) -> str:
         return slug(path.stem)
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").removeprefix("www.").replace(".", "-")
-    last = Path(urllib.parse.unquote(parts.path.rstrip("/"))).stem if parts.path.strip("/") else ""
+    last = next((x for x in reversed(urllib.parse.unquote(parts.path).split("/")) if x not in ("", ".", "..")), "")
+    stem, _, ext = last.rpartition(".")
+    if stem and re.fullmatch(r"(?=.*[A-Za-z])[A-Za-z0-9]{1,5}", ext):    # an extension: .pdf, not arXiv's .03385
+        last = stem
+    last = last.replace(".", "-")
     return slug("-".join(x for x in (host, last) if x))[:NAME_MAX - 11] + f"-{today()}"
 
 
@@ -124,7 +150,7 @@ def catch(start: Path, data: dict) -> tuple[str, bool]:
     .claude/research.yml). An index that can't be read is said only when this fetch wrote something."""
     answer = json.dumps({k: v for k, v in data.items() if k not in ("tool_input", "transcript_path")},
                         ensure_ascii=False)
-    files, named = this_fetch(result_folders(data), answer)
+    files, mine = this_fetch(result_folders(data), answer, size_of(data))
     if not files:
         return "", False
     asked = data.get("tool_input")
@@ -140,13 +166,13 @@ def catch(start: Path, data: dict) -> tuple[str, bool]:
         before = len(lib.lines)
         for path in files:
             try:
-                line, stored = store(lib, path, url if named else None)
+                line, stored = store(lib, path, url if path in mine else None)
                 said += [line] if line else []
                 files_said += stored
             except (KitError, OSError) as e:
                 problems.append(f"{path} wasn't stored: {e}")
         wrote = len(lib.lines) > before
-    if named and given and not url and private_link(given):
+    if mine and given and not url and private_link(given):
         said.append("a private share link: no link stored")
     if unread and wrote:
         problems.insert(0, unread)
@@ -159,8 +185,8 @@ def store(lib: Library, path: Path, url: str | None) -> tuple[str, bool]:
     """One file: (what Claude is told of it, whether a new file was stored). The hook only adds rows, and edits none: a
     new file goes under a fresh name; bytes this computer has already are said to be stored here, and get a row of
     their own beside the others only when it says what they don't (the link this fetch came from). `url` is None when
-    this answer doesn't name the file: then it is another fetch's, running at the same time, or one from just before,
-    and nothing is said or written of it once the library has it."""
+    the file isn't this fetch's (this_fetch): then it is another fetch's, running at the same time, or one from just
+    before, and nothing is said or written of it once the library has it."""
     sha = sha256(path)
     there = lib.same_bytes(path, sha)
     what = kind(path)

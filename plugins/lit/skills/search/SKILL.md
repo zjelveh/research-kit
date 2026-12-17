@@ -7,12 +7,12 @@ description: Use when searching for papers, reports, chapters or books for a lit
 
 A search is a run folder: a plan, a record of every call, papers merged from records, and generated views. lit is the only writer of its store. Each command below holds the run's lock; a second one on the same run exits 77.
 
-**No citation from memory (hard rule).** Papers come from the indexes, or from agents' finds that lit resolves, never from memory. `verified` means an index agrees on the title, the first author and the year. Before a citation enters a syllabus, a `.bib` or a paper, its source is retrieved and read. The caller's rules apply on top: in a research-kit project, `/kit:lit`'s `.bib` and `map.md` rules; in a course, every citation is retrieved from its source before it enters `readings.bib`.
+**No citation from memory (hard rule).** Papers come from the indexes, or from agents' finds that lit resolves, never from memory. `verified` means an index agrees on the title, the first author and the year. Before a citation enters a reading list, a `.bib` or a paper, its source is retrieved and read. The caller's rules apply on top: in a research-kit project, `/kit:lit`'s `.bib` and `map.md` rules.
 
 ## 1. Plan first
 
 1. The first time on a machine, run `"${CLAUDE_PLUGIN_ROOT}/bin/lit" setup`. It writes lit's settings template, which the user fills in or leaves empty, and the fixed path.
-2. Create the run where the caller keeps searches (a research-kit project: `notes/lit/searches/<YYYY-MM-DD-topic>/`; a course: `readings/searches/<YYYY-MM-DD-topic>/`):
+2. Create the run where the caller keeps searches (in a research-kit project, `notes/lit/searches/<YYYY-MM-DD-topic>/`):
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/lit" init <run>
    ```
@@ -20,7 +20,7 @@ A search is a run folder: a plan, a record of every call, papers merged from rec
 3. Write `plan.md` with the user: the question in prose, then its one `toml` block.
    - `[settings]`: `languages` (ISO codes; `[]` for all), `types`, `years` (`"2010-2026"`), `grey`.
    - One `[[strand]]` per search: `id`, `source` (`openalex`, `crossref`, `s2`, `pubmed`, `arxiv` or `web`), `query`, `filters`, `cap`. An `id` can't be a name lit logs its own calls under (`verify`, `abstracts`, `ingest`, `lookup`, `merge`, `link`, `status`, `search`, `resume`, `init`, `setup`, `fetch`, `find`, `inbox`, `screen`). `field = "fulltext"` makes an OpenAlex strand a full-text search. A web strand's `query` is its topic, `filters.kinds` the kinds of document wanted, and `allowance` its web searches.
-4. List the papers the search should find in `known.csv` (`key`, `citation`; optional `doi`, `title`, `year`, `first_author`, `type`): a syllabus's readings, or the studies that earlier reviews list. A row with a DOI and no title is judged by the DOI's first author and year, and the row's own columns come before its citation. With `first_author` filled in (as the record writes it: "Zhang, Wei", the whole of a hyphenated surname), a DOI to another author's paper shows as a `mismatch`, and a citation that gives the full reference catches a wrong DOI through the searches. A descriptive citation with no `first_author` and no year can't: fill those in, and the title when you know it, since only a title catches a DOI to the same author's other paper.
+4. List the papers the search should find in `known.csv` (`key`, `citation`; optional `doi`, `title`, `year`, `first_author`, `type`): a reading list, or the studies that earlier reviews list. A row with a DOI and no title is judged by the DOI's first author and year, and the row's own columns come before its citation. With `first_author` filled in (as the record writes it: "Zhang, Wei", the whole of a hyphenated surname), a DOI to another author's paper shows as a `mismatch`, and a citation that gives the full reference catches a wrong DOI through the searches. A descriptive citation with no `first_author` and no year can't: fill those in, and the title when you know it, since only a title catches a DOI to the same author's other paper.
 5. Show the plan and the total web-search allowance, and wait for the user's approval.
 
 ## 2. What leaves the machine

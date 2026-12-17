@@ -1,6 +1,7 @@
 """sources.py add (source library spec §4.2, §10.1): where a file goes and what its row says; a file that is in its
 place; a source that becomes a cited one; bytes the library has; --replace; names that clash; what is refused."""
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -114,6 +115,55 @@ def test_bytes_the_library_has_add_nothing_and_fill_what_the_row_lacks(p, tmp_pa
     assert rows(p)["sources/gizmos.pdf"]["url"] == "https://example.org/g.pdf"       # only what it lacked
     assert run(p, "add", b, "--key", "roe2001") == 0                       # and with a key it moves
     assert names(p) == list(rows(p)) == ["pdfs/roe2001.pdf"] and rows(p)["pdfs/roe2001.pdf"]["title"] == "Gizmos"
+
+
+def test_a_name_for_bytes_stored_under_another_name_says_the_command_that_gives_it(p, tmp_path, capsys):
+    """The web-fetch agent's note names the copy in tool-results/ of a file that the hook has stored already (live
+    test, 2026-12-17): `add` of that copy with --name keeps the stored file's name, as before, and says the command
+    that renames it. A key's file is never named so."""
+    assert run(p, "add", put(tmp_path / "a.pdf", GIZMOS), "--name", "webfetch-7") == 0
+    capsys.readouterr()
+    assert run(p, "add", put(tmp_path / "it's b.pdf", GIZMOS), "--name", "gizmo study") == 0
+    out = capsys.readouterr().out
+    assert names(p) == ["sources/webfetch-7.pdf"] and "stored already, as notes/lit/sources/webfetch-7.pdf" in out
+    (hint,) = [line for line in out.splitlines() if "keeps its name" in line]
+    command = shlex.split(hint.split("`")[1])
+    assert command[:2] == ["sources.py", "add"] and command[2] == str(lit(p) / "sources" / "webfetch-7.pdf")
+    assert run(p, *command[1:]) == 0 and names(p) == ["sources/gizmo-study.pdf"]
+    capsys.readouterr()
+    assert run(p, "add", tmp_path / "it's b.pdf", "--name", "Gizmo-Study.pdf") == 0
+    assert "keeps its name" not in capsys.readouterr().out                 # the name it has
+    assert run(p, "add", put(tmp_path / "c.pdf", WIDGETS), "--key", "smith2019") == 0
+    capsys.readouterr()
+    assert run(p, "add", put(tmp_path / "d.pdf", WIDGETS), "--name", "widgets") == 0
+    out = capsys.readouterr().out
+    assert "stored already, as notes/lit/pdfs/smith2019.pdf" in out and "keeps its name" not in out
+
+
+def test_no_rename_command_for_a_file_that_has_the_name_already(p, tmp_path, capsys):
+    """A coauthor's row holds sources/report.pdf with other bytes, after this computer stored its own report there:
+    `add <that file> --name report` would leave it where it is, so no command is said."""
+    assert run(p, "add", put(tmp_path / "a.pdf", GIZMOS), "--name", "report") == 0
+    index = lit(p) / "sources.csv"
+    theirs = index.read_text().splitlines()[1].replace(sha(GIZMOS), sha(WIDGETS))
+    index.write_text(index.read_text() + theirs + "\n")
+    capsys.readouterr()
+    assert run(p, "add", put(tmp_path / "b.pdf", GIZMOS), "--name", "report") == 0
+    out = capsys.readouterr().out
+    assert "stored already, as notes/lit/sources/report.pdf" in out and "keeps its name" not in out
+
+
+def test_the_rename_command_runs_for_a_name_that_starts_with_a_dash_and_is_said_once(p, tmp_path, capsys):
+    assert run(p, "add", put(tmp_path / "a.pdf", GIZMOS), "--name", "webfetch-7") == 0
+    assert run(p, "add", put(tmp_path / "w.pdf", WIDGETS), "--name", "study") == 0     # other bytes hold the name
+    for name, after in (("-gizmos", "sources/-gizmos.pdf"), ("study", "sources/study-2.pdf")):
+        capsys.readouterr()
+        assert run(p, "add", put(tmp_path / "b.pdf", GIZMOS), f"--name={name}") == 0
+        (hint,) = [line for line in capsys.readouterr().out.splitlines() if "keeps its name" in line]
+        assert run(p, *shlex.split(hint.split("`")[1])[1:]) == 0 and after in names(p)
+    capsys.readouterr()
+    assert run(p, "add", put(tmp_path / "b.pdf", GIZMOS), "--name", "study") == 0
+    assert "keeps its name" not in capsys.readouterr().out                 # study-2 is the name it can have
 
 
 def test_a_second_download_of_the_same_bytes_into_the_folder_leaves_one_file(p, tmp_path, capsys):

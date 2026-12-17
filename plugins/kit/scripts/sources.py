@@ -204,6 +204,12 @@ def settle(lib: Library, a, path: Path, sha: str, ext: str, gives: dict, say: li
     freed: set[tuple[str, str]] = set()             # this computer's own pairs that --replace replaces
     if current in held or current and current != here and not a.key:
         target = current                                                    # it is where it should be
+        its = extension(lib.lit / current, kind(lib.lit / current)) if a.name and current.startswith(f"{SOURCES}/") \
+            else None                                                       # as `add <that file>` would take it
+        if its is not None and current.lower() not in (f"{SOURCES}/{named(a.name, its)}{its}".lower(),
+                                           lib.free_name(SOURCES, named(a.name, its), its, sha, but=current).lower()):
+            say.append(f"{current} keeps its name: `sources.py add {shlex.quote(str(lib.lit / current))} "
+                       f"--name={shlex.quote(a.name)}` gives it this one")     # such as a name the hook gave it
     else:
         stem = stem_for(a.key, a.part) if a.key else named(a.name, ext)
         wanted = f"{PDFS if a.key else SOURCES}/{stem}{ext}".lower()

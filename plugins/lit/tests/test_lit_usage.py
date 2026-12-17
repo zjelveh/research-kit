@@ -441,7 +441,7 @@ def test_rows_are_sorted_by_total_new_input(projects, capsys):
 def test_skill_prefixes_repeated_or_listed(projects, capsys):
     _one_run(projects, skill="/kit:review")
     _one_run(projects, session="s-0002", skill="/lit:search", start=claude_fake.START + timedelta(hours=1))
-    _one_run(projects, session="s-0003", skill="/teach:quiz", start=claude_fake.START + timedelta(hours=2))
+    _one_run(projects, session="s-0003", skill="/notes:digest", start=claude_fake.START + timedelta(hours=2))
 
     def skills(*args):
         out = _usage(capsys, "--all", *args)[1]
@@ -451,7 +451,7 @@ def test_skill_prefixes_repeated_or_listed(projects, capsys):
     assert found == ["kit:review", "lit:search"]
     assert "Scope: all projects. Skills kit:, lit:." in out
     assert skills("--skill", "kit:", "lit:")[1] == ["kit:review", "lit:search"]
-    assert skills("--skill", "teach")[1] == ["teach:quiz"]
+    assert skills("--skill", "notes")[1] == ["notes:digest"]
 
 
 def test_the_runs_lines(projects, capsys, utc):

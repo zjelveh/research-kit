@@ -1,6 +1,6 @@
 {
   "name": "lit",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Literature search, records, screening and retrieval: index and web strands, known papers verified, records merged into papers, OpenAlex's limits caught and calls queued; free copies fetched and checked, agents' links, a library list and an inbox; screening by written criteria, on title and abstract and then on the full text, each quote looked up in its paper, checked by the user, with the PRISMA flow; the kit's reference lookup; time and tokens per skill run from Claude Code's session files, and command times.",
   "author": {
     "name": "zjelveh"
