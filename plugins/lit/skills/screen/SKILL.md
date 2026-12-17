@@ -200,7 +200,7 @@ The readers and the checkers run on this session's model, never on a cheaper one
    - the paper may be the same as another one.
 
 A decision at full text is `include`, `exclude` with a code, `review` or `wrong-document`. `unsure` isn't taken.
-- `wrong-document` deletes the PDF, as `lit confirm <run> <W> no` does, and the paper goes back to retrieval. When the command stops part-way, run the same one again. To undo a wrong document, put the PDF in the run's `inbox/` again, and file it with `lit inbox <run> --apply --as <file.pdf>=<W>`.
+- `wrong-document` sets the PDF aside in the run's `pdfs/rejected/`, as `lit confirm <run> <W> no` does, and the paper goes back to retrieval. When the command stops part-way, run the same one again. To undo a wrong document, file it again from there: `lit inbox <run> <run>/pdfs/rejected --apply --as <file.pdf>=<W>`. A better copy that the user downloads goes in the run's `inbox/`: `lit inbox <run> --apply --as <file.pdf>=<W>`.
 - The same paper under two IDs is settled with `lit link`, with the user's approval. The row names the command.
 - A decision given in chat:
   ```

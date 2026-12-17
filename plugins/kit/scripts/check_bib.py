@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Every \\cite key in the manuscript and slides must exist in a .bib they use; list entries lacking a DOI or URL
 (spec §5.3). The manuscript is the paper's lint globs plus everything they \\input or \\include; its .bib
-files are the ones it names (\\bibliography, \\addbibresource), else those beside its files.
+files are the ones it names (\\bibliography, \\addbibresource), else those beside its files. One more line counts the
+cited references without a stored copy (sources.py); it doesn't change the exit code.
 
 --lookup also looks the cited entries up in OpenAlex and arXiv, and in Crossref an entry's DOI that OpenAlex answers
 with another DOI's record, through the lit plugin's `lit lookup` (lit spec §7, §7.1; references spec §3), on demand
@@ -199,6 +200,66 @@ def bib_entries(bibs: list[Path]) -> dict[str, bool]:
     return entries
 
 
+FIELD_NAME_RE = re.compile(r"[\s,]*([A-Za-z][\w-]*)\s*=\s*")
+BARE_RE = re.compile(r"[^\s,#{}()\"]+")                        # a number, or the name of an @string
+LETTERS = {"ss": "\u00df", "ae": "\u00e6", "AE": "\u00c6", "oe": "\u0153", "OE": "\u0152", "o": "\u00f8", "O": "\u00d8",
+           "l": "\u0142", "L": "\u0141", "aa": "\u00e5", "AA": "\u00c5", "i": "i", "j": "j"}      # TeX's own letters
+
+
+def field_value(text: str, i: int) -> tuple[str, int]:
+    """A field's value from text[i:], and where it ends: {...} or "..." with the braces inside matched, a bare word, or
+    several of them joined by #. A value that never closes ends with the text."""
+    out = []
+    while i < len(text):
+        if text[i] in '{"':
+            quoted, start, depth = text[i] == '"', i + 1, 0 if text[i] == '"' else 1
+            i += 1
+            while i < len(text) and not (text[i] == '"' and quoted and depth == 0):
+                depth += (text[i] == "{") - (text[i] == "}")
+                if depth == 0 and not quoted:
+                    break
+                i += 1
+            out.append(text[start:i])
+            i += 1
+        else:
+            m = BARE_RE.match(text, i)
+            if not m:
+                break
+            out.append(m.group())
+            i = m.end()
+        m = re.compile(r"\s*#\s*").match(text, i)
+        if not m:
+            break
+        i = m.end()
+    return "".join(out), min(i, len(text))
+
+
+def bib_fields(bibs: list[Path]) -> dict[str, dict[str, str]]:
+    """key -> the entry's fields by their names in lower case, as they are written (plain() reads one as text). A later
+    file's entry wins, as in bib_entries."""
+    entries = {}
+    for bib in bibs:
+        text = bib.read_text(encoding="utf-8", errors="replace")
+        matches = [m for m in ENTRY_RE.finditer(text) if m.group(1).lower() not in NON_ENTRIES]
+        for k, m in enumerate(matches):
+            body, i, fields = text[m.end():matches[k + 1].start() if k + 1 < len(matches) else len(text)], 0, {}
+            while name := FIELD_NAME_RE.match(body, i):
+                value, i = field_value(body, name.end())
+                fields.setdefault(name.group(1).lower(), " ".join(value.split()))
+            entries[m.group(2)] = fields
+    return entries
+
+
+def plain(value: str) -> str:
+    """A field's value without its TeX: braces and commands gone, an accented letter as the letter alone."""
+    text = re.sub(r"\\([uvHtcdbrk])\s*\{\\?(\w+)\}", r"\2", value)                 # \v{s}, \c{c}
+    text = re.sub(r"\\[`'\"^~=.]\s*\{?\s*\\?([A-Za-z])\s*\}?", r"\1", text)         # \"u, \'{e}, \'{\i}
+    text = re.sub(r"\\(" + "|".join(sorted(LETTERS, key=len, reverse=True)) + r")(?![A-Za-z])(?:\s+|\{\})?",
+                  lambda m: LETTERS[m.group(1)], text)
+    text = re.sub(r"\\[A-Za-z]+\*?\s*", "", text).replace("~", " ")
+    return " ".join(re.sub(r"[{}$\\]", "", text).split())
+
+
 LIT_MISSING = ("check_bib: ERROR: the lookup needs the lit plugin (research-kit marketplace); install it, run "
                "<lit>/bin/lit setup, or set LIT_HOME")
 
@@ -213,6 +274,19 @@ def run_lit(lit_dir: Path, payload: dict) -> int:
     sys.stdout.write(proc.stdout)
     sys.stdout.flush()
     return proc.returncode
+
+
+def print_without_copy(project: Path, cited: set[str]) -> None:
+    """One line when cited references have no stored copy (source library spec §6). It never changes the exit code, also
+    when the library can't be read."""
+    try:
+        from source_refs import without_copy
+        n = len(without_copy(project, cited))
+    except (KitError, OSError) as e:
+        print(f"check_bib: warning: stored copies not checked: {e}", file=sys.stderr)
+        return
+    if n:
+        print(f"no stored copy: {n} cited reference{'' if n == 1 else 's'} (sources.py check lists them)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,6 +339,7 @@ def main(argv: list[str] | None = None) -> int:
               [f"{k} (slides)" for k in sorted(cited_slides - slide_entries.keys())]
     for key in missing:
         print(f"missing from .bib: {key}")
+    print_without_copy(a.project, cited_paper | cited_slides)
     code = 1 if missing else 0
     if not a.lookup:
         return code

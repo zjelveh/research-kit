@@ -79,7 +79,7 @@ Each service sees your machine's IP address, along with which papers you ask for
 
 Use `/lit:retrieve` to get the full texts for a review or a reading list. It gets the papers you select, and the ones that screening brought forward:
 
-1. It downloads free copies and checks that each PDF is the paper.
+1. It downloads free copies and checks that each PDF is the paper. One that isn't goes to `pdfs/rejected/` in the run folder; no PDF it has read is deleted.
 2. It sends agents after copies on the web.
 3. It lists the rest for a library download.
 4. It files the PDFs you download.

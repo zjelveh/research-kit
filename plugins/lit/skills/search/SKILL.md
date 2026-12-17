@@ -16,6 +16,7 @@ A search is a run folder: a plan, a record of every call, papers merged from rec
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/lit" init <run>
    ```
+   Never in a temporary folder, such as the session's scratchpad: the run and its PDFs would be erased with it. `init` warns there.
 3. Write `plan.md` with the user: the question in prose, then its one `toml` block.
    - `[settings]`: `languages` (ISO codes; `[]` for all), `types`, `years` (`"2010-2026"`), `grey`.
    - One `[[strand]]` per search: `id`, `source` (`openalex`, `crossref`, `s2`, `pubmed`, `arxiv` or `web`), `query`, `filters`, `cap`. An `id` can't be a name lit logs its own calls under (`verify`, `abstracts`, `ingest`, `lookup`, `merge`, `link`, `status`, `search`, `resume`, `init`, `setup`, `fetch`, `find`, `inbox`, `screen`). `field = "fulltext"` makes an OpenAlex strand a full-text search. A web strand's `query` is its topic, `filters.kinds` the kinds of document wanted, and `allowance` its web searches.

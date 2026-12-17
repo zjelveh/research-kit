@@ -216,9 +216,17 @@ def flow(store, plan: dict, records: list[dict], works: dict) -> list[str]:
             f"- retrieved: {retrieved}" + (f" ({confirm} waiting for `lit confirm`)" if confirm else "")
             + f"; not retrieved: {len(selected) - retrieved}"
             + (" (" + ", ".join(f"{k} {n}" for k, n in sorted(why.items())) + ")" if why else ""),
+            *rejected_line(store),
             *(["- `prisma.md` has the PRISMA flow. It counts each paper once, also one out of scope for two reasons, and "
                "counts the known papers that no search found."]
               if (store.run / lit_store.DECISIONS).exists() else [])]
+
+
+def rejected_line(store) -> list[str]:
+    """How many refused PDFs pdfs/rejected/ holds (source library spec §7); [] while there are none."""
+    from lit_retrieval import REJECTED
+    n = sum(1 for _ in (store.run / "pdfs" / REJECTED).glob("*.pdf"))
+    return [f"- rejected files: {n}, in pdfs/{REJECTED}/: not their paper, or unreadable"] if n else []
 
 
 def forwarded_by_screening(store) -> list[str]:

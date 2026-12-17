@@ -7,7 +7,7 @@ lookup can't send it elsewhere. No cookie, credential or proxy is used, and no r
 One host's requests are 1.5 s apart, and a host with 3 paywalled or blocked results is skipped for the rest of the
 command; a URL answered earlier in the command for the same paper isn't asked again. A download stops at 60 s (a
 watchdog covers the handshake, the headers and the body) and at 100 MB. A body that starts with %PDF is written to a
-temporary file in pdfs/ as it arrives; the caller checks it and keeps or deletes it. Anything else is read only as
+temporary file in pdfs/ as it arrives; the caller checks it and keeps it or sets it aside. Anything else is read only as
 far as a page needs. A page's PDF links are read here, so a page that has one is never taken for a challenge (a
 captcha, a bot check). Its waits go through lit_http.wait, so they're counted. Tests replace `hop` and `resolve`, and
 lit_http's `_sleep`."""

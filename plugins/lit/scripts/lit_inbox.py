@@ -12,9 +12,10 @@ are filed only with --as; an unreadable file is reported and left. A file that a
 (`confirm no`) is filed for it again only with --as, which undoes a mistaken no. The inbox is never modified: files are read and
 copied, and lit never logs the names of files it didn't file. No network.
 
-`lit confirm <run> W yes|no` settles a `check` or a `scan`: yes makes it `ok`, by a person; no deletes the file
-(`wrong-paper`, by a person), and the paper is missing again. No also takes out an `ok` file, when reading it showed
-that it is another document (screening spec §5)."""
+`lit confirm <run> W yes|no` settles a `check` or a `scan`: yes makes it `ok`, by a person; no sets the file aside in
+pdfs/rejected/ (`wrong-paper`, by a person), and the paper is missing again. No also takes out an `ok` file, when
+reading it showed that it is another document (screening spec §5). To undo a mistaken no, the folder is pdfs/rejected/
+and --as names the file."""
 from __future__ import annotations
 
 import hashlib
@@ -30,8 +31,8 @@ import lit_pdf  # noqa: E402
 from lit_download import MAX_BYTES  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 from lit_retrieval import (arrived, decisions, examine, file_lines, keep, ok_value, recover,  # noqa: E402
-                           refused, sha256, value_of)
-from lit_store import PAPER_FILES, PAPER_RE, has_file, iso_ms, num  # noqa: E402
+                           refused, sha256, take_out, value_of)
+from lit_store import PAPER_RE, has_file, iso_ms, num  # noqa: E402
 
 AUTHOR_RANK = {True: 2, None: 1, False: 0}
 
@@ -204,7 +205,7 @@ def file_one(store, name, digest, size, tmp, by_name, papers, works, records, ap
 
 def came(store, wid: str, value: str, answer: str = "no") -> tuple[dict, str | None]:
     """The line in calls.jsonl that brought the file which a person decides on, and the file's SHA-256: an `ok` file's
-    own line, or the last that kept one with this retrieval. lit deletes no file that it has no line for."""
+    own line, or the last that kept one with this retrieval. lit takes out no file that it has no line for."""
     pdf, calls, retired = store.run / "pdfs" / f"{wid}.pdf", store.calls(), store.retired()
     digest = sha256(pdf) if pdf.exists() else None
     if value.startswith("ok"):
@@ -219,7 +220,7 @@ def came(store, wid: str, value: str, answer: str = "no") -> tuple[dict, str | N
             last = kept[-1]                           # its file is gone, or a person says yes to the one that is there
     if last is None:
         raise LitError(f"{wid}: calls.jsonl doesn't say how its file came" + (
-            "; file it again with lit inbox --as" if answer == "yes" else f", so lit doesn't delete it: take pdfs/{wid}.pdf "
+            "; file it again with lit inbox --as" if answer == "yes" else f", so lit leaves it alone: take pdfs/{wid}.pdf "
             "out of the run yourself, and run this again"))
     return last, digest
 
@@ -243,13 +244,13 @@ def confirm(store, wid: str, answer: str) -> None:
             "url": last.get("url"), "paper": wid, "identity": last.get("identity"), "by": "person",
             "file_sha256": digest,               # the file decided on (not `sha256`, which marks a filing)
             "time": iso_ms(datetime.now(timezone.utc))}     # to the millisecond, as merges: file_lines() orders them
+    kept = ""
     if answer == "yes":
         new = ok_value(last["purpose"])
         store.log_call(outcome="ok", **line)
     else:                       # the line first: a no that stopped part-way (the file perhaps gone) can be run again
         new = "missing: wrong-paper"
         store.log_call(outcome="wrong-paper", **line)
-        for ext in PAPER_FILES:
-            (pdfs / f"{wid}{ext}").unlink(missing_ok=True)
+        kept = take_out(store, wid)
     store.set_retrieval(wid, new)
-    print(f"confirm: {wid}: {new}")
+    print(f"confirm: {wid}: {new}" + (f" (the file is kept as {kept})" if kept else ""))

@@ -62,6 +62,8 @@ Every session in a kit project begins with three things:
 - the project's current state, `state/CURRENT_STATE.md`;
 - a status block: uncommitted changes, new commits on Overleaf, hand-typed numbers in the paper and the slides, and the code review status.
 
+A second hook runs after each of Claude's web fetches: a PDF that a fetch opened is stored at once in the project the fetch ran in (see [What is stored, and where](#what-is-stored-and-where)).
+
 Outside kit projects the kit does nothing.
 
 ## A kit project
@@ -85,8 +87,26 @@ my-paper/
 ├── slides/                   Beamer talks
 ├── docs/                     Markdown reports and their provenance files, if any
 ├── notes/                    argument, outlines, research questions, memos, notation, literature, figure specs
+│   └── lit/                  the literature map, searches, and the library of sources
 └── state/                    CURRENT_STATE.md, DECISIONS.md, CLAIMS_LEDGER.md
 ```
+
+## What is stored, and where
+
+Every document that the paper cites or relies on has a copy in the project, whether Claude downloaded it or you supplied it. Claude's own folders for a session are temporary: many systems empty them at a restart.
+
+| Folder in `notes/lit/` | What it holds | In git |
+|---|---|---|
+| `pdfs/` | Cited papers, named by their `.bib` keys | No |
+| `sources/` | Every other source: reports, laws, codebooks, web pages | No |
+| `inbox/` | The download list (`needs_download.md`), what you download from it, and Claude's downloads until they are stored | No |
+| `sources.csv` | The index: each file's reference, title, link, date and checksum | Yes |
+
+- `/kit:lit` stores a source as soon as it is found, and `sources.py check` lists the references without a copy and the files that were lost. A download goes to `inbox/` first and is copied into the library from there, so it never replaces a stored file.
+- `sources.py needs` writes the download list for you. Save the files in `inbox/` under any name, and Claude files them.
+- `/kit:checkpoint` looks for documents that are only in the session's temporary folders.
+- In a linked git worktree, the files go to the main checkout, so removing the worktree never removes a source.
+- The files are on your computer only. Git doesn't hold them, most of them are under copyright, and `git clean -fdx` deletes them: back up the project folder.
 
 ## Checkpoints
 
@@ -95,7 +115,7 @@ my-paper/
 | Mode | What it does |
 |---|---|
 | `quick` | Updates `CURRENT_STATE.md` and commits the files it changed |
-| `full` | The same, plus decisions, pointers, the ledger check, repo status and the code map |
+| `full` | The same, plus decisions, pointers, the ledger check, repo status, the code map and the library's check |
 
 ## Lessons
 

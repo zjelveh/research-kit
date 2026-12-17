@@ -596,7 +596,8 @@ def test_parenthesised_entry_with_and_without_lookup(tmp_path, capsys, online):
     bib = "@article(paren, author = {Roe, R.}, title = {Crime (and) Punishment}, year = {2001})\n"
     p = project(tmp_path, bib, "\\cite{paren}")
     assert main(["--project", str(p)]) == 0
-    assert capsys.readouterr().out == "no DOI or URL: paren\n"
+    assert capsys.readouterr().out == "no DOI or URL: paren\n" \
+        "no stored copy: 1 cited reference (sources.py check lists them)\n"                  # kit 0.20.0's line
     net = online(Net())
     run(p, capsys)
     assert net.sent("Crime (and) Punishment")
@@ -895,7 +896,8 @@ def test_output_without_lookup_is_unchanged(tmp_path, capsys):
     bib = "@article{smith2020,\n  title = {A},\n  doi = {10.1/x},\n}\n@book{jones2019,\n  title = {B},\n}\n"
     p = project(tmp_path, bib, "\\citep[p.~2]{smith2020} and \\citet{jones2019} \\cite{ghost}")
     assert main(["--project", str(p)]) == 1
-    assert capsys.readouterr().out == "no DOI or URL: jones2019\nmissing from .bib: ghost\n"
+    assert capsys.readouterr().out == "no DOI or URL: jones2019\nmissing from .bib: ghost\n" \
+        "no stored copy: 3 cited references (sources.py check lists them)\n"                 # kit 0.20.0's line
 
 
 def test_bib_lookup_carries_the_licence_notice():

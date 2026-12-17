@@ -89,7 +89,8 @@ def test_the_payload_the_python_and_the_order_of_lines(tmp_path, capfd, monkeypa
     code = main(["--project", str(p), "--lookup", "--skip", "bk", "--refresh", "good", "--list-uncited", "-v"])
     out, err = capfd.readouterr()
     assert code == 0
-    assert out == "no DOI or URL: bk\nlookup: from the stub\n"           # the check's lines, then lit's
+    assert out == "no DOI or URL: bk\nno stored copy: 2 cited references (sources.py check lists them)\n" \
+        "lookup: from the stub\n"           # the check's lines, then lit's
     assert "lit stub on stderr" in err
     bib = str((p / "paper" / "refs.bib").resolve())
     assert json.loads((tmp_path / "payload.json").read_text()) == {

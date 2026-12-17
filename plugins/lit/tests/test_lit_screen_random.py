@@ -1,7 +1,7 @@
 """Screening in any order (screening spec §6): short random sequences of what agents, the user and retrieval do, at both
 stages, with papers that merge, files that come and go, rules that change and `readers` that goes from 1 to 2 and back.
 After every step each paper is in one state, the flow adds up and the user's decisions stand. From wherever a sequence
-stops, the run can be carried to its end. The seeds are fixed, so a sequence that fails can be run again."""
+stops, the run can be carried to its end. A file that the user refuses is never lost (source library spec §7). The seeds are fixed, so a sequence that fails can be run again."""
 import hashlib
 import json
 import os
@@ -39,6 +39,7 @@ class Sequence:
         self.reading = seed % 3 > 0             # two thirds start at full text: every paper forwarded, with a file
         self.stages = ["abstract"] + ["fulltext"] * 7 if self.reading else ["abstract"] * 4 + ["fulltext"]
         self.files: dict[str, str] = {}                                         # each paper's PDF, by its SHA-256
+        self.refused: set[tuple[str, str]] = set()              # (paper, SHA-256) of each file the user said isn't it
         self.mine: dict[tuple, list[tuple]] = {}
         self.clock = 0
         self.last = 0                                  # how many of the record's decisions `mine` has seen
@@ -133,7 +134,7 @@ class Sequence:
             if d["by"] == "person":
                 self.contested.discard(key)
                 if d["decision"] == "wrong-document":
-                    self.files.pop(key[1], None)
+                    self.taken_out(key[1])
                 if d["decision"] in KINDS[d["stage"]]:
                     self.mine.setdefault(key, []).append((n, KINDS[d["stage"]][d["decision"]], d.get("pdf")))
 
@@ -163,7 +164,11 @@ class Sequence:
     def refuse(self) -> None:
         w = self.r.choice(self.papers())
         lit_inbox.confirm(self.store, w, "no")
-        self.files.pop(w, None)
+        self.taken_out(w)
+
+    def taken_out(self, w) -> None:
+        sha = self.files.pop(w, None)
+        self.refused |= {(w, sha)} if sha else set()
 
     def link(self) -> None:
         if len(self.papers()) < 3 or self.r.random() < 0.5:
@@ -217,6 +222,9 @@ class Sequence:
             path = self.run / "pdfs" / f"{w}.pdf"
             assert path.exists() == has_file(scr.works[w]["retrieval"]) == (w in self.files), w    # none lost, none back
             assert scr.current_pdf(w) == self.files.get(w, ""), w
+        for w, sha in self.refused:
+            kept = self.run / "pdfs" / "rejected" / f"{w}-{sha[:12]}.pdf"
+            assert kept.is_file() and hashlib.sha256(kept.read_bytes()).hexdigest() == sha, w
         left = [w for ws in lit_fulltext.left(scr).values() for w in ws]
         assert sorted(left) == sorted(set(left)) == sorted(scr.unsettled())
         for (stage, w), made in self.mine.items():                                       # no decision of the user's is lost
@@ -254,6 +262,7 @@ class Sequence:
 def test_any_sequence_keeps_every_paper_in_one_state_and_comes_to_an_end(tmp_path, monkeypatch, part):
     monkeypatch.setattr(lit_pdf, "need", lambda: None)
     monkeypatch.setattr(lit_pdf, "text", lambda *a, **k: f"A paper about widgets\f{QUOTE}.\f")
+    refused = 0
     for seed in range(part * SEQUENCES // 4, (part + 1) * SEQUENCES // 4):
         (tmp_path / str(seed)).mkdir()
         s = Sequence(tmp_path / str(seed), seed)
@@ -264,5 +273,7 @@ def test_any_sequence_keeps_every_paper_in_one_state_and_comes_to_an_end(tmp_pat
                     s.step()
                     s.check()
                 s.finish()
+                refused += len(s.refused)
             except Exception as e:
                 raise AssertionError(f"sequence {seed}: {type(e).__name__}: {e}") from e
+    assert refused > 5                                              # the sequences do refuse files

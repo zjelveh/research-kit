@@ -34,6 +34,18 @@ def kit_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def claude_folders(tmp_path_factory, monkeypatch):
+    """No test reads Claude Code's own folders: its configuration folder and its temporary root are empty ones, and no
+    session is running (source library spec §10)."""
+    root = tmp_path_factory.mktemp("claude")
+    for var, name in (("CLAUDE_CONFIG_DIR", "config"), ("CLAUDE_CODE_TMPDIR", "tmp")):
+        (root / name).mkdir()
+        monkeypatch.setenv(var, str(root / name))
+    for var in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def offline(tmp_path_factory, monkeypatch):
     """No test reaches the network (references spec §6): the caches are temporary folders, KIT_NO_NETWORK is set
     (scripts run as subprocesses inherit it), and net_guard stops any internet socket in this process. lit's four

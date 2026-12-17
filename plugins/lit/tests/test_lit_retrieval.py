@@ -87,7 +87,8 @@ def test_an_unreadable_pdf_is_an_error_not_a_scan(paper_store, net):
     assert lit_retrieval.try_url(store, dl, "https://files.example.org/broken.pdf", paper, page_ok=False,
                                  step="record") == (None, "error")
     (line,) = store.calls()
-    assert (line["outcome"], line["note"]) == ("error", "unreadable PDF") and list((store.run / "pdfs").iterdir()) == []
+    assert (line["outcome"], line["note"]) == ("error", "unreadable PDF")
+    assert [p.name for p in (store.run / "pdfs").iterdir()] == ["rejected"]
     assert store.works()["W0001"]["retrieval"] == ""
 
 

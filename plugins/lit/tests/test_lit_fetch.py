@@ -49,7 +49,7 @@ def state(run):
         return store.works()["W0001"]["retrieval"], store.calls()
 
 
-def test_the_order_of_tries_and_a_wrong_paper_deleted(tmp_path, net):
+def test_the_order_of_tries_and_a_wrong_paper_set_aside(tmp_path, net):
     run = make(tmp_path)
     work = oa_work(1, TITLE, doi="10.1234/w.1",
                    primary_location={"landing_page_url": "https://pub.example.org/article/1", "is_oa": True,
@@ -72,7 +72,8 @@ def test_the_order_of_tries_and_a_wrong_paper_deleted(tmp_path, net):
     assert tries == [("download", "wrong-paper", None), ("download", "paywalled", None), ("page", "ok", None),
                      ("download", "ok", "pass")]
     pdfs = run / "pdfs"
-    assert sorted(p.name for p in pdfs.iterdir()) == ["W0001.pdf", "W0001.txt"]       # the wrong paper deleted
+    assert sorted(p.name for p in pdfs.iterdir()) == ["W0001.pdf", "W0001.txt", "rejected"]
+    assert [p.read_bytes() for p in (pdfs / "rejected").iterdir()] == [WRONG]
     assert TITLE in (pdfs / "W0001.txt").read_text()
     kept = [c for c in calls if c.get("identity")][-1]
     assert kept["by"] == "script" and kept["sha256"] and kept["size"] == len(RIGHT) and kept["paper"] == "W0001"

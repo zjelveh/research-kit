@@ -14,6 +14,7 @@ COMMON = [
     ".claude/settings.json", ".claude/research.yml", "CLAUDE.md", ".gitignore", ".lint_baseline_slides",
     "state/CURRENT_STATE.md", "state/DECISIONS.md", "state/CLAIMS_LEDGER.md", "state/archive/.gitkeep",
     "notes/research_questions.md", "notes/notation.md", "notes/memos/.gitkeep", "notes/lit/map.md",
+    "notes/lit/.gitattributes",
     "notes/lit/searches/.gitkeep", "analysis/sims/.gitkeep", "analysis/applications/.gitkeep", "slides/.gitkeep",
     "notes/figures/.gitkeep", "notes/tables/.gitkeep", "notes/argument.md", "notes/outlines/.gitkeep",
     "analysis/params.yml", "analysis/explore/params.yml",
@@ -140,9 +141,22 @@ def test_refuses_existing(tmp_path):
 def test_ignores(tmp_path):
     p = cmd_new("demo", tmp_path, ["r"])
     assert (p / "notes/lit/pdfs").is_dir()
-    for rel in ("notes/lit/pdfs/x.pdf", ".venv/x", "analysis/__pycache__/x.pyc", "state/.sessions/x.json",
+    for rel in ("notes/lit/pdfs/x.pdf", "notes/lit/sources/x.pdf", "notes/lit/inbox/x.pdf", ".venv/x",
+                "analysis/__pycache__/x.pyc", "state/.sessions/x.json",
                 "state/checks/2026-11-30-move/macros.tsv"):
         assert ignored(p, rel), rel
+
+
+def test_a_new_project_has_what_the_library_needs(tmp_path, capsys):
+    """Source library spec §3: the ignore lines, and the line that merges two branches' rows."""
+    import source_library
+    import sources
+    p = cmd_new("demo", tmp_path, ["r"])
+    assert (p / "notes/lit/.gitattributes").read_text() == source_library.ATTRIBUTES + "\n"
+    f = write(tmp_path / "law.html", "<html><body>" + "The act on widgets in small towns. " * 30 + "</body></html>")
+    assert sources.main(["add", str(f), "--name", "act", "--project", str(p)]) == 0
+    status = subprocess.run(["git", "-C", str(p), "status", "--porcelain", "-uall"], capture_output=True, text=True)
+    assert status.stdout == "?? notes/lit/sources.csv\n"
 
 
 def test_failed_scaffold_leaves_nothing(tmp_path, monkeypatch):

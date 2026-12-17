@@ -25,6 +25,17 @@ def test_memos_and_searches_excluded(tmp_path, capsys):
     assert "clean" in capsys.readouterr().out
 
 
+def test_the_librarys_files_are_excluded(tmp_path, capsys):
+    """Source library spec §6: a source's words aren't the project's."""
+    p = proj(tmp_path)
+    (p / "paper" / "main.tex").write_text("other\n")
+    for name in ("sources/report.md", "pdfs/smith2019.tex", "inbox/needs_download.md"):
+        write(p / "notes" / "lit" / name, "The estimand is well defined here.\n")
+    assert main(["--project", str(p), "estimand is well defined"]) == 0
+    write(p / "notes" / "lit" / "map.md", "The estimand is well defined here.\n")
+    assert main(["--project", str(p), "estimand is well defined"]) == 1
+
+
 def test_no_phrase_is_usage_error(tmp_path):
     assert main(["--project", str(proj(tmp_path))]) == 2
 

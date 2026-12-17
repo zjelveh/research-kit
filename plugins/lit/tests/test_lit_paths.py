@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[3]
 def test_the_plugin_and_the_marketplace():
     plugin = json.loads((REPO / "plugins" / "lit" / ".claude-plugin" / "plugin.json").read_text())
     kit = json.loads((REPO / "plugins" / "kit" / ".claude-plugin" / "plugin.json").read_text())
-    assert plugin["name"] == "lit" and plugin["version"] == lit_paths.version() == "0.5.0"
+    assert plugin["name"] == "lit" and plugin["version"] == lit_paths.version() == "0.6.0"
     assert plugin["license"] == "MIT AND Apache-2.0" and plugin["author"] == kit["author"]
     market = json.loads((REPO / ".claude-plugin" / "marketplace.json").read_text())
     entry = next(p for p in market["plugins"] if p["name"] == "lit")
@@ -42,7 +42,7 @@ def test_the_folders(monkeypatch, tmp_path, fn, var, xdg, fallback):
 def test_settings_default_when_there_is_no_file():
     assert lit_paths.settings() == {"contact_email": "", "library_proxy": "", "library_search": "",
                                     "user_agent_name": "research-kit-lit"}
-    assert lit_paths.user_agent() == "research-kit-lit/0.5.0"
+    assert lit_paths.user_agent() == "research-kit-lit/0.6.0"
 
 
 def test_the_template_is_written_once_and_reads_as_the_defaults():

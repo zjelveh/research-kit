@@ -5,6 +5,7 @@
 #   kit python [args]                  the kit's Python itself
 #   kit setup                          create the Python environment if needed, and the stable path
 #   kit session-start                  the SessionStart hook
+#   kit post-fetch                     the PostToolUse hook on WebFetch: stores the file it saved (source library spec §5)
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 plugin=${here%/bin}
@@ -81,6 +82,27 @@ session-start)
         exit 0
     fi
     exec "$py" "$plugin/scripts/session_start.py" ;;
+post-fetch)   # whatever happens here, the fetch goes on: always exit 0
+    if [ -t 0 ]; then input=; else input=$(tr -d '\000'); fi
+    # The folder the fetch ran in is the input's cwd alone, when it has one; the session's own project may be another
+    # (source library spec §5). A cwd with a backslash escape in its JSON is left to post_fetch.py to read.
+    cwd=$(printf '%s\n' "$input" | sed -n -E 's/.*"cwd"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -n 1)
+    case $cwd in
+        *\\*) here= ;;
+        ?*) if kit_project "$cwd"; then here=yes; else here=no; fi ;;
+        *) if kit_project "$PWD" || kit_project "${CLAUDE_PROJECT_DIR:-/}"; then here=yes; else here=no; fi ;;
+    esac
+    [ "$here" = no ] && exit 0
+    if env_ok; then
+        printf '%s\n' "$input" | "$py" "$plugin/scripts/post_fetch.py" && exit 0
+        msg="research-kit: its WebFetch hook failed, so a fetched file may not be stored"
+    elif [ "$here" = yes ] && case $input in *webfetch-*) true ;; *) false ;; esac; then
+        msg="research-kit: the fetched file is not stored: the kit's Python environment is missing; run kit setup"
+    else
+        exit 0
+    fi
+    printf '{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "%s"}}\n' "$msg"
+    exit 0 ;;
 which|customize|where)
     need_env
     exec "$py" "$plugin/scripts/personal.py" "$cmd" "$@" ;;
@@ -93,6 +115,6 @@ python)
     need_env
     exec "$py" "$plugin/scripts/$cmd" "$@" ;;
 *)
-    echo "usage: kit setup | session-start | which|customize <item> [name] | where | python [args] | <script>.py [args]" >&2
+    echo "usage: kit setup | session-start | post-fetch | which|customize <item> [name] | where | python [args] | <script>.py [args]" >&2
     exit 2 ;;
 esac

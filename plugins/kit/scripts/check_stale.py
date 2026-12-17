@@ -4,8 +4,9 @@
 Whitespace-insensitive, so a phrase wrapped across .tex lines is still found.
 Scans the paper's manuscript (the files lint.paper.globs match, what they \\input, the .bib files they name, and the
 .tex and .bib files directly beside them, such as a title page), the reports `reports:` matches and their
-provenance files, slides/ and notes/, excluding notes/memos/ and notes/lit/searches/. Frozen copies in other folders
-of the clone are skipped.
+provenance files, slides/ and notes/, excluding notes/memos/, notes/lit/searches/ and the library of sources
+(notes/lit/pdfs/, sources/ and inbox/: other people's words, and the download list). Frozen copies in other folders of the clone are
+skipped.
 Exit: 0 all clean, 1 something still present, 2 usage or config error.
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ from check_bib import manuscript  # noqa: E402
 from kitlib import KitError, load_config, provenance_file, report_files  # noqa: E402
 
 EXTS = {".tex", ".md", ".bib"}
-EXCLUDE = ("notes/memos/", "notes/lit/searches/")
+EXCLUDE = ("notes/memos/", "notes/lit/searches/", "notes/lit/sources/", "notes/lit/pdfs/", "notes/lit/inbox/")
 
 
 def norm(s: str) -> str:

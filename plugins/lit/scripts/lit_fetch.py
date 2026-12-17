@@ -5,10 +5,10 @@
 4. arXiv;
 5. up to 3 landing pages: the records' URLs, then OpenAlex's open-access landing pages (neither the indexes' own
    record pages nor doi.org), then doi.org, each read for its citation_pdf_url, else up to 3 .pdf links on its host.
-Every try is logged; a file that fails the identity check is deleted. Europe PMC isn't tried. Each (paper, URL) is
-asked once a command, and one a past run answered for good (paywalled, not-found, wrong-paper) isn't asked again.
-Crossref's updated-by is read for every selected paper with a DOI (retractions). Only index records' ids are used: a
-known.csv row's or an agent's may be wrong. A deferral of a lookup lets the downloads go on; the command is then
+Every try is logged; a file that fails the identity check goes to pdfs/rejected/. Europe PMC isn't tried. Each (paper,
+URL) is asked once a command, and one a past run answered for good (paywalled, not-found, wrong-paper) isn't asked
+again. Crossref's updated-by is read for every selected paper with a DOI (retractions). Only index records' ids are
+used: a known.csv row's or an agent's may be wrong. A deferral of a lookup lets the downloads go on; the command is then
 queued."""
 from __future__ import annotations
 

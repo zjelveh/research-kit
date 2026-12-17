@@ -82,11 +82,15 @@ def run_on(run: Path, name: str, work, *, network: bool = True) -> int:
 
 
 def cmd_init(args: list[str]) -> int:
+    import lit_paths
     import lit_plan
     a = _parse("init", args)
     lit_plan.init_run(a.run)
     code = run_on(a.run, "init", lambda store, client: None, network=False)
     print(f"lit: run folder ready at {a.run}; write plan.md and known.csv, and get the plan approved")
+    if lit_paths.temporary(a.run):
+        print(f"lit: warning: {a.run} is in a temporary folder: the run and its PDFs can be erased at a restart or a "
+              "cleanup; make it in the project instead (notes/lit/searches/)", file=sys.stderr)
     return code
 
 

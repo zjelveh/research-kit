@@ -62,7 +62,7 @@ Then, in Claude Code, run `/kit:new-project <name>`. The first time, it sets up 
 | `/kit:checkpoint [quick\|full]` | Updates `CURRENT_STATE.md` at the end of a session or before a compaction |
 | `/kit:learn` | Saves a correction that should hold from now on |
 | `/kit:notes` | Records research questions, ideas, conjectures, dated memos and notation |
-| `/kit:lit` | Keeps the literature map, verified `.bib` entries and saved searches; `check_bib.py --lookup` checks cited entries against OpenAlex and arXiv (and Crossref, for a DOI OpenAlex answers with another DOI's record) |
+| `/kit:lit` | Keeps the literature map, verified `.bib` entries, saved searches and a library with a copy of every source; `check_bib.py --lookup` checks cited entries against OpenAlex and arXiv (and Crossref, for a DOI OpenAlex answers with another DOI's record) |
 | `/kit:numbers` | Generated number macros, and the number and table checks |
 | `/kit:code` | Writes analysis code that calls the library and takes its values from the parameter files; answers quick questions with dated explore scripts |
 | `/kit:figures` | Designs a figure with Munzner's idioms, or critiques one |

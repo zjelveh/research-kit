@@ -302,7 +302,7 @@ def unrecorded(scr, wid: str) -> str:
 
 
 def refuse(store, wid: str) -> None:
-    """The user says that a paper's file is another document: it's deleted, and the paper goes back to retrieval."""
+    """The user says that a paper's file is another document: it's set aside, and the paper goes back to retrieval."""
     import lit_inbox
     lit_inbox.confirm(store, wid, "no")
 

@@ -1,5 +1,5 @@
 {
-  "description": "research-kit SessionStart context (spec §5.1); silent outside kit projects (shareable-kit spec §3).",
+  "description": "research-kit SessionStart context (spec §5.1), and a file that WebFetch saved stored in the project's library (source library spec §5); silent outside kit projects (shareable-kit spec §3).",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,18 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kit\" session-start",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kit\" post-fetch",
             "timeout": 30
           }
         ]

@@ -58,6 +58,14 @@ def test_the_retrieve_skill():
     assert not any(p in text for p in PRIVATE)
 
 
+def test_the_skills_say_that_refused_files_are_kept_and_how_a_no_is_undone():
+    for name in ("retrieve", "screen"):
+        text = (RETRIEVE.parent / name / "SKILL.md").read_text().replace('"${CLAUDE_PLUGIN_ROOT}/bin/lit"', "lit")
+        assert "lit inbox <run> <run>/pdfs/rejected --apply --as <file.pdf>=<W>" in text and "deletes the PDF" not in text
+    assert "Never in a temporary folder" in (SKILL / "SKILL.md").read_text()
+    assert "pdfs/rejected/" in (RETRIEVE.parents[1] / "KNOWN-ISSUES.md").read_text()
+
+
 def test_the_find_copy_brief():
     brief = (RETRIEVE / "find-copy-brief.md").read_text()
     for part in ('{"paper"', '"url"', '"note"', '"status"', "found|nothing|not-searched", '"searches_used"',

@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import tomllib
 import urllib.parse
 from pathlib import Path
@@ -34,6 +35,9 @@ library_search = ""
 # The user agent's name; lit adds its version. No address goes in it.
 user_agent_name = "research-kit-lit"
 '''
+
+
+TEMPORARY = ("/tmp", "/var/tmp", "/dev/shm")              # emptied at a restart, or by a cleanup
 
 
 class LitError(Exception):
@@ -67,6 +71,16 @@ def cache_dir() -> Path:
 
 def state_dir() -> Path:
     return env_dir("LIT_STATE_DIR", "XDG_STATE_HOME", Path.home() / ".local" / "state")
+
+
+def temporary(path: Path) -> bool:
+    """Whether a path, its symlinks followed, is in a folder that the system empties: the usual ones, its own (TMPDIR),
+    and Claude Code's own folder for its scratchpads (claude-<uid>) under CLAUDE_CODE_TMPDIR, when that moves them."""
+    path = Path(path).resolve()
+    moved = os.environ.get("CLAUDE_CODE_TMPDIR")
+    claude = [Path(moved).expanduser() / f"claude-{os.getuid()}"] if moved else []
+    return any(path.is_relative_to(Path(root).expanduser().resolve())
+               for root in (*TEMPORARY, tempfile.gettempdir(), *claude))
 
 
 def version() -> str:

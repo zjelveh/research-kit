@@ -12,7 +12,7 @@ This page lists what the kit and lit need, how to set up lit, how to change a pr
 | TeX with `latexmk` | Building the paper and the talks |
 | An Overleaf project with Git access (Overleaf menu, Git) | The paper |
 | Optional: the [Codex CLI](https://github.com/openai/codex), signed in | `/kit:review` |
-| Optional: poppler (`pdftotext`, `pdftoppm`): `apt install poppler-utils`, or `brew install poppler` | lit's retrieval (`/lit:retrieve`) and full-text screening (`/lit:screen`) |
+| Optional: poppler (`pdftotext`, `pdftoppm`, `pdfinfo`): `apt install poppler-utils`, or `brew install poppler` | lit's retrieval (`/lit:retrieve`) and full-text screening (`/lit:screen`); the kit's check that a stored PDF is the reference |
 | Optional: a free [OpenAlex API key](https://help.openalex.org/api/authentication/), set as `OPENALEX_API_KEY` in your shell | The reference lookup on a long bibliography, and lit's searches |
 
 Without an OpenAlex key, OpenAlex gives a small daily budget shared by everyone on your network. The lookup stops when the budget runs out.
@@ -24,7 +24,7 @@ The kit is tested on Linux. Windows is not supported.
 The three install commands are on the [front page](../README.md#install-and-quick-start). They add the marketplace, then install `kit@research-kit` and `lit@research-kit`.
 
 - The `/kit:` skills are available in every project.
-- The session-start hook runs only in kit projects (folders with `.claude/research.yml`). Everywhere else it is silent.
+- The kit's two hooks, at session start and after a web fetch, run only in kit projects (folders with `.claude/research.yml`). Everywhere else they are silent.
 - lit's skills are available where lit is enabled. The kit's project template enables lit.
 - The kit's reference lookup needs lit installed. lit need not be enabled for the lookup.
 

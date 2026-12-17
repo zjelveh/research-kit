@@ -203,7 +203,7 @@ def test_a_wrong_document_whose_file_lit_never_logged_is_named_and_the_rest_reco
     fill(run, {"W0001": "wrong-document", "W0002": "include"})
     assert lit("screen", run, "apply") == 0
     err = capsys.readouterr().err
-    assert "(W0001): W0001: calls.jsonl doesn't say how its file came, so lit doesn't delete it" in err and "--as" not in err
+    assert "(W0001): W0001: calls.jsonl doesn't say how its file came, so lit leaves it alone" in err and "--as" not in err
     assert mine(run) == [("W0002", "include", "", "")] and (run / "pdfs" / "W0001.pdf").exists()
     assert decide(run, "wrong-document", "W0003", "W0001") == 2 and (run / "pdfs" / "W0003.pdf").exists()     # none of them
 

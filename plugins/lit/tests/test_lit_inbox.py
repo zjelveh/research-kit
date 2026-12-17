@@ -158,7 +158,7 @@ def test_another_folder_and_a_missing_one(run, tmp_path, capsys):
     assert lit_cli.main(["inbox", str(run)]) == 0 and (run / "inbox").is_dir()
 
 
-def test_confirm_no_deletes_the_file_and_the_earlier_copy_can_be_filed_again(run, capsys):
+def test_confirm_no_takes_the_file_out_and_the_earlier_copy_can_be_filed_again(run, capsys):
     put(run, "good.pdf", GOOD)
     assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
     put(run, "scan.pdf", pdf_bytes([]))
@@ -489,7 +489,7 @@ def test_a_filing_stopped_before_its_retrieval_and_then_merged_is_adopted_by_the
 def test_a_confirm_stopped_part_way_is_finished_by_the_next_command(run, monkeypatch, answer):
     put(run, "scan.pdf", pdf_bytes([]))
     assert lit_cli.main(["inbox", str(run), "--apply", "--as", "scan.pdf=W0001"]) == 0
-    if answer == "no":                                                  # the PDF deleted, its page image not yet
+    if answer == "no":                                                  # the PDF set aside, its page image still there
         restore = stop_at(monkeypatch, Path, "unlink", when=lambda self, **k: self.name == "W0001-p1.png")
     else:
         restore = stop_at(monkeypatch, lit_store.Store, "set_retrieval")
@@ -582,7 +582,7 @@ def test_a_merge_by_a_command_that_doesnt_recover_moves_a_stopped_links_files_fi
 
 @pytest.mark.parametrize("case", ["same-url", "older-line"])
 def test_a_stopped_no_is_never_applied_to_a_file_a_merge_brought_in(run, monkeypatch, case):
-    """A confirm no stops after deleting W0001's PDF; a merge by a command that doesn't recover then moves W0002's
+    """A confirm no stops after setting W0001's PDF aside; a merge by a command that doesn't recover then moves W0002's
     file into the empty W0001.pdf. same-url: both came from one URL, so only the confirmed file's sha256 tells them
     apart. older-line: the confirm line has no sha256 of its file, so the line that brought the file must share its
     request."""

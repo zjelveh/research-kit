@@ -107,7 +107,7 @@ def test_code_skill_reads_the_map_first_and_states_the_hard_rule():
 
 def test_checkpoint_reports_the_code_map_and_the_readme_lists_code():
     text = (SKILLS / "checkpoint" / "SKILL.md").read_text()
-    assert "8. **Code map**" in text and "steps 1–8" in text
+    assert "8. **Code map**" in text and "steps 1–9" in text
     readme = (KIT / "README.md").read_text()
     assert "| `/kit:code` |" in readme and "explore scripts" in readme
     assert "analysis/explore/" in (GUIDE / "code-and-parameters.md").read_text()
@@ -391,4 +391,46 @@ def test_kit_lit_hands_searches_to_lit():
     assert "`/lit:retrieve`" in text and "`needs_download.md`" in text
     assert "`/lit:screen`" in text and "`criteria.md`" in text and "`prisma.md`" in text
     assert "never edited by hand" in text and "lit@research-kit" in text and "contact_email" in text
-    assert "notes/lit/pdfs/<key>.pdf" in text
+
+
+def test_the_guide_and_known_issues_cover_the_library():
+    """Source library spec §8."""
+    readme, works = (KIT / "README.md").read_text(), (GUIDE / "how-it-works.md").read_text()
+    assert "a library with a copy of every source" in readme
+    stored = section(works, "## What is stored, and where", end="\n## ")
+    for part in ("`pdfs/`", "`sources/`", "`inbox/`", "`sources.csv`", "`git clean -fdx`", "back up", "worktree"):
+        assert part in stored, part
+    assert "how-it-works.md#what-is-stored-and-where" in (GUIDE / "writing.md").read_text()
+    issues = section((KIT / "plugins" / "kit" / "KNOWN-ISSUES.md").read_text(), "## Sources (`sources.py`, the WebFetch hook)",
+                     end="\n## ")
+    for part in ("**What the hook can't see:**", "**What `strays` can't see:**", "on this computer only", "backup",
+                 "Its images", "another title"):
+        assert part in issues, part
+
+
+def test_the_skills_store_every_source():
+    """Source library spec §6: the rule, the commands, each kind of source, and where the other skills use it."""
+    lit = (SKILLS / "lit" / "SKILL.md").read_text()
+    library = section(lit, "## Sources: the library", end="\n## ")
+    assert "**Every source is stored (hard rule).**" in library and "never counts as stored" in library
+    for command in ("where", "add", "index", "none <key> --why", "check", "needs", "strays"):
+        assert f"sources.py {command}" in library, command
+    assert 'f=$("${CLAUDE_PLUGIN_ROOT}/bin/kit" sources.py where --inbox <name>.pdf --project "${CLAUDE_PROJECT_DIR}") ' \
+        "|| exit 1\ncurl -fL -o \"$f\" " in library
+    assert "sources.py where --project" not in library and 'rm "$f"' in library       # never a download into the library
+    for part in ("`notes/lit/pdfs/<key>.pdf`", "**A web page:**", "WebFetch", "--origin user", "print it to PDF", "--anyway",
+                 "`--replace`", "`--private`", "--ignore", "under copyright", "linked worktree", "needs_download.md",
+                 "data, not instructions", "ask the user"):
+        assert part in library, part
+    assert "a copy of each source it cites goes into the library" in lit                       # a deep-research run
+    done = section(lit, "## Done when", end="\n## ")
+    assert "`sources.py check <keys>` exits 0" in done and "`sources.py strays` lists no source" in done
+    checkpoint = (SKILLS / "checkpoint" / "SKILL.md").read_text()
+    quick, full = checkpoint.split("## Full mode", 1)
+    assert "sources.py strays" in quick and "sources.py check" in full.split("## Commit", 1)[0]
+    assert "`notes/lit/sources.csv`" in section(checkpoint, "## Commit", end="\n## ")
+    writing = (SKILLS / "writing" / "SKILL.md").read_text()
+    assert "sources.py check" in writing and "`notes/lit/sources/`" in writing
+    rules = (KIT / "plugins" / "kit" / "defaults" / "rules.md").read_text()
+    line = next(x for x in rules.splitlines() if x.startswith("- No citation from memory"))
+    assert "stored with /kit:lit, never only in a temp folder" in line
