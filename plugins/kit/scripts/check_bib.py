@@ -29,7 +29,9 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib import KitError, find_lit, load_config  # noqa: E402
 
-CITE_RE = re.compile(r"\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^\]]*\])*\{([^}]*)\}")
+CITE_RE = re.compile(r"\\((?:[A-Za-z]*cite|Cite)[A-Za-z]*)\*?(?:\[[^\]]*\])*\{([^}]*)\}")  # not \DeclareAutoCiteCommand
+NOT_CITATIONS = {"setcitestyle", "citestyle", "citetext"}  # style options, and natbib's free text around citations
+NOT_IN_KEYS = set("#={}")                       # a macro's argument (#1) or an option is no key
 ENTRY_RE = re.compile(r"@(\w+)\s*[{(]\s*([^,\s]+)\s*,")       # @type{key, ...} and @type(key, ...)
 FIELD_RE = re.compile(r"(?:^|[\s,])(?:doi|url)\s*=", re.IGNORECASE)
 NON_ENTRIES = {"comment", "string", "preamble"}
@@ -175,17 +177,29 @@ def walk(repo: Path, roots: list[Path], defs: dict[Path, dict[str, str]],
                       list(bibs))
 
 
+def cite_lists(text: str):
+    """Each citation command's key list, as stripped items. The braces of a style setting (\\setcitestyle), of free
+    text (\\citetext), or that hold another command are searched for the citations inside them."""
+    pos = 0
+    while m := CITE_RE.search(text, pos):
+        if m.group(1) in NOT_CITATIONS or "\\" in m.group(2):
+            pos = m.start(2)
+            continue
+        yield [k.strip() for k in m.group(2).split(",") if k.strip()]
+        pos = m.end()
+
+
 def cited_keys(files: list[Path]) -> set[str]:
     keys = set()
     for tex in files:
-        for m in CITE_RE.finditer(read(tex)):
-            keys.update(k.strip() for k in m.group(1).split(",") if k.strip() and k.strip() != "*")
+        for items in cite_lists(read(tex)):
+            keys.update(k for k in items if k != "*" and not NOT_IN_KEYS & set(k))
     return keys
 
 
 def cites_everything(files: list[Path]) -> bool:
     """\\nocite{*}: every entry of the .bib is cited."""
-    return any("*" in (k.strip() for k in m.group(1).split(",")) for tex in files for m in CITE_RE.finditer(read(tex)))
+    return any("*" in items for tex in files for items in cite_lists(read(tex)))
 
 
 def bib_entries(bibs: list[Path]) -> dict[str, bool]:

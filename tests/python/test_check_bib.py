@@ -1,5 +1,5 @@
 from build_fixture import minimal_project, write
-from check_bib import main
+from check_bib import cited_keys, main
 
 BIB = """@article{smith2020,
   title = {A},
@@ -50,6 +50,34 @@ def test_commented_out_citation_ignored(tmp_path):
 def test_nocite_star_ignored(tmp_path):
     p = proj(tmp_path, "\\nocite{*} \\cite{smith2020}")
     assert main(["--project", str(p)]) == 0
+
+
+def write_tex(tmp_path, tex):
+    f = tmp_path / "x.tex"
+    f.write_text(tex)
+    return f
+
+
+def test_style_settings_and_macro_arguments_are_not_cited_keys(tmp_path, capsys):
+    tex = ("\\setcitestyle{aysep={;},yysep={,}}\n\\citestyle{aa}\n"
+           "\\newcommand{\\mycite}[1]{\\citep{#1}}\n\\citep[see][p. 3]{smith2020}")
+    p = proj(tmp_path, tex)
+    assert cited_keys([p / "paper" / "main.tex"]) == {"smith2020"}
+    assert main(["--project", str(p)]) == 0
+    out = capsys.readouterr().out
+    assert "aysep" not in out and "#1" not in out and "aa" not in out.split()
+
+
+def test_keys_inside_free_text_and_odd_key_characters_are_still_read(tmp_path):
+    tex = ("\\citetext{see \\citealp{jones2021}, ch.~2} \\citetext{pers.comm.} \\Citet{lee2019} "
+           "\\cite{a:b-c_d.e/f+g} \\DeclareAutoCiteCommand{footnote}[f]{\\footcite}{\\footcites}")
+    assert cited_keys([write_tex(tmp_path, tex)]) == {"jones2021", "lee2019", "a:b-c_d.e/f+g"}
+
+
+def test_a_missing_comma_between_keys_is_still_reported(tmp_path, capsys):
+    p = proj(tmp_path, "\\cite{smith2020 ghost2021}")
+    assert main(["--project", str(p)]) == 1
+    assert "smith2020 ghost2021" in capsys.readouterr().out
 
 
 def test_one_line_entry_doi_detected(tmp_path, capsys):

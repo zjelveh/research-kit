@@ -19,6 +19,10 @@ SCAN_MAX = 200                  # characters in a PDF's first pages under which 
 HTML_READ = 8 * 1024 * 1024     # the most of a web page that is read
 TIMEOUT_S = 60
 EXTENSION = {"pdf": "pdf", "epub": "epub", "html": "html"}     # the others keep their own
+WORD_ZIP, WORD_OLE = ("docx", "docm", "dotx", "dotm"), ("doc", "dot")    # else a Word file is stored as .docx
+SUBTITLE = re.compile(r"[:?!]|\s-{1,3}\s|---|\s\u2013\s|\u2014")   # where a title meets its subtitle, TeX dashes too
+NEAR = 300                      # letters from the end of a title's part to the start of the next, on a page
+PART_MIN = 10                   # letters in each part, for parts set apart to stand for a title (not "Policing: A Review")
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".tif", ".tiff", ".bmp")
 PAGES = (".html", ".htm", ".xhtml")
 ERROR_PHRASE = re.compile(
@@ -95,9 +99,15 @@ def kind(path: Path) -> str:
 
 
 def extension(path: Path, what: str) -> str:
-    """The extension a stored file gets, with its dot: its kind's, else its own (letters and digits only)."""
+    """The extension a stored file gets, with its dot: its kind's, else its own (letters and digits only). A Word file
+    keeps its own when that is a Word extension of its format (zip or the older OLE), else it gets .docx."""
     own = re.sub(r"[^a-z0-9]", "", path.suffix.lower())[:8]
-    ext = EXTENSION.get(what, own or ("docx" if what == "word" else ""))
+    if what == "word":
+        with path.open("rb") as fh:
+            zipped = fh.read(4) == b"PK\x03\x04"
+        ext = own if own in (WORD_ZIP if zipped else WORD_OLE) else "docx"
+    else:
+        ext = EXTENSION.get(what, own)
     return f".{ext}" if ext else ""
 
 
@@ -181,12 +191,28 @@ def title_check(path: Path, title: str) -> tuple[bool | None, str]:
         return None, f"{LOOK} (the .bib entry has no title)"
     if not have("pdftotext"):
         return None, f"{LOOK} (poppler isn't installed)"
-    text = letters(_run("pdftotext", "-q", "-enc", "UTF-8", "-l", "3", str(path.resolve()), "-") or "")
-    if letters(title) in text:
+    raw = _run("pdftotext", "-q", "-enc", "UTF-8", "-l", "3", str(path.resolve()), "-") or ""
+    text = letters(raw)
+    parts = [x for x in map(letters, SUBTITLE.split(title)) if x]
+    if letters(title) in text or len(parts) > 1 and min(map(len, parts)) >= PART_MIN and set_apart(raw, parts):
         return True, ""
     if len(text) < SCAN_MAX:
         return None, f"{LOOK} (no text in its first 3 pages: a scan?)"
-    return False, f'the title in the .bib, "{title}", is nowhere in its first 3 pages'
+    return False, f'the title in the .bib, "{title}", isn\'t in its first 3 pages as one piece'
+
+
+def set_apart(raw: str, parts: list[str]) -> bool:
+    """Whether a page sets a title's parts apart (a journal's header between title and subtitle): the parts in order,
+    each starting a line of the text, each within NEAR letters of the end of the one before."""
+    flat, starts = "", []
+    for line in raw.splitlines():
+        if line := letters(line):
+            starts.append(len(flat))
+            flat += line
+    def fits(i: int, lo: int, hi: int) -> bool:     # part i starts a line in [lo, hi], and the rest fit after it
+        return i == len(parts) or any(fits(i + 1, s + len(parts[i]), s + len(parts[i]) + NEAR)
+                                      for s in starts if lo <= s <= hi and flat.startswith(parts[i], s))
+    return fits(0, 0, len(flat))
 
 
 def refusal(path: Path, what: str) -> str:

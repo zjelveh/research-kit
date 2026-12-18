@@ -298,7 +298,7 @@ def test_a_pdf_without_the_references_title_is_refused(p, tmp_path, capsys):
     f = put(tmp_path / "wrong.pdf", GIZMOS)
     assert run(p, "add", f, "--key", "smith2019") == 1
     err = capsys.readouterr().err
-    assert '"Widgets in Small Towns: A Field Study", is nowhere in its first 3 pages' in err and names(p) == []
+    assert '"Widgets in Small Towns: A Field Study", isn\'t in its first 3 pages as one piece' in err and names(p) == []
     assert run(p, "add", f, "--key", "smith2019", "--anyway") == 0
 
 
@@ -306,6 +306,60 @@ def test_a_pdf_without_the_references_title_is_refused(p, tmp_path, capsys):
 def test_a_scan_is_stored_with_a_line_to_look_at_it(p, tmp_path, capsys):
     assert run(p, "add", put(tmp_path / "s.pdf", pdf(scan=True)), "--key", "smith2019") == 0
     assert "not checked: look at its first page (no text in its first 3 pages: a scan?)" in capsys.readouterr().out
+
+
+@needs_poppler
+def test_a_title_and_subtitle_set_apart_on_the_page_pass_the_check(p, tmp_path, capsys):
+    apart = pdf("Widgets in Small Towns", "Journal of Field Notes, Volume 3", "A Field Study", "Jane Smith")
+    assert run(p, "add", put(tmp_path / "apart.pdf", apart), "--key", "smith2019") == 0
+    half = pdf("Widgets in Small Towns", "Jane Smith")
+    assert run(p, "add", put(tmp_path / "half.pdf", half), "--key", "smith2019", "--replace") == 1
+    assert "isn't in its first 3 pages as one piece" in capsys.readouterr().err
+
+
+def test_a_word_file_saved_under_another_extension_is_stored_as_docx(p, tmp_path):
+    import io, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", "<w:document/>")
+    assert run(p, "add", put(tmp_path / "download.bin", buf.getvalue()), "--name", "widget-ledger") == 0
+    assert "sources/widget-ledger.docx" in names(p)
+    ole = put(tmp_path / "old.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600)
+    assert source_files.extension(ole, source_files.kind(ole)) == ".doc"
+    zipped_doc = put(tmp_path / "new.doc", buf.getvalue())
+    assert source_files.extension(zipped_doc, "word") == ".docx"
+    assert source_files.extension(put(tmp_path / "m.docm", buf.getvalue()), "word") == ".docm"
+
+
+@needs_poppler
+@pytest.mark.parametrize("title", ["Do Widgets Matter? Evidence from Towns", "Do Widgets Matter -- Evidence from Towns",
+                                   "Do Widgets Matter---Evidence from Towns"])
+def test_a_subtitle_after_a_question_mark_or_a_tex_dash_is_split(tmp_path, title):
+    f = put(tmp_path / "q.pdf", pdf("Do Widgets Matter", "Town Studies 12 (2020) 1-20", "Evidence from Towns"))
+    assert source_files.title_check(f, title)[0] is True
+
+
+@needs_poppler
+def test_title_parts_in_body_sentences_dont_pass(tmp_path):
+    f = put(tmp_path / "body.pdf", pdf("Gizmos of the Rural North", "We study widgets in small towns and report",
+                                       "what a field study of them finds."))
+    assert source_files.title_check(f, "Widgets in Small Towns: A Field Study")[0] is False
+    short = put(tmp_path / "short.pdf", pdf("Gizmos of the Rural North", "Policing small towns is hard.",
+                                            "A review of gizmos follows."))
+    assert source_files.title_check(short, "Policing: A Review")[0] is False
+    rev = put(tmp_path / "rev.pdf", pdf("Evidence from Towns", "Town Studies 12 (2020) 1-20", "Do Widgets Matter"))
+    assert source_files.title_check(rev, "Do Widgets Matter: Evidence from Towns")[0] is False
+    far = put(tmp_path / "far.pdf", pdf("Do Widgets Matter", *["Town Studies twelve, two thousand and twenty"] * 9,
+                                        "Evidence from Towns"))
+    assert source_files.title_check(far, "Do Widgets Matter: Evidence from Towns")[0] is False
+
+
+@needs_poppler
+def test_a_running_head_with_the_short_title_doesnt_hide_the_real_one(tmp_path):
+    f = put(tmp_path / "head.pdf", pdf("Do Widgets Matter", *["filler line of the cover sheet text"] * 12,
+                                       "Do Widgets Matter", "Town Studies 12 (2020) 1-20", "Evidence from Towns"))
+    assert source_files.title_check(f, "Do Widgets Matter: Evidence from Towns")[0] is True
 
 
 def test_without_poppler_the_title_is_not_checked(p, tmp_path, capsys, monkeypatch):
