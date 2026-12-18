@@ -13,7 +13,7 @@ The rules and the writing voice the kit ships are defaults. The writing voice is
 
 | Item | What it sets | Command |
 |---|---|---|
-| `rules` | The rules loaded at every session start (at most 1,536 bytes) | `kit customize rules` |
+| `rules` | The rules loaded at every session start in a kit project (at most 1,536 bytes) | `kit customize rules` |
 | `writing-voice` | An example voice for prose and slide text, with its pre-send checks, to replace with your own | `kit customize writing-voice` |
 | `writing-patterns` | How paragraphs and sections are built: results in words against the baseline, a synthesis after a series, the usual section sequence | `kit customize writing-patterns` |
 | `slides-style` | The slide conventions on top of the kit's fixed slide rules | `kit customize slides-style` |
@@ -49,3 +49,5 @@ An `XDG_` variable moves a folder; the plugin's own variable sets it directly.
 ## Lessons in your personal folder
 
 `/kit:learn` edits these personal files for you. If the personal folder is a git repository, `/kit:learn` commits each change.
+
+A lesson about how Claude works with you in every project, kit or not, goes in Claude Code's own `~/.claude/CLAUDE.md` instead (under `CLAUDE_CONFIG_DIR` when that is set). Claude Code loads that file in every session; the kit's rules load only in kit projects. `/kit:learn` keeps a lesson in one of the two, and it doesn't commit that file.

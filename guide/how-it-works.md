@@ -121,7 +121,8 @@ Every document that the paper cites or relies on has a copy in the project, whet
 
 When you correct Claude and want the correction kept, `/kit:learn` saves it in one place:
 
-- your rules;
+- Claude Code's own `~/.claude/CLAUDE.md`, for how Claude works with you in every project, kit or not;
+- your rules, for every kit project;
 - your voice or writing patterns;
 - your slide or figure style;
 - a venue file;

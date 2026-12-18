@@ -434,3 +434,13 @@ def test_the_skills_store_every_source():
     rules = (KIT / "plugins" / "kit" / "defaults" / "rules.md").read_text()
     line = next(x for x in rules.splitlines() if x.startswith("- No citation from memory"))
     assert "stored with /kit:lit, never only in a temp folder" in line
+
+
+def test_learn_routes_every_project_lessons_to_the_user_file_and_keeps_one_copy():
+    learn = (SKILLS / "learn" / "SKILL.md").read_text()
+    assert 'echo "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md"' in learn
+    assert "never both" in learn
+    assert "It is not committed." in learn
+    assert "the test is scope" in learn
+    assert "imports with `@path`" in learn
+    assert "not also in the other" in learn
