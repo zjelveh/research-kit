@@ -74,6 +74,30 @@ def test_setup_keeps_a_working_environment_and_makes_the_stable_path(tmp_path):
     assert link.resolve() == PLUGIN_ROOT.resolve()
 
 
+def test_setup_from_a_worktree_leaves_a_working_stable_path_and_says_so(tmp_path, monkeypatch, capsys):
+    import stable_path
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    write(tmp_path / "wt" / ".git", f"gitdir: {main}/.git/worktrees/wt\n")
+    plugin = tmp_path / "wt" / "plugins" / "kit"
+    write(plugin / "bin" / "kit", "#!/bin/sh\n")
+    link = data_dir() / "plugin"
+    monkeypatch.setattr(stable_path, "PLUGIN_ROOT", plugin)
+    assert stable_path.main() == 0
+    assert Path(os.readlink(link)) == PLUGIN_ROOT
+    assert capsys.readouterr().out == (
+        f"research-kit: environment ready; stable path {link} left at {PLUGIN_ROOT}; this plugin ({plugin}) is in a "
+        "git worktree, so commands through the stable path run that copy\n")
+    link.unlink()                                           # no working copy there: setup links this one
+    assert stable_path.main() == 0
+    assert Path(os.readlink(link)) == plugin
+    assert capsys.readouterr().out == (
+        f"research-kit: environment ready; {link} -> {plugin}\nresearch-kit: this plugin is in a git worktree; before "
+        "removing the worktree, point the stable path at another copy with that copy's `bin/kit setup`\n")
+    link.unlink()
+    link.symlink_to(PLUGIN_ROOT)
+
+
 def test_setup_refuses_a_broken_environment(tmp_path):
     (tmp_path / "venv").mkdir()
     r = kit("setup", env={"KIT_VENV": str(tmp_path / "venv")})

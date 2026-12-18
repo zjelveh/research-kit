@@ -282,13 +282,51 @@ def stable_kit() -> Path:
     return data_dir() / "plugin" / "bin" / "kit"
 
 
-def link_stable(plugin: Path = PLUGIN_ROOT) -> None:
-    """Point the stable path at `plugin`, atomically, so every run in a session uses one plugin version."""
+def in_linked_worktree(path: Path) -> bool:
+    """Whether `path` is in a git linked worktree, told without running git: the first .git found walking up is a file
+    whose first line is `gitdir: <path>` (relative to that file's folder) with a `worktrees` part, as in
+    <common>/.git/worktrees/<name>. A .git folder, a submodule's .git file (<super>/.git/modules/...), no .git, or one
+    that can't be read: not a worktree."""
+    path = Path(path).resolve()
+    for folder in (path, *path.parents):
+        dot = folder / ".git"
+        try:
+            if dot.is_dir():
+                return False
+            if not dot.is_file():
+                continue
+            with dot.open(encoding="utf-8", errors="replace", newline="\n") as fh:
+                first = fh.readline().removesuffix("\n")   # as the lit hook's sh `read`: a \r or a space stays
+        except OSError:
+            return False
+        if not first.startswith("gitdir:"):
+            return False
+        gitdir = first.removeprefix("gitdir:").lstrip(" \t")
+        return bool(gitdir) and "worktrees" in (folder / gitdir).parts
+    return False
+
+
+def _has_kit(cand: Path) -> bool:
+    """Whether cand/bin/kit is a file; a folder that can't be read is not a working copy."""
+    try:
+        return (cand / "bin" / "kit").is_file()
+    except OSError:
+        return False
+
+
+def link_stable(plugin: Path = PLUGIN_ROOT) -> Path | None:
+    """Point the stable path at `plugin`, atomically, so every run in a session uses one plugin version. A plugin in a
+    git linked worktree leaves a link that already leads to a working copy (<link>/bin/kit is a file) alone, since the
+    worktree may be removed and every project's git hooks go through the link; the folder it leads to is returned. Else
+    None: the link now leads to `plugin`."""
     link = data_dir() / "plugin"
     if link.is_symlink() and Path(os.readlink(link)) == plugin:
-        return
+        return None
     if link.exists() and not link.is_symlink():
         raise KitError(f"{link} exists and is not a symlink; remove it")
+    if link.is_symlink() and _has_kit(link) and in_linked_worktree(plugin):
+        target = link.resolve()
+        return None if target == Path(plugin).resolve() else target
     link.parent.mkdir(parents=True, exist_ok=True)
     tmp = link.with_name(f".plugin.{os.getpid()}")
     with contextlib.suppress(FileNotFoundError):
@@ -300,6 +338,7 @@ def link_stable(plugin: Path = PLUGIN_ROOT) -> None:
         with contextlib.suppress(OSError):
             tmp.unlink()
         raise
+    return None
 
 
 def _version_key(name: str) -> tuple[int, ...] | None:

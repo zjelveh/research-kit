@@ -155,13 +155,50 @@ def scrub(text: str, found: list[str] | None = None) -> str:
     return SECRET_PARAM_RE.sub(r"\1[removed]", text)
 
 
-def link_fixed_path(plugin: Path = PLUGIN_ROOT) -> Path:
-    """Point <data>/plugin at `plugin`, atomically (the fixed path, lit spec §3)."""
+def in_linked_worktree(path: Path) -> bool:
+    """Whether `path` is in a git linked worktree, told without running git: the first .git found walking up is a file
+    whose first line is `gitdir: <path>` (relative to that file's folder) with a `worktrees` part, as in
+    <common>/.git/worktrees/<name>. A .git folder, a submodule's .git file (<super>/.git/modules/...), no .git, or one
+    that can't be read: not a worktree."""
+    path = Path(path).resolve()
+    for folder in (path, *path.parents):
+        dot = folder / ".git"
+        try:
+            if dot.is_dir():
+                return False
+            if not dot.is_file():
+                continue
+            with dot.open(encoding="utf-8", errors="replace", newline="\n") as fh:
+                first = fh.readline().removesuffix("\n")   # as the lit hook's sh `read`: a \r or a space stays
+        except OSError:
+            return False
+        if not first.startswith("gitdir:"):
+            return False
+        gitdir = first.removeprefix("gitdir:").lstrip(" \t")
+        return bool(gitdir) and "worktrees" in (folder / gitdir).parts
+    return False
+
+
+def _has_lit(cand: Path) -> bool:
+    """Whether cand/bin/lit is a file; a folder that can't be read is not a working copy."""
+    try:
+        return (cand / "bin" / "lit").is_file()
+    except OSError:
+        return False
+
+
+def link_fixed_path(plugin: Path = PLUGIN_ROOT) -> Path | None:
+    """Point <data>/plugin at `plugin`, atomically (the fixed path, lit spec §3). A copy in a git linked worktree leaves
+    a link that already leads to a working copy (<link>/bin/lit is a file) alone, since the worktree may be removed;
+    the folder it leads to is returned. Else None: the link now leads to `plugin`."""
     link = data_dir() / "plugin"
     if link.is_symlink() and Path(os.readlink(link)) == plugin:
-        return link
+        return None
     if link.exists() and not link.is_symlink():
         raise LitError(f"{link} exists and is not a symlink; remove it")
+    if link.is_symlink() and _has_lit(link) and in_linked_worktree(plugin):
+        target = link.resolve()
+        return None if target == Path(plugin).resolve() else target
     link.parent.mkdir(parents=True, exist_ok=True)
     tmp = link.with_name(f".plugin.{os.getpid()}")
     with contextlib.suppress(FileNotFoundError):
@@ -173,21 +210,27 @@ def link_fixed_path(plugin: Path = PLUGIN_ROOT) -> Path:
         with contextlib.suppress(OSError):
             tmp.unlink()
         raise
-    return link
+    return None
 
 
 def setup() -> int:
     """`lit setup`: the settings template (once), the fixed path, and whether poppler is there."""
     try:
         written = write_settings_template()
-        link = link_fixed_path()
+        kept = link_fixed_path(PLUGIN_ROOT)
     except (LitError, OSError) as e:
         print(f"lit setup: ERROR: {e}", file=sys.stderr)
         return 2
     where = config_dir() / "settings.toml"
     print(f"lit: settings template written to {where}; the user fills in contact_email, or leaves it empty"
           if written else f"lit: settings kept at {where}")
-    print(f"lit: {link} -> {PLUGIN_ROOT}")
+    link = data_dir() / "plugin"
+    print(f"lit: {link} -> {PLUGIN_ROOT}" if kept is None else
+          f"lit: {link} left at {kept}; this plugin ({PLUGIN_ROOT}) is in a git worktree, so commands through the "
+          "fixed path run that copy")
+    if kept is None and in_linked_worktree(PLUGIN_ROOT):
+        print("lit: this plugin is in a git worktree; before removing the worktree, point the fixed path at another "
+              "copy with that copy's `bin/lit setup`")
     if shutil.which("pdftotext") and shutil.which("pdftoppm"):
         print("lit: poppler (pdftotext, pdftoppm) found")
     else:

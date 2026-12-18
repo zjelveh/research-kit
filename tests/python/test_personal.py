@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,133 @@ def test_link_stable_is_atomic_and_refuses_a_real_folder(tmp_path):
         kitlib.link_stable()
     link.rmdir()
     link.symlink_to(PLUGIN_ROOT)                        # leave the fixture's state
+
+
+def plugin_copy(root):
+    """A working copy of the plugin: a folder with bin/kit."""
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "kit").write_text("#!/bin/sh\n")
+    return root
+
+
+def git_file(folder, gitdir):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ".git").write_text(f"gitdir: {gitdir}\n")
+
+
+def worktree_plugin(tmp_path):
+    """A plugin inside a git linked worktree: its .git file names <main>/.git/worktrees/wt."""
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    git_file(tmp_path / "wt", main / ".git" / "worktrees" / "wt")
+    return plugin_copy(tmp_path / "wt" / "plugins" / "kit")
+
+
+def no_git_above(path):
+    return not any(os.path.lexists(p / ".git") for p in path.parents)
+
+
+def test_a_linked_worktree_is_told_by_its_git_file(tmp_path):
+    assert kitlib.in_linked_worktree(worktree_plugin(tmp_path))
+    (tmp_path / "repo" / ".git").mkdir(parents=True)                            # a main checkout
+    assert not kitlib.in_linked_worktree(plugin_copy(tmp_path / "repo" / "plugins" / "kit"))
+    git_file(tmp_path / "rel", "../main/.git/worktrees/wt")                     # relative, to the .git's folder
+    assert kitlib.in_linked_worktree(plugin_copy(tmp_path / "rel" / "plugins" / "kit"))
+    git_file(tmp_path / "super" / "sub", "../.git/modules/sub")                 # a submodule
+    assert not kitlib.in_linked_worktree(plugin_copy(tmp_path / "super" / "sub" / "plugins" / "kit"))
+    (tmp_path / "odd").mkdir()
+    (tmp_path / "odd" / ".git").write_text("not a gitdir line\n")
+    assert not kitlib.in_linked_worktree(tmp_path / "odd")
+    (tmp_path / "wt" / "nested" / ".git").mkdir(parents=True)                   # the first .git above wins
+    assert not kitlib.in_linked_worktree(tmp_path / "wt" / "nested")
+    if no_git_above(tmp_path):
+        assert not kitlib.in_linked_worktree(plugin_copy(tmp_path / "loose"))
+
+
+@pytest.mark.parametrize("line,worktree", [("gitdir: {m}/.git/worktrees/wt\r\n", True), (" gitdir: {m}/.git/worktrees/wt\n", False),
+                                           ("gitdir: {m}/.git/worktrees\r\n", False), ("gitdir:\t{m}/.git/worktrees/wt", True),
+                                           ("gitdir: \n", False)])
+def test_a_git_files_line_is_read_as_the_lit_hook_reads_it(tmp_path, line, worktree):
+    root = tmp_path / ("worktrees" if line == "gitdir: \n" else "plain")  # an empty gitdir joins to the .git's folder
+    plugin = worktree_plugin(root)
+    (root / "wt" / ".git").write_bytes(line.format(m=root / "main").encode())
+    assert kitlib.in_linked_worktree(plugin) is worktree
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_a_git_file_that_cant_be_read_is_not_a_worktree(tmp_path):
+    plugin = worktree_plugin(tmp_path)
+    (tmp_path / "wt" / ".git").chmod(0)
+    try:
+        assert not kitlib.in_linked_worktree(plugin)
+    finally:
+        (tmp_path / "wt" / ".git").chmod(0o644)
+
+
+def test_a_worktree_plugin_leaves_a_link_to_a_working_copy_alone(tmp_path):
+    link = kitlib.data_dir() / "plugin"
+    plugin = worktree_plugin(tmp_path)
+    other = plugin_copy(tmp_path / "installed")
+    link.unlink()
+    link.symlink_to(other)
+    assert kitlib.link_stable(plugin) == other
+    assert Path(os.readlink(link)) == other
+    link.unlink()
+    link.symlink_to(PLUGIN_ROOT)
+
+
+def test_a_kept_link_is_told_by_the_folder_it_leads_to_and_one_to_this_copy_is_no_kept_link(tmp_path):
+    link = kitlib.data_dir() / "plugin"
+    plugin = worktree_plugin(tmp_path)
+    other = plugin_copy(tmp_path / "installed")
+    link.unlink()
+    link.symlink_to(os.path.relpath(other, link.parent))                    # relative to the link's folder
+    assert kitlib.link_stable(plugin) == other.resolve()
+    (tmp_path / "alias").symlink_to(tmp_path / "wt")                        # this copy, by another name
+    link.unlink()
+    link.symlink_to(tmp_path / "alias" / "plugins" / "kit")
+    assert kitlib.link_stable(plugin) is None
+    link.unlink()
+    link.symlink_to(PLUGIN_ROOT)
+
+
+@pytest.mark.parametrize("before", ["none", "dangling", "no launcher"])
+def test_a_worktree_plugin_repairs_a_link_that_leads_to_no_working_copy(tmp_path, before):
+    link = kitlib.data_dir() / "plugin"
+    plugin = worktree_plugin(tmp_path)
+    link.unlink()
+    if before == "dangling":
+        link.symlink_to(tmp_path / "removed-worktree")
+    elif before == "no launcher":
+        (tmp_path / "empty").mkdir()
+        link.symlink_to(tmp_path / "empty")
+    assert kitlib.link_stable(plugin) is None
+    assert Path(os.readlink(link)) == plugin
+    link.unlink()
+    link.symlink_to(PLUGIN_ROOT)
+
+
+def test_a_main_checkout_or_a_submodule_still_repoints(tmp_path):
+    link = kitlib.data_dir() / "plugin"
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    git_file(tmp_path / "super" / "sub", tmp_path / "super" / ".git" / "modules" / "sub")
+    for plugin in (plugin_copy(tmp_path / "repo" / "plugins" / "kit"),
+                   plugin_copy(tmp_path / "super" / "sub" / "plugins" / "kit")):
+        assert link.resolve() != plugin.resolve() and (link / "bin" / "kit").is_file()
+        assert kitlib.link_stable(plugin) is None
+        assert Path(os.readlink(link)) == plugin
+    link.unlink()
+    link.symlink_to(PLUGIN_ROOT)
+
+
+def test_a_worktree_plugin_still_refuses_a_real_folder(tmp_path):
+    link = kitlib.data_dir() / "plugin"
+    link.unlink()
+    plugin_copy(link)
+    with pytest.raises(KitError, match="not a symlink"):
+        kitlib.link_stable(worktree_plugin(tmp_path))
+    shutil.rmtree(link)
+    link.symlink_to(PLUGIN_ROOT)
 
 
 def test_default_rules_within_cap_and_without_personal_lines():

@@ -319,6 +319,53 @@ def test_main_repoints_the_stable_path(tmp_path, monkeypatch, capsys):
     assert link.resolve() == PLUGIN_ROOT.resolve()
 
 
+def worktree_plugin(root):
+    """A plugin copy (bin/kit) inside a git linked worktree, whose .git file names <main>/.git/worktrees/wt."""
+    main = root / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    write(root / "wt" / ".git", f"gitdir: {main}/.git/worktrees/wt\n")
+    plugin = root / "wt" / "plugins" / "kit"
+    write(plugin / "bin" / "kit", "#!/bin/sh\n")
+    return plugin
+
+
+def test_a_worktree_plugin_leaves_a_working_stable_path_and_says_so(tmp_path, monkeypatch, capsys):
+    import session_start
+    from kitlib import PLUGIN_ROOT, data_dir
+    p = cmd_new("demo", tmp_path, ["r"])
+    plugin = worktree_plugin(tmp_path / "layout")
+    monkeypatch.setattr(session_start, "PLUGIN_ROOT", plugin)
+    monkeypatch.chdir(p)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert session_start.main() == 0
+    assert Path(os.readlink(data_dir() / "plugin")) == PLUGIN_ROOT
+    out = capsys.readouterr().out
+    assert (f"\nresearch-kit: stable path left at {PLUGIN_ROOT}; this plugin ({plugin}) is in a git worktree, so "
+            "commands through the stable path run that copy\n") in out
+    assert "ERROR" not in out.split("--- status ---")[0]
+
+
+def test_a_worktree_plugin_repairs_a_dangling_stable_path_and_says_how_to_point_it_back(tmp_path, monkeypatch, capsys):
+    import session_start
+    from kitlib import PLUGIN_ROOT, data_dir
+    p = cmd_new("demo", tmp_path, ["r"])
+    plugin = worktree_plugin(tmp_path / "layout")
+    link = data_dir() / "plugin"
+    link.unlink()
+    link.symlink_to(tmp_path / "removed")
+    monkeypatch.setattr(session_start, "PLUGIN_ROOT", plugin)
+    monkeypatch.chdir(p)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert session_start.main() == 0
+    assert Path(os.readlink(link)) == plugin
+    out = capsys.readouterr().out
+    assert "left at" not in out
+    assert (f"\nresearch-kit: the stable path leads to this plugin, in a git worktree ({plugin}); before removing the "
+            "worktree, point the stable path at another copy with that copy's `bin/kit setup`\n") in out
+    link.unlink()
+    link.symlink_to(PLUGIN_ROOT)
+
+
 def test_a_stable_path_failure_is_reported_in_the_context(tmp_path, monkeypatch, capsys):
     import session_start
     from kitlib import PLUGIN_ROOT, data_dir

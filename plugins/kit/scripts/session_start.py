@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lint_numbers  # noqa: E402
 import codex_review  # noqa: E402
 from check_state_size import allotment  # noqa: E402
-from kitlib import (GitTimeout, KitError, atomic_write, find_lit, find_project, git, git_deadline,  # noqa: E402
-                    in_effect, link_stable, load_config, load_limits, read_env)
+from kitlib import (PLUGIN_ROOT, GitTimeout, KitError, atomic_write, find_lit, find_project, git,  # noqa: E402
+                    git_deadline, in_effect, in_linked_worktree, link_stable, load_config, load_limits, read_env)
 
 KIT_SCRIPTS = Path(__file__).resolve().parent
 MERGE_HOOKS = KIT_SCRIPTS.parent / "templates" / "hooks"   # the kit's merge hooks, to spot an outdated copy
@@ -268,7 +268,13 @@ def emit(text: str, channel: str) -> None:
 def main() -> int:
     notes = []
     try:
-        link_stable()  # first (shareable-kit spec §3): every later run in this session uses this plugin version
+        kept = link_stable(PLUGIN_ROOT)  # first (shareable-kit spec §3): later runs use the copy the stable path leads to
+        if kept is not None:
+            notes.append(f"research-kit: stable path left at {kept}; this plugin ({PLUGIN_ROOT}) is in a git worktree, "
+                         "so commands through the stable path run that copy")
+        elif in_linked_worktree(PLUGIN_ROOT):
+            notes.append(f"research-kit: the stable path leads to this plugin, in a git worktree ({PLUGIN_ROOT}); before "
+                         "removing the worktree, point the stable path at another copy with that copy's `bin/kit setup`")
     except (KitError, OSError) as e:
         notes.append(f"ERROR research-kit: stable path not updated: {e}")
     try:

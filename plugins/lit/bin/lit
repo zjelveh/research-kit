@@ -6,6 +6,27 @@ set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 plugin=${here%/bin}
 
+in_worktree() {  # is $1 in a git linked worktree? The first .git above it is a file: "gitdir: <...>/worktrees/<name>"
+    wt_d=$1
+    while :; do
+        [ -d "$wt_d/.git" ] && return 1
+        if [ -f "$wt_d/.git" ]; then
+            wt_line=
+            IFS= read -r wt_line <"$wt_d/.git" || :
+            case $wt_line in gitdir:*) ;; *) return 1 ;; esac
+            wt_gd=${wt_line#gitdir:}
+            while :; do
+                case $wt_gd in [' 	']*) wt_gd=${wt_gd#?} ;; *) break ;; esac
+            done
+            [ -n "$wt_gd" ] || return 1
+            case $wt_gd in /*) ;; *) wt_gd=$wt_d/$wt_gd ;; esac   # relative to the .git file's folder
+            case $wt_gd/ in */worktrees/*) return 0 ;; *) return 1 ;; esac
+        fi
+        [ "$wt_d" = / ] && return 1
+        wt_d=$(dirname -- "$wt_d")
+    done
+}
+
 if [ "${1:-}" = session-start ]; then
     {
         [ -t 0 ] || cat >/dev/null
@@ -17,9 +38,11 @@ if [ "${1:-}" = session-start ]; then
                 *) data=${HOME:-}/.local/share/lit ;;
             esac
         fi
-        case $data in
+        case $data in   # a copy in a git worktree leaves a link to a working copy alone: the worktree may be removed
             /*) if [ -L "$data/plugin" ] || [ ! -e "$data/plugin" ]; then
-                    mkdir -p -- "$data" && ln -sfn -- "$plugin" "$data/plugin"
+                    if ! { [ -f "$data/plugin/bin/lit" ] && in_worktree "$plugin"; }; then
+                        mkdir -p -- "$data" && ln -sfn -- "$plugin" "$data/plugin"
+                    fi
                 fi ;;
         esac
     } >/dev/null 2>&1
