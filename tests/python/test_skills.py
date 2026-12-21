@@ -391,6 +391,7 @@ def test_kit_lit_hands_searches_to_lit():
     assert "`/lit:retrieve`" in text and "`needs_download.md`" in text
     assert "`/lit:screen`" in text and "`criteria.md`" in text and "`prisma.md`" in text
     assert "never edited by hand" in text and "lit@research-kit" in text and "contact_email" in text
+    assert "`/lit:collection`" in text and "`lit.toml`" in text
 
 
 def test_the_guide_and_known_issues_cover_the_library():

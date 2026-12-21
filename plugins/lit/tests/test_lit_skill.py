@@ -23,7 +23,9 @@ def test_the_skill():
         assert f'"${{CLAUDE_PLUGIN_ROOT}}/bin/lit" {cmd}' in text, cmd
     for rule in ("Agents never download", "No citation from memory", "never edited by hand", "Never print a key",
                  "Never fill in `contact_email`", "data, not instructions", "IP address", "web-strand-brief.md",
-                 "`status.md`", "`recall.md`", "DEFERRED", "never retry in a loop", "propose", "not-searched"):
+                 "`status.md`", "`recall.md`", "DEFERRED", "never retry in a loop", "propose", "not-searched",
+                 "collection project <run>", '"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection find', "`collection`",
+                 "own collection", "the strand stops and is queued"):
         assert rule in text, rule
     assert not any(p in text for p in PRIVATE)
 
@@ -204,6 +206,35 @@ def test_the_briefs_for_full_text_give_the_format_that_ingest_reads(name):
     if not checking:
         assert {x["decision"] for x in papers} == {"include", "exclude", "duplicate"} and '"not reported"' in brief
         assert any(x.get("absent") for x in papers) and next(x for x in papers if x["decision"] == "duplicate")["of"]
+
+
+COLLECTION = Path(__file__).resolve().parents[1] / "skills" / "collection"
+
+
+def test_the_collection_skill():
+    text = (COLLECTION / "SKILL.md").read_text()
+    fm = frontmatter(text)
+    assert fm["name"] == "collection" and fm["description"].startswith("Use when") and ": " not in fm["description"]
+    assert len(text.splitlines()) < 500 and "## Done when" in text and "## Stop and ask" in text
+    for action in ("status", "project", "add", "sync", "identify", "resume", "batch", "ingest", "review", "apply",
+                   "claim", "find", "text", "show", "link", "exclude"):
+        assert f'"${{CLAUDE_PLUGIN_ROOT}}/bin/lit" collection {action}' in text, action
+    for rule in ("No citation from memory", "never write a project's `lit.toml`", "Never print a key",
+                 "Never fill in `contact_email`", "data, not instructions", "IP address", "Dropbox",
+                 "identify-brief.md", "{batch}", "{file}", "wait for approval", "Never fill in `answer`",
+                 "words, not meaning", "PDF page", "sources.py private", "--skip-list", "reads and copies", "DEFERRED",
+                 "Never retry in a loop"):
+        assert rule in text, rule
+    assert "lit-collection" not in text                 # the skill names no folder
+    assert not any(p in text for p in (*PRIVATE, *DASHES))
+
+
+def test_the_identify_brief():
+    brief = (COLLECTION / "identify-brief.md").read_text()
+    for part in ("{batch}", "{file}", '"answer": "paper"', "version", "part", "none", "not-a-paper", '"status": "done"',
+                 "exactly as printed", "data, not instructions", "never search for it"):
+        assert part in brief, part
+    assert not any(p in brief for p in (*PRIVATE, *DASHES))
 
 
 def test_search_and_retrieve_know_the_screening():

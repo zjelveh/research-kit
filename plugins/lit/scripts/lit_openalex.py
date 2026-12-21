@@ -1,5 +1,5 @@
-"""OpenAlex works (lit spec §5.1, §5.3, §5.4): strand pages, a work by DOI, a title search, and works by OpenAlex id
-or DOI (100 per call, for abstracts); each answer parsed into records."""
+"""OpenAlex works (lit spec §5.1, §5.3, §5.4): strand pages, a work by DOI, by its OpenAlex id or PMID, a title search,
+and works by OpenAlex id or DOI (100 per call, for abstracts); each answer parsed into records."""
 from __future__ import annotations
 
 import html
@@ -72,9 +72,20 @@ def by_doi(client, doi: str, purpose: str, paper: str | None = None, strict: boo
     return parse_work(reply.data) if reply.found and isinstance(reply.data, dict) else None
 
 
-def search_title(client, text: str, purpose: str, n: int = 10, strict: bool = False) -> list[dict]:
+def by_id(client, value: str, purpose: str, paper: str | None = None, strict: bool = False) -> dict | None:
+    """The work with this OpenAlex ID (W...) or PMID (pmid:...), or None. `strict`: a call that didn't answer raises
+    Stopped (lit_http.answered)."""
+    reply = client.call(SERVICE, f"{WORKS}/{urllib.parse.quote(value, safe=':')}", {"select": SELECT},
+                        purpose=purpose, cost="single", paper=paper, count=lambda d: 1)
+    if strict:
+        answered(reply, SERVICE)
+    return parse_work(reply.data) if reply.found and isinstance(reply.data, dict) else None
+
+
+def search_title(client, text: str, purpose: str, n: int = 10, strict: bool = False,
+                 paper: str | None = None) -> list[dict]:
     reply = client.call(SERVICE, WORKS, {"search": text[:300], "select": SELECT, "per-page": str(n)},
-                        purpose=purpose, cost="list", count=_count)
+                        purpose=purpose, cost="list", paper=paper, count=_count)
     if strict:
         answered(reply, SERVICE)
     if not reply.found or not isinstance(reply.data, dict):

@@ -245,3 +245,21 @@ def test_a_stopped_strand_counts_as_a_failure_so_reruns_end_in_queue_failed(tmp_
         assert store.queue() == [] and store.queue_failed()[0]["attempts"] == 3
     lines = (run / "status.md").read_text().splitlines()
     assert any(x.startswith("- s1 (openalex): failed after 3 tries (error (HTTP 400))") for x in lines)
+
+
+def test_run_strand_takes_a_page_s_own_call(tmp_path, monkeypatch):
+    run = make_run(tmp_path, STRANDS)
+
+    class Own:
+        @staticmethod
+        def fetch_page(client, strand, state):
+            return [{"source": "openalex", "source_id": "W1", "fields": {"title": "A widget paper"}}], None, 1, \
+                "own-call"
+
+    class Last:
+        last_request = "another-call"
+
+    monkeypatch.setitem(lit_search.SOURCES, "own", Own)
+    store = Store(run)
+    assert lit_search.run_strand(store, Last(), {"id": "s1", "source": "own", "cap": None}) == 1
+    assert [r["calls"] for r in store.records()] == [["own-call"]]

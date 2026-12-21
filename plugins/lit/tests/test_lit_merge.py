@@ -490,3 +490,14 @@ def test_a_crash_between_retire_and_write_works_loses_no_retrieval(run):
         works = store.works()
     assert list(works) == ["W0001"] and works["W0001"]["retrieval"] == "ok (script)"
     assert (run / "pdfs" / "W0001.pdf").read_text() == "two"
+
+
+def test_join_is_group_s_rules():
+    recs = [{**rec("openalex", "W1", doi="10.1/a", title=T, year=2019), "id": "R00001", "known": []},
+            {**rec("crossref", "x", doi="10.1/A"), "id": "R00002", "known": []},
+            {**rec("s2", "p", title=T.upper() + "!", year=2020), "id": "R00003", "known": []},
+            {**rec("s2", "q", title=T, year=2022), "id": "R00004", "known": []},
+            {**rec("pubmed", "9", title="Widgets in Towns", year=2019), "id": "R00005", "known": []}]
+    g = lit_merge.join(lit_merge.Groups(recs, {}, set()), recs)
+    assert g.find("R00002") == g.find("R00001") == g.find("R00003")       # by DOI, then by the title rule
+    assert g.find("R00004") == "R00004" and g.find("R00005") == "R00005"   # years apart; a title of 16 characters

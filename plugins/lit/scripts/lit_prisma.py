@@ -17,6 +17,7 @@ import json
 import re
 import sys
 from collections import Counter
+from datetime import timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -24,6 +25,7 @@ import lit_criteria  # noqa: E402
 import lit_fulltext  # noqa: E402
 import lit_plan  # noqa: E402
 import lit_screen  # noqa: E402
+import lit_store  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 from lit_store import atomic, csv_text, has_file  # noqa: E402
 from lit_views import counted  # noqa: E402
@@ -33,7 +35,8 @@ INCLUDED = ("paper", "title", "authors", "year", "venue", "doi", "file")        
 FILES = "prisma.md, prisma.json, prisma.tex and included.csv"
 SCOPE = ("language", "type", "year")
 OTHER = {"web": "web searches", "known": "known papers that no search found", "lookup": "lookups",
-         "citation": "citation searching"}                # citation searching is part 3's
+         "citation": "citation searching",                # citation searching is part 3's
+         "collection": "own collection"}                  # a collection strand's records (collection spec §4.4)
 
 
 # -- the counts --------------------------------------------------------------------------------------------------------
@@ -47,14 +50,19 @@ def web_strands(store) -> set[str]:
 
 def identified(store, scr) -> tuple[dict, dict]:
     """The records by column and source, and the papers by column. The column comes from the strand that found a
-    record, so a web find that Crossref confirmed is a web find. A paper that no strand found counts once, as a known
-    paper or a lookup's; one found both ways is a database's."""
+    record, so a web find that Crossref confirmed is a web find. A record of a collection strand counts as own
+    collection, under other methods. A paper that no strand found counts once, as a known paper or a lookup's; one
+    found both ways is a database's."""
     web, records = web_strands(store), {r["id"]: r for r in store.records()}
     sources = {"databases": Counter(), "other": Counter(dict.fromkeys(OTHER, 0))}
     papers: Counter = Counter()
     for w in scr.papers():
         columns = set()
         for r in (records[rid] for rid in scr.works[w]["records"].split() if rid in records):
+            if r.get("strands") and r["source"] == "collection":    # collection spec §4.4: own collection
+                columns.add("other")
+                sources["other"]["collection"] += 1
+                continue
             if r.get("strands"):
                 index = r["source"] != "web" and not set(r["strands"]) <= web
                 columns.add("databases" if index else "other")
@@ -124,8 +132,18 @@ def full_text(scr) -> dict:
             "sample": rounded(lit_screen.estimate(scr, "fulltext"))}
 
 
+def searched(store) -> list[dict]:
+    """Each collection strand's latest calls.jsonl line, as the flow names it: the strand, the day it searched (UTC),
+    how many papers the collection held, and the records the run holds from it."""
+    latest = {c["purpose"]: c for c in store.calls() if c["service"] == "collection" and isinstance(c.get("held"), int)}
+    records = store.records()
+    return [{"strand": sid, "date": f"{lit_store.moment(c['time']).astimezone(timezone.utc):%Y-%m-%d}",
+             "held": c["held"], "records": sum(sid in (r.get("strands") or []) for r in records)}
+            for sid, c in latest.items()]
+
+
 def counts(store, scr) -> dict:
-    """Every number in the flow."""
+    """Every number in the flow; `collection`, the collection strands' searches, only when the run has one."""
     found, papers = identified(store, scr)
     states = {w: scr.state(w) for w in scr.papers()}
     kinds = {k: [w for w, s in states.items() if s.kind == k] for k in ("out", "undecided", "forward", "review",
@@ -135,6 +153,7 @@ def counts(store, scr) -> dict:
     sought = {w: scr.works[w]["retrieval"] for w in kinds["forward"]}
     missing = Counter(v.removeprefix("missing: ") or "not tried" for v in sought.values() if not has_file(v))
     judged = [w for w, s in states.items() if s.kind != "out" and scr.person(w)]
+    own = searched(store)
     return {
         "criteria": scr.version,
         "identified": found,
@@ -155,7 +174,8 @@ def counts(store, scr) -> dict:
         "sample": rounded(lit_screen.estimate(scr)),
         "by_two_screeners": sum(scr.judged_by_both(w) for k in ("forward", "review", "exclude") for w in kinds[k]),
         "by_person": {"total": len(judged), "pilot": sum(w in scr.pilot for w in judged),
-                      "sample": len(set(judged) & set(scr.sample()))}}
+                      "sample": len(set(judged) & set(scr.sample()))},
+        **({"collection": own} if own else {})}
 
 
 # -- prisma.md ---------------------------------------------------------------------------------------------------------
@@ -363,6 +383,9 @@ def markdown(c: dict, scr) -> str:
             "- A paper out of scope for two reasons is counted once, by the first: language, then type, then year.",
             "- lit merges a paper's versions. It doesn't know when two papers report one study, so studies aren't "
             "counted."]
+    out += [f"- Own collection: strand {x['strand']} searched the user's own collection, the papers found or read for "
+            f"earlier work, on {x['date']}, when it held {x['held']:,} paper{'' if x['held'] == 1 else 's'}."
+            for x in c.get("collection", [])]
     if c["open"]["pilot"]:
         out.append("- A paper of the pilot counts as not screened until the user has judged it. What the agents decided "
                    "on it is hidden until then.")

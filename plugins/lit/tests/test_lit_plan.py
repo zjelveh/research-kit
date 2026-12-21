@@ -138,6 +138,14 @@ def test_init_makes_the_run_and_never_overwrites(tmp_path):
     assert (run / "notes.md").read_text() == "mine\n" and (run / ".gitignore").read_text() == "responses/\n"
 
 
+def test_the_template_names_every_source():
+    """Review fix I-M9 (collection, 2026-12-21): the comment on the template's source line names each source."""
+    [line] = [x for x in lit_plan.PLAN_TEMPLATE.splitlines() if x.startswith("source = ")]
+    named = line.split("#", 1)[1]
+    assert [s for s in lit_plan.SOURCES if s not in named] == []
+    assert named.strip() == "openalex, crossref, s2, pubmed, arxiv, web or collection"
+
+
 @pytest.mark.parametrize("name", ["verify", "abstracts", "ingest", "lookup", "merge", "link", "status", "search",
                                   "resume", "init", "setup", "fetch", "find", "inbox", "screen"])
 def test_a_strand_id_that_is_a_commands_purpose_is_refused(tmp_path, name):
@@ -151,3 +159,29 @@ def test_an_unknown_table_is_named_with_its_own_line(tmp_path):
         plan.write_text(f'# Plan\n\n```toml\n[settings]\nyears = ""\n\n{head}\nid = "a"\n```\n', encoding="utf-8")
         with pytest.raises(lit_plan.LitError, match=r"^plan\.md:7: .*not a table lit reads"):
             lit_plan.read_plan(plan)
+
+
+COLLECTION = '''# Plan
+
+```toml
+[settings]
+years = ""
+
+[[strand]]
+id = "c1"
+source = "collection"
+query = "widgets in towns"
+cap = 200
+```
+'''
+
+
+def test_a_collection_strand_takes_no_filters(tmp_path):
+    [c1] = lit_plan.read_plan(write_plan(tmp_path, COLLECTION))["strands"]
+    assert c1 == {"id": "c1", "source": "collection", "query": "widgets in towns", "filters": {}, "cap": 200,
+                  "allowance": None, "field": None}
+    for extra, msg in (("filters = { year = 2020 }", "filters: a collection strand takes none"),
+                       ('field = "fulltext"', "field: an OpenAlex strand's search field"),
+                       ("allowance = 3", "allowance: only web strands have an allowance")):
+        with pytest.raises(LitError, match=msg):
+            lit_plan.read_plan(write_plan(tmp_path, COLLECTION.replace("cap = 200", f"cap = 200\n{extra}")))

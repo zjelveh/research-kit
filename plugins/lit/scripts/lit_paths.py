@@ -14,7 +14,7 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 SETTINGS_DEFAULTS = {"contact_email": "", "library_proxy": "", "library_search": "",
-                     "user_agent_name": "research-kit-lit"}
+                     "user_agent_name": "research-kit-lit", "collection": ""}
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
 LONE_SURROGATE_RE = re.compile("[\ud800-\udfff]")
@@ -114,7 +114,22 @@ def settings() -> dict:
         raise LitError(f"{path}: library_search: needs {{query}} where the title goes")
     if out["library_proxy"] and not out["library_proxy"].startswith(("https://", "http://")):
         raise LitError(f"{path}: library_proxy: a URL prefix starting with https://")
+    if out["collection"]:
+        folder = Path(out["collection"]).expanduser()
+        if not folder.is_absolute():
+            raise LitError(f'{path}: collection: an absolute path to the collection\'s folder, such as '
+                           f'"~/Dropbox/lit-collection"')
+        if temporary(folder):
+            raise LitError(f"{path}: collection: {out['collection']} is in a temporary folder, which the system "
+                           "empties; choose a folder that lasts")
     return out
+
+
+def collection_dir() -> Path | None:
+    """The collection's folder (collection spec §2.1), ~ expanded; None when no collection is set. Nothing in lit
+    does anything with the collection, or says anything of it, when this is None, outside `lit collection`."""
+    value = settings()["collection"]
+    return Path(value).expanduser() if value else None
 
 
 def user_agent() -> str:

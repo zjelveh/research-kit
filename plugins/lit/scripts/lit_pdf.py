@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lit_paths import LitError  # noqa: E402
@@ -43,11 +44,16 @@ def _limits() -> None:
 
 def _run(args: list[str]) -> bytes | None:
     """poppler's output, cut at TEXT_CAP (the process is then stopped); None when it fails or outruns TIMEOUT_S."""
+    return _run_report(args)[0]
+
+
+def _run_report(args: list[str]) -> tuple[bytes | None, bool, bool]:
+    """_run's output, whether it was cut at TEXT_CAP, and whether the clock stopped it (the output is then None)."""
     try:
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 preexec_fn=_limits, env={"PATH": os.environ.get("PATH", "")})
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, False, False
     late = threading.Event()
 
     def stop():
@@ -70,18 +76,33 @@ def _run(args: list[str]) -> bytes | None:
     finally:
         timer.cancel()
         proc.stdout.close()
-    if late.is_set() or (proc.returncode != 0 and not cut):
-        return None
-    return bytes(out[:TEXT_CAP])
+    if late.is_set():
+        return None, False, True
+    if proc.returncode != 0 and not cut:
+        return None, False, False
+    return bytes(out[:TEXT_CAP]), cut, False
+
+
+class Extract(NamedTuple):
+    """pdftotext's text, with why it may be short (collection spec §2.4): `cut` at TEXT_CAP, or a `timeout`. A None
+    text without a timeout is a file poppler can't read."""
+    text: str | None
+    cut: bool = False
+    timeout: bool = False
+
+
+def extract(pdf: Path, first: int = 1, last: int | None = 3, *, layout: bool = True) -> Extract:
+    """text(), with whether the output was cut and whether the clock stopped it."""
+    out, cut, late = _run_report(["pdftotext", *(["-layout"] if layout else []), "-q", "-enc", "UTF-8", "-f",
+                                  str(first), *(["-l", str(last)] if last else []), str(pdf), "-"])
+    return Extract(None if out is None else out.decode("utf-8", "replace"), cut, late)
 
 
 def text(pdf: Path, first: int = 1, last: int | None = 3, *, layout: bool = True) -> str | None:
     """`pdftotext -layout` of pages first to last (to the end when last is None); pages end with a form feed. Without
     `layout`, in reading order: a page's columns one after the other, not side by side. None when poppler can't read
     the file or runs out of time: an unreadable file, not a scan."""
-    out = _run(["pdftotext", *(["-layout"] if layout else []), "-q", "-enc", "UTF-8", "-f", str(first),
-                *(["-l", str(last)] if last else []), str(pdf), "-"])
-    return None if out is None else out.decode("utf-8", "replace")
+    return extract(pdf, first, last, layout=layout).text
 
 
 def render_first_page(pdf: Path, png: Path) -> bool:

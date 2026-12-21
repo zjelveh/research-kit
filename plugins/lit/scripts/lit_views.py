@@ -133,6 +133,10 @@ def strand_lines(plan: dict, calls: list[dict], records: list[dict], queue: list
                 if any("cursor=" in (c.get("url") or "") for c in mine) else "")
         if state == "done":
             note += _paging_limit(s, mine)
+            if s["source"] == "collection" and mine and isinstance(mine[-1].get("held"), int):
+                held = mine[-1]["held"]
+                note += (f"; the collection held {held:,} paper{'' if held == 1 else 's'} on "
+                         f"{lit_store.moment(mine[-1]['time']).astimezone(timezone.utc):%Y-%m-%d}")
         out.append(f"- {s['id']} ({s['source']}): {state}, {found} records, {len(requests)} requests{note}")
     return out or ["(none)"]
 

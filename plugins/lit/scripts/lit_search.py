@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lit_arxiv  # noqa: E402
+import lit_collection_find  # noqa: E402
 import lit_crossref  # noqa: E402
 import lit_limits  # noqa: E402
 import lit_merge  # noqa: E402
@@ -22,18 +23,22 @@ from lit_http import Deferred, Stopped  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 
 SOURCES = {"openalex": lit_openalex, "crossref": lit_crossref, "s2": lit_s2, "pubmed": lit_pubmed,
-           "arxiv": lit_arxiv}
+           "arxiv": lit_arxiv, "collection": lit_collection_find}
 RESUMERS = {"verify": "lit_verify", "ingest": "lit_ingest", "abstracts": "lit_abstracts", "fetch": "lit_fetch"}
 
 
 def run_strand(store, client, strand: dict, state: dict | None = None, found: int = 0) -> int:
     """Page through one index strand from `state` to its end or its cap. Raises Deferred (a limit) or Stopped (a
-    failed page) with the rest as its work; a cursor that would expire while queued is queued to start over."""
+    failed page) with the rest as its work; a cursor that would expire while queued is queued to start over. A page
+    may name its own call (a fourth item, as the collection strand's does); else its records name the client's last
+    request."""
     module = SOURCES[strand["source"]]
     cap = strand.get("cap")
     while True:
         try:
-            records, nxt, _total = module.fetch_page(client, strand, state)
+            page = module.fetch_page(client, strand, state)
+            records, nxt, _total = page[:3]
+            call = page[3] if len(page) > 3 else client.last_request
         except (Deferred, Stopped) as d:
             if "cursor" in (state or {}) and getattr(module, "CURSOR_EXPIRES", False):
                 state, found = {"cursor": "*"}, 0
@@ -42,7 +47,7 @@ def run_strand(store, client, strand: dict, state: dict | None = None, found: in
         if cap is not None:
             records = records[:max(0, cap - found)]
         if records:
-            store.add_records(records, strand=strand["id"], call=client.last_request)
+            store.add_records(records, strand=strand["id"], call=call)
             found += len(records)
         if nxt == {"cursor": "*"}:
             found = 0                     # the walk starts over by cursor: page 1 comes again and counts once
@@ -58,7 +63,13 @@ def search(store, client, plan: dict, ids: list[str]) -> None:
             raise LitError(f"no strand {sid} in plan.md (strands: {', '.join(strands)})")
         if strands[sid]["source"] == "web":
             raise LitError(f"{sid} is a web strand: agents search it, and `lit ingest` records their files")
-    for strand in [strands[i] for i in ids] if ids else [s for s in plan["strands"] if s["source"] != "web"]:
+    todo = [strands[i] for i in ids] if ids else [s for s in plan["strands"] if s["source"] != "web"]
+    if any(s["source"] == "collection" for s in todo):
+        lit_collection_find.usable(store, reach=False)              # before any strand runs (collection spec §4.4)
+        for s in todo:
+            if s["source"] == "collection":
+                lit_collection_find.query_of(s)
+    for strand in todo:
         try:
             n = run_strand(store, client, strand)
         except Deferred as d:
@@ -78,6 +89,9 @@ def _resume_search(store, client, plan: dict, work: dict) -> None:
     if work["strand"] not in strands:
         raise LitError(f"queued strand {work['strand']} is no longer in plan.md")
     strand = strands[work["strand"]]
+    if strand["source"] == "collection":
+        lit_collection_find.usable(store, reach=False)
+        lit_collection_find.query_of(strand)
     n = run_strand(store, client, strand, work.get("state"), work.get("found", 0))
     print(f"{strand['id']}: {n} records ({strand['source']})")
 

@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lit_paths import LitError  # noqa: E402
 
-SOURCES = ("openalex", "crossref", "s2", "pubmed", "arxiv", "web")
+SOURCES = ("openalex", "crossref", "s2", "pubmed", "arxiv", "web", "collection")
 TYPES = ("article", "book", "book-chapter", "report", "dissertation", "preprint", "conference-paper", "dataset",
          "review", "other")          # lit's types; each source's parser maps its own onto these
 FIELDS = ("title_and_abstract", "fulltext")
@@ -44,7 +44,7 @@ grey = true         # whether grey literature (reports, theses) is in scope
 
 [[strand]]
 id = "s1"
-source = "openalex" # openalex, crossref, s2, pubmed, arxiv or web
+source = "openalex" # openalex, crossref, s2, pubmed, arxiv, web or collection
 query = "replace with the search words"
 filters = {}
 cap = 500
@@ -175,6 +175,8 @@ def read_plan(path: Path) -> dict:
                     bad("filters", 'kinds: a list of kinds of document, such as ["report", "chapter"]')
             elif not isinstance(value, (str, int, bool)):
                 bad("filters", f"{key}: one value (a string, a number, true or false), not a list or a table")
+        if source == "collection" and filters:
+            bad("filters", "a collection strand takes none")
         filters = {k: str(v).lower() if isinstance(v, bool) else v for k, v in filters.items()}   # true -> "true"
         cap = s.get("cap")
         if cap is not None and (not isinstance(cap, int) or isinstance(cap, bool) or cap < 1):

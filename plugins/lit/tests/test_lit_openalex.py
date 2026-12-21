@@ -80,6 +80,19 @@ def test_by_doi_and_a_404(client, net):
     assert lit_openalex.by_doi(client, "10.1234/none", "verify") is None
 
 
+def test_by_id_asks_for_a_work_by_its_id_or_pmid(client, net):
+    net.add("api.openalex.org", "/works/W9001", ok(oa_work(9001, "A Paper")))
+    net.add("api.openalex.org", "/works/pmid:77", ok(oa_work(9077, "Another Paper")))
+    net.add("api.openalex.org", "/works/W400", status(400))
+    assert lit_openalex.by_id(client, "W9001", "apply")["source_id"] == "W9001"
+    assert lit_openalex.by_id(client, "pmid:77", "apply", paper="abc")["source_id"] == "W9077"
+    assert [r["path"] for r in net.requests] == ["/works/W9001", "/works/pmid:77"]
+    assert all(r["params"]["select"] == lit_openalex.SELECT for r in net.requests)
+    assert lit_openalex.by_id(client, "W400", "apply") is None
+    with pytest.raises(Stopped, match="error"):
+        lit_openalex.by_id(client, "W400", "apply", strict=True)
+
+
 def test_search_title_and_by_ids_in_batches_of_100(client, net):
     net.add("api.openalex.org", "/works", lambda req: ok({"results": [oa_work(1, "A Paper")]}))
     assert [r["source_id"] for r in lit_openalex.search_title(client, "A paper, revisited", "verify")] == ["W1"]

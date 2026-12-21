@@ -9,11 +9,11 @@ def test_the_readme_lists_lit():
     readme = (REPO / "README.md").read_text()
     for part in ("claude plugin install lit@research-kit", "Python 3.11", "`/lit:search`", "`/lit:screen`", "`/lit:retrieve`",
                  "plugins/lit/licenses/research-desk", "plugins/kit/licenses/research-desk",
-                 "plugins/lit/KNOWN-ISSUES.md", "(plugins/lit/README.md)"):
+                 "plugins/lit/KNOWN-ISSUES.md", "(plugins/lit/README.md)", "`/lit:collection`"):
         assert part in readme, part
     install = (REPO / "guide" / "install.md").read_text()
     for part in ("poppler", "`library_proxy`", "`library_search`", "~/.local/share/lit",
-                 "claude plugin uninstall lit@research-kit"):
+                 "claude plugin uninstall lit@research-kit", "`collection`"):
         assert part in install, part
 
 
@@ -25,7 +25,8 @@ def test_lits_own_readme():
                  "`library_proxy`", "`library_search`", "~/.local/share/lit", "`check_bib.py --lookup`",
                  "licenses/research-desk", "(KNOWN-ISSUES.md)",
                  "`lit usage`", "`lit usage --run <run>`", "`cleanupPeriodDays`",
-                 "waiting on rate limits, retries and pacing", "changes the cache's format"):
+                 "waiting on rate limits, retries and pacing", "changes the cache's format", "`/lit:collection`",
+                 "`lit.toml`", "`lit collection find`", "words, not meaning"):
         assert part in readme, part
     assert "\n## Time and tokens\n" in readme and "Nothing from the draft is sent" in readme
     assert "Crossref" in next(x for x in readme.splitlines() if x.startswith("- It checks each cited entry"))
@@ -36,7 +37,7 @@ def test_known_issues_for_both_plugins():
     lit = (REPO / "plugins" / "lit" / "KNOWN-ISSUES.md").read_text()
     for head in ("## Limits and the queue", "## Search", "## Records and papers", "## Verify", "## Web strands",
                  "## Retrieval", "## Screening", "## The identity check", "## Find-copy agents",
-                 "## The library list and the inbox",
+                 "## The library list and the inbox", "## The collection",
                  "## The reference lookup", "## Time and tokens"):
         assert head in lit, head
     assert "**A SIGTERM while the views are rebuilt**" in lit.split("## Time and tokens", 1)[1]
@@ -72,3 +73,22 @@ def test_the_lookup_and_a_doi_answered_with_another_doi():
     assert "Crossref" in head
     assert "Crossref sees only the DOI of an entry that OpenAlex answered with another DOI's record, and " \
         "contact_email as mailto when set." in " ".join(head.split())
+
+
+def test_the_collection_section_and_its_known_issues():
+    """Collection spec §6, §8: the README's section says what leaves the machine and what Dropbox receives."""
+    readme = (LIT / "README.md").read_text()
+    head = "\n## `/lit:collection`\n"
+    assert readme.index("\n## `/lit:retrieve`\n") < readme.index(head) < readme.index("\n## The reference lookup\n")
+    section = readme.split(head, 1)[1].split("\n## ", 1)[0]
+    for part in ("### What leaves the machine", "### What Dropbox receives", 'collection = "in"', "~/Dropbox/lit-collection",
+                 "never in the collection folder", "can't remove"):
+        assert part in section, part
+    settings = readme.split("\n## Settings\n", 1)[1].split("\n## ", 1)[0]
+    assert "| `collection` |" in settings
+    issues = (LIT / "KNOWN-ISSUES.md").read_text().split("\n## The collection\n", 1)[1].split("\n## ", 1)[0]
+    for part in ("**Words, not meaning.**", "**PDF pages.**", "**Scans**", "**A renamed or copied computer.**",
+                 "**A project that goes out**"):
+        assert part in issues, part
+    for text in (section, settings, issues):
+        assert not any(dash in text for dash in ("\u2013", "\u2014"))

@@ -45,6 +45,7 @@ In Claude Code, run `/kit:new-project <name>`.
 | `contact_email` | An address for OpenAlex and Crossref. Fill it in only if you want it sent to them. |
 | `library_proxy` | Your library's proxy prefix for DOI links, for `/lit:retrieve`'s library list |
 | `library_search` | A catalogue search URL with `{query}`, for books and chapters on the same list |
+| `collection` | The folder of lit's collection (see `/lit:collection`); none when the line is left out |
 
 lit never downloads through `library_proxy` or `library_search`.
 

@@ -159,6 +159,11 @@ def group(store) -> Groups:
     for rids in kept.values():                                   # papers only merge, never split
         for other in rids[1:]:
             g.union(rids[0], other, "kept", force=True)
+    return join(g, records)
+
+
+def join(g: Groups, records: list[dict]) -> Groups:
+    """The identifier and title rules, applied to a Groups: group() and the collection's candidates share them."""
     for why, ids in same_paper_keys(records):
         first, first_own = ids[0]
         for other, own in ids[1:]:

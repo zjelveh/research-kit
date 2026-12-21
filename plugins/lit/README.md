@@ -86,6 +86,50 @@ Use `/lit:retrieve` to get the full texts for a review or a reading list. It get
 
 The sites it asks see your machine's IP address, along with which papers it asks for.
 
+## `/lit:collection`
+
+lit's collection is one store of the papers across your projects: each file once, its text, and every paper a lit search found, downloaded or not, with what each project decided about it. It is mostly a resource for Claude. Before a search, `/lit:search` checks what the collection already holds. When you ask what you have on a topic, or what a paper says, Claude searches the collection first.
+
+### Setting it up
+
+1. Make a folder for it, for example `~/Dropbox/lit-collection/`, where every computer you work on sees it.
+2. Add its path to lit's [settings](#settings) file, `~/.config/lit/settings.toml`:
+   ```toml
+   collection = "~/Dropbox/lit-collection"
+   ```
+3. In each project you want in the collection, add a file `lit.toml` at the root of its repository, and commit it:
+   ```toml
+   collection = "in"
+   ```
+
+A project without `lit.toml`, or with `collection = "out"`, stays out: lit writes nothing of it to the collection, and its lit searches don't use the collection. Every clone and worktree of a project carries its answer. lit never writes a `lit.toml`.
+
+### What it does
+
+- `/lit:collection` imports a project's papers. It reads and copies, and changes nothing in the project.
+- In a project that is in, `/lit:search`, `/lit:screen` and `/lit:retrieve` add what they find and decide as they go.
+- Each file gets the paper it is. When only one candidate's title stands on lines of its own on the file's first page, with its first author and year, lit decides, unless the page opens as a correction, a retraction, a comment, a reply or a review. Otherwise an agent compares the first page with the candidates, quoting what it checked. What stays unsure goes on a short list for you, `review/<computer>.csv` in the collection folder.
+- `lit collection find`, `text` and `show` search the records and the papers' text, from any folder. They match words, not meaning.
+- A search plan can name the collection as a strand (`source = "collection"`). `prisma.md` counts its records as "own collection", under other methods.
+
+### What leaves the machine
+
+| Sent | To |
+|---|---|
+| The DOIs printed in a file, and the identifiers you type in your list | OpenAlex and Crossref |
+| The title-like lines of a file's first page, with emails, addresses, links and download stamps removed; never for a file in a project's `notes/lit/sources/` | OpenAlex, and Crossref when OpenAlex has no match |
+| `contact_email`, only when you set it | OpenAlex and Crossref |
+
+Your keys go with the calls when you set them, and are never logged. Each service sees your machine's IP address, along with which papers it is asked about. Agents read first pages as part of your Claude Code session, like any file Claude reads.
+
+### What Dropbox receives
+
+Everything in the collection folder: every file, its full text, and the projects' names, the runs, the papers and their screening decisions. Choose the folder with that in mind.
+
+When a project goes out later (`collection = "out"`), lit hides it on every computer: its runs, and the files only it holds, drop out of every search. Its records and files stay in the folder. lit can't remove them, or any file, from the collection.
+
+The collection's database is on each computer, in lit's cache folder, and never in the collection folder. Delete it, and lit builds it again from the folder.
+
 ## The reference lookup
 
 `lit lookup` is the lookup that the kit's `check_bib.py --lookup` runs.
@@ -164,6 +208,7 @@ For each skill, the table gives:
 | `contact_email` | An address for OpenAlex and Crossref. Fill it in only if you want it sent to them. |
 | `library_proxy` | Your library's proxy prefix for DOI links, for `/lit:retrieve`'s library list |
 | `library_search` | A catalogue search URL with `{query}`, for books and chapters on the same list |
+| `collection` | The folder of lit's collection (see `/lit:collection`); none when the line is left out |
 
 lit never downloads through `library_proxy` or `library_search`.
 
@@ -177,6 +222,8 @@ lit's launcher in a terminal is `~/.local/share/lit/plugin/bin/lit`. This fixed 
 | Data | `~/.local/share/lit` | `XDG_DATA_HOME` | `LIT_DATA_DIR` |
 | Cache | `~/.cache/lit` | `XDG_CACHE_HOME` | `LIT_CACHE_DIR` |
 | State | `~/.local/state/lit` | `XDG_STATE_HOME` | `LIT_STATE_DIR` |
+
+The collection's database is in the cache folder's `collection/`. Its call log, saved answers, queue and agents' batches are in the state folder's `collection/`, beside this computer's ID, `collection-computer`.
 
 ## Known issues
 

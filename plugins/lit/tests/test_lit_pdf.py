@@ -1,5 +1,6 @@
 """poppler with limits (lit spec §6.1, §6.2): pages 1-3 as text, a scan's empty text layer, page 1 rendered, an
 unreadable file told from a scan, the output cut as it is read, the clock, and a missing poppler named."""
+import os
 import time
 
 import pytest
@@ -52,12 +53,44 @@ def test_the_cap_stops_a_run_that_writes_on(monkeypatch):
 
 
 def test_the_clock_stops_a_slow_run_and_a_refused_limit_is_skipped(monkeypatch):
-    monkeypatch.setattr(lit_pdf, "TIMEOUT_S", 0.3)
+    monkeypatch.setattr(lit_pdf, "TIMEOUT_S", 1)            # whole: _limits gives it to setrlimit, which refuses a float
+    start = time.monotonic()
     assert lit_pdf._run(["sleep", "5"]) is None
+    assert 0.9 <= time.monotonic() - start < 4               # stopped by the clock, not by sleep's end or Popen failing
     def refuse(*args):
         raise ValueError("not here")
     monkeypatch.setattr(lit_pdf.resource, "setrlimit", refuse)       # forked into the child as it is
     assert lit_pdf._run(["echo", "fine"]) == b"fine\n"
+
+
+def fake_pdftotext(tmp_path, monkeypatch, body: str) -> None:
+    """A pdftotext on PATH that runs `body` (sh), so the clock and the cap are tested without poppler."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    script = folder / "pdftotext"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+
+
+def test_extract_tells_a_timeout_from_an_unreadable_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(lit_pdf, "TIMEOUT_S", 1)            # whole: setrlimit refuses a float in the child
+    fake_pdftotext(tmp_path, monkeypatch, "exec sleep 5")
+    f = tmp_path / "a.pdf"
+    assert lit_pdf.extract(f) == lit_pdf.Extract(None, False, True)
+    assert lit_pdf.text(f) is None
+    (tmp_path / "bin" / "pdftotext").write_text("#!/bin/sh\nexit 1\n")
+    assert lit_pdf.extract(f) == lit_pdf.Extract(None, False, False)
+    assert lit_pdf.text(f) is None
+
+
+def test_extract_reports_a_cut(tmp_path, monkeypatch):
+    fake_pdftotext(tmp_path, monkeypatch, "head -c 5000 /dev/zero | tr '\\0' a")
+    monkeypatch.setattr(lit_pdf, "TEXT_CAP", 1000)
+    monkeypatch.setattr(lit_pdf, "CHUNK", 100)
+    got = lit_pdf.extract(tmp_path / "a.pdf")
+    assert got.cut is True and got.timeout is False and got.text == "a" * 1000
+    assert lit_pdf.text(tmp_path / "a.pdf") == "a" * 1000
 
 
 def test_a_missing_poppler_is_named(monkeypatch):

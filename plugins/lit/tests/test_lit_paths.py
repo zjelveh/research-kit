@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 import lit_paths
+from collection_kit import coll, set_collection  # noqa: F401 - coll is a fixture
 from lit_paths import LitError
 
 REPO = Path(__file__).resolve().parents[3]
@@ -13,7 +14,7 @@ REPO = Path(__file__).resolve().parents[3]
 def test_the_plugin_and_the_marketplace():
     plugin = json.loads((REPO / "plugins" / "lit" / ".claude-plugin" / "plugin.json").read_text())
     kit = json.loads((REPO / "plugins" / "kit" / ".claude-plugin" / "plugin.json").read_text())
-    assert plugin["name"] == "lit" and plugin["version"] == lit_paths.version() == "0.6.3"
+    assert plugin["name"] == "lit" and plugin["version"] == lit_paths.version() == "0.7.0"
     assert plugin["license"] == "MIT AND Apache-2.0" and plugin["author"] == kit["author"]
     market = json.loads((REPO / ".claude-plugin" / "marketplace.json").read_text())
     entry = next(p for p in market["plugins"] if p["name"] == "lit")
@@ -41,8 +42,16 @@ def test_the_folders(monkeypatch, tmp_path, fn, var, xdg, fallback):
 
 def test_settings_default_when_there_is_no_file():
     assert lit_paths.settings() == {"contact_email": "", "library_proxy": "", "library_search": "",
-                                    "user_agent_name": "research-kit-lit"}
-    assert lit_paths.user_agent() == "research-kit-lit/0.6.3"
+                                    "user_agent_name": "research-kit-lit", "collection": ""}
+    assert lit_paths.user_agent() == "research-kit-lit/0.7.0"
+
+
+def test_the_collection_setting(coll):
+    assert lit_paths.collection_dir() == coll
+    (lit_paths.config_dir() / "settings.toml").unlink()
+    assert lit_paths.collection_dir() is None                  # no file: no collection
+    set_collection("~/Dropbox/lit-collection")                 # the README's example; the folder need not exist
+    assert lit_paths.collection_dir() == Path.home() / "Dropbox" / "lit-collection"
 
 
 def test_the_template_is_written_once_and_reads_as_the_defaults():
@@ -60,6 +69,9 @@ def test_the_template_is_written_once_and_reads_as_the_defaults():
     ('user_agent_name = "me@example.org"\n', "user_agent_name: letters, digits"),
     ('library_search = "https://catalog.example.edu/search"\n', "library_search: needs {query}"),
     ('library_proxy = "proxy.example.edu"\n', "library_proxy: a URL"),
+    ('collection = "notes/lit-collection"\n', "collection: an absolute path"),
+    ('collection = "/tmp/lit-collection"\n', "collection: /tmp/lit-collection is in a temporary folder"),
+    ('collection = 5\n', "collection: must be a quoted string"),
     ('contact_email = "\n', "settings.toml")])
 def test_a_bad_setting_names_its_key(text, msg):
     lit_paths.config_dir().mkdir(parents=True)

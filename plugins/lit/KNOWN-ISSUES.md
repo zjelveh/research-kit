@@ -142,6 +142,21 @@
 - **The inbox is never modified:** its files are read and copied, never moved; unmatched and unreadable files stay, and their names aren't logged. One exception: a filing is logged before its file moves in, so when an inbox stops between the two and the file is never filed, its name stays in `calls.jsonl`.
 - **Merges** move a retired paper's PDF, text and page image to the kept paper (as `<kept>.prev.pdf` when it has its own, or `<kept>.prev-<old>.pdf` when that name is taken), and its earlier copies (`<old>.prev*`) to the next free names; a merge never overwrites a file, and the inbox counts every `.prev` copy as filed before. Its retrieval goes with the file the kept paper ends up with, also when a crash left the retired paper's row in `works.csv`.
 
+## The collection
+
+- **Words, not meaning.** `find`, `text` and the strand match words, with their forms ("towns" finds "town"), best matches first. Two wordings of one idea are two searches.
+- **PDF pages.** `text` gives the page of the PDF, counted from its first page. A cover page shifts it from the printed page number.
+- **Scans** (under 200 characters of text on the first three pages) aren't searched by their text, and go to your list to be identified. lit does no OCR.
+- **Word files.** A `.docx` file's text is read, without page numbers. A `.doc` file is stored, but its text isn't read; `status` counts them. HTML, EPUB and image files aren't stored; `add` lists them.
+- **Two computers' text** of one file can differ when their poppler versions differ. lit searches one of them: that of the lowest computer ID.
+- **A renamed or copied computer.** lit refuses to write when its own index file was last written under another host name, as when its state folder was copied to another machine, or the machine was renamed. Delete the file `collection-computer` in lit's state folder, and lit makes a new ID.
+- **A computer that stopped running** keeps the files it owns from being identified elsewhere until another computer runs `lit collection claim`.
+- **Dropbox's conflicted copies,** and other files that lit didn't write in the collection folder, are listed by `status` and never read.
+- **A file that hasn't synced yet** (its size or SHA-256 doesn't match its name) is "not synced here yet", and is used once it arrives.
+- **A paper's key** (its smallest DOI, and so on) can change when a new identifier arrives. Nothing stores it: use any of the paper's identifiers.
+- **A project that goes out** is hidden, not removed: its files and records stay in the folder.
+- **Files twice.** A project keeps its own copy of each file the import read, so for now a file is in the project and in the collection.
+
 ## Time and tokens
 
 - **Claude Code's session format** is internal to Claude Code and changes between versions. `lit usage` reads a few fields only; a line it can't read is skipped and counted, a file it can't read is listed under Notes, and a run whose requests carry no usage shows `?`. A change in how Claude Code marks turns, agents or notices could move tokens between runs without any line failing: after a Claude Code update, read the Notes, and compare a skill's numbers with the ones before.

@@ -25,6 +25,9 @@ Claude or given by the user, is kept in notes/lit/, never only in a temporary fo
       write notes/lit/inbox/needs_download.md: the references without a copy, for the user to download there
   sources.py strays [--all] [--names] [--ignore <path>]
       documents that exist only in a temporary folder of this session, or of --all the project's sessions
+  sources.py private
+      print the SHA-256 of each file that this computer holds as private, one a line: what lit's collection leaves
+      out (lit collection add --skip-list)
 
 Every command takes --project P (default: the current folder, or one above it). None uses the network. The files stay
 out of git; the index, notes/lit/sources.csv, is committed. Exit: 0 ok, 1 something to fix, 2 error. """
@@ -677,6 +680,20 @@ def needs_text(lib: Library, refs: References, keys: list[str]) -> str:
 
 # -- the command line ------------------------------------------------------------------------------------------------
 
+def private(lib: Library) -> int:
+    """The SHA-256 of each file that this computer holds as private, one a line, for lit's collection to leave out
+    (lit collection add --skip-list). It reads the record, the index and the files, and writes nothing."""
+    lib.read_record()
+    lib.read_index(save=False)
+    shas = set(lib.record.shas)
+    for name, path in lib.files().items():
+        sha = lib.sha_of(path)
+        if is_private(lib, name, sha):
+            shas.add(sha)
+    print("".join(f"{s}\n" for s in sorted(shas)), end="")
+    return 0
+
+
 def where(lib: Library, inbox: str | None) -> int:
     """The folder that holds the sources; with --inbox, the inbox, and with a name a new, empty file there for a
     download: a name that no file has, so that a download never replaces one, and never one of the library's."""
@@ -725,7 +742,7 @@ def parser() -> argparse.ArgumentParser:
     out.append(p)
     p = sub.add_parser("check")
     p.add_argument("keys", nargs="*", metavar="KEY")
-    out += [p, sub.add_parser("needs")]
+    out += [p, sub.add_parser("needs"), sub.add_parser("private")]
     p = sub.add_parser("strays")
     p.add_argument("--all", action="store_true", help="every session of this project, not only this one")
     p.add_argument("--names", action="store_true", help="every name, not the first 20 of each folder")
@@ -750,7 +767,7 @@ def main(argv: list[str] | None = None) -> int:
             return strays(lib, every=a.all, names=a.names, ignore=a.ignore)
         run = {"where": lambda: where(lib, a.inbox), "add": lambda: add(lib, a), "index": lambda: index(lib),
                "none": lambda: none(lib, a.key, a.why), "check": lambda: check(lib, a.keys),
-               "needs": lambda: needs(lib)}
+               "needs": lambda: needs(lib), "private": lambda: private(lib)}
         return run[a.cmd]()
     except Refused as e:
         print(f"sources: {e}", file=sys.stderr)

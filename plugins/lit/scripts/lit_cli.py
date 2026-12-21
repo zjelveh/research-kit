@@ -42,6 +42,28 @@ USAGE = """usage: lit <command> [args]
     decide include|unsure|exclude|review|wrong-document W0012 ... --stage abstract|fulltext [--code C] [--note T]
                                   record a decision the user gave in chat; unsure is for title and abstract,
                                   wrong-document for full text
+  collection <action>             lit's collection: one store of the papers across projects (the collection setting)
+    project <path>... [--project NAME]
+                                  the project each path belongs to, and whether it is declared in
+    add <path>... [--project NAME] [--skip-list FILE]
+                                  store PDFs and Word files, with their text
+    sync <run>... [--project NAME]
+                                  write what a run holds that the collection lacks; the run is left as it is
+    identify                      find candidates, and settle what the automatic test can
+    resume                        run the queued calls that are due
+    batch [--count] [--all]       write the next batch of files for an agent to identify
+    ingest <file>...              record agents' answers
+    review                        write this computer's list for the user
+    apply                         record the answers the user filled in there
+    claim <sha256> | --from <computer>
+                                  take over files whose owner no longer runs
+    link [--distinct] <a> <b>     two identifiers are one paper, or are not
+    exclude <identifier|sha256> --why <text>
+                                  take a paper or a file out of every search
+    find <words> [--year Y[-Y]] [--author NAME] [--project NAME] [--limit N] [--json]
+    text <words> [--paper ID] [--limit N] [--json]
+    show <identifier|sha256> [--json]
+    status                        files, papers, identification, what waits, and each computer's last event
   status <run>                    rebuild status.md, recall.md and needs_download.md; print the OpenAlex budget
   usage [--all|--project DIR] [--since DATE] [--skill PFX ...] [--runs] | --run <run>
                                   time and tokens per skill run, from Claude Code's session files"""
@@ -210,6 +232,12 @@ def cmd_screen(args: list[str]) -> int:
     return run_on(a.run, "screen", work, network=False)
 
 
+def cmd_collection(args: list[str]) -> int:
+    """`lit collection <action>` (collection spec §3, §4): it opens no run."""
+    import lit_collection_cli
+    return lit_collection_cli.main(args)
+
+
 def cmd_status(args: list[str]) -> int:
     import lit_views
     a = _parse("status", args)
@@ -242,7 +270,7 @@ def cmd_usage(args: list[str]) -> int:
 COMMANDS = {"setup": cmd_setup, "lookup": cmd_lookup, "init": cmd_init, "merge": cmd_merge, "link": cmd_link,
             "search": cmd_search, "resume": cmd_resume, "verify": cmd_verify,
             "ingest": cmd_ingest, "abstracts": cmd_abstracts, "fetch": cmd_fetch, "inbox": cmd_inbox,
-            "confirm": cmd_confirm, "screen": cmd_screen,
+            "confirm": cmd_confirm, "screen": cmd_screen, "collection": cmd_collection,
             "status": cmd_status, "usage": cmd_usage}
 
 

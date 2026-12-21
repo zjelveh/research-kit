@@ -588,3 +588,37 @@ def test_renaming_this_computers_file_keeps_another_computers_row_of_that_name(t
     assert run(b, "add", lit(b) / "sources" / "report.pdf", "--name", "b report") == 0
     assert names(b) == ["sources/b-report.pdf"]
     assert ids(b) == sorted([("sources/b-report.pdf", sha(mine_b)), ("sources/report.pdf", sha(mine_a))])
+
+
+# -- private: what lit's collection leaves out (collection spec §3.2) --------------------------------------------------
+
+def tree(p: Path) -> dict:
+    """Every file under notes/lit/ and the record, with its bytes."""
+    found = {f: f.read_bytes() for f in lit(p).rglob("*") if f.is_file()}
+    path = Library(p).record_file
+    return {**found, path: path.read_bytes()} if path.is_file() else found
+
+
+def test_private_lists_this_computer_s_private_files(p, tmp_path, capsys):
+    draft = pdf("A draft that isn't public")
+    assert run(p, "add", put(tmp_path / "d.pdf", draft), "--name", "draft", "--private") == 0
+    assert run(p, "add", put(tmp_path / "w.pdf", WIDGETS), "--key", "smith2019") == 0
+    before = tree(p)
+    capsys.readouterr()
+    assert run(p, "private") == 0
+    assert capsys.readouterr().out == f"{sha(draft)}\n"
+    assert tree(p) == before
+
+
+def test_private_holds_a_private_key_s_file(p, tmp_path, capsys):
+    assert run(p, "add", put(tmp_path / "w.pdf", WIDGETS), "--key", "smith2019", "--private") == 0
+    capsys.readouterr()
+    assert run(p, "private") == 0
+    assert capsys.readouterr().out == f"{sha(WIDGETS)}\n"
+
+
+def test_private_with_none(p, tmp_path, capsys):
+    assert run(p, "add", put(tmp_path / "w.pdf", WIDGETS), "--key", "smith2019") == 0
+    capsys.readouterr()
+    assert run(p, "private") == 0
+    assert capsys.readouterr().out == ""

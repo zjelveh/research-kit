@@ -1136,8 +1136,13 @@ def review(store) -> None:
 
 
 def read_review(path: Path) -> list[dict]:
-    """review.csv's rows as a spreadsheet saved them: UTF-8 with or without a BOM, or Windows-1252; commas or
-    semicolons; columns by name."""
+    """review.csv's rows as a spreadsheet saved them (read_sheet)."""
+    return read_sheet(path, NEEDED)
+
+
+def read_sheet(path: Path, needed) -> list[dict]:
+    """A list lit wrote for the user, as a spreadsheet saved it: UTF-8 with or without a BOM, or Windows-1252; commas
+    or semicolons; columns by name, `needed` the ones read. Screening's review.csv and the collection's list."""
     raw = path.read_bytes()
     try:
         text = raw.decode("utf-8-sig")
@@ -1148,12 +1153,12 @@ def read_review(path: Path) -> list[dict]:
         reader = csv.reader(io.StringIO(text, newline=""), delimiter=sep)
         try:
             head = [name.strip().lower() for name in next(reader, [])]
-            if set(NEEDED) <= set(head):
+            if set(needed) <= set(head):
                 return [{k: v.strip() for k, v in zip(head, row)} for row in reader]
         except csv.Error as e:
             raise LitError(f"{path.name}: can't be read ({e}); save it as CSV") from None
         best = max(best, head, key=len)
-    missing = next(k for k in NEEDED if k not in best)
+    missing = next(k for k in needed if k not in best)
     raise LitError(f"{path.name}: no column {missing}; save it as CSV, with the columns lit wrote")
 
 

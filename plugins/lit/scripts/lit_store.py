@@ -6,7 +6,8 @@ before releasing it, also on a deferral or an error. IDs are assigned once and n
 (identity, by, sha256, size) go through log_call's keywords, and its PDFs move with retire(). commands.jsonl gets a
 start line when a command takes the lock and an end line before the views are rebuilt (lit usage spec §8). The
 screening's record (screening spec §6) is criteria.jsonl, batches.jsonl and decisions.jsonl, only appended to, and
-screening.json; criteria.md is hand-written, and only lit_criteria reads it."""
+screening.json; criteria.md is hand-written, and only lit_criteria reads it. After the views, a run in a project
+declared in writes what changed to lit's collection (lit_collection_runs), when one is set."""
 from __future__ import annotations
 
 import contextlib
@@ -260,7 +261,11 @@ class Store:
                                                           "exit": exit_code_for(exc, store)})
                 finally:
                     import lit_views
-                    lit_views.rebuild(store)           # rebuilt even when the end line can't be written
+                    try:
+                        lit_views.rebuild(store)           # rebuilt even when the end line can't be written
+                    finally:
+                        import lit_collection_runs
+                        lit_collection_runs.after_command(store, command)      # collection spec §3.1
         finally:
             os.close(fd)                                   # closing releases the lock
 

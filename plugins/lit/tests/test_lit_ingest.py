@@ -189,3 +189,12 @@ def test_a_line_with_a_lone_surrogate_is_skipped(run, net, capsys):
     assert "w1-9.jsonl:1: not a find or status line; skipped" in capsys.readouterr().err
     with Store.open(run, "status") as store:
         assert [c["agent_status"] for c in store.calls() if "agent_status" in c] == ["nothing"]
+
+
+def test_find_dois_finds_every_doi():
+    import lit_ingest
+    text = ("See doi:10.5555/w.1. and https://doi.org/10.5555/w.2?x=1, then 10.5555/W.3.pdf;\n"
+            "and once more 10.5555/w.1 here.")
+    assert lit_ingest.find_dois(text) == ["10.5555/w.1", "10.5555/w.2", "10.5555/w.3"]
+    assert lit_ingest.find_doi(text) == "10.5555/w.1"
+    assert lit_ingest.find_dois("no DOI here") == [] and lit_ingest.find_doi("no DOI here") is None

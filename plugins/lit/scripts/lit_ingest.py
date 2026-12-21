@@ -31,13 +31,22 @@ KINDS = {"article": "article", "report": "report", "working paper": "report", "c
 DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>]+")
 
 
+def find_dois(text: str) -> list[str]:
+    """Every DOI in a text (a citation, a URL, a file's pages), each without a URL's ?query, #fragment or trailing
+    .pdf, lower case; each once, in the order found."""
+    out = []
+    for m in DOI_RE.finditer(text):
+        doi = re.split(r"[?#]", m.group(), maxsplit=1)[0].rstrip(".,;)")
+        doi = re.sub(r"\.pdf$", "", doi, flags=re.I).rstrip(".,;)").lower()
+        if doi and doi not in out:
+            out.append(doi)
+    return out
+
+
 def find_doi(text: str) -> str | None:
     """The first DOI in a citation or URL, without a URL's ?query, #fragment or trailing .pdf."""
-    m = DOI_RE.search(text)
-    if not m:
-        return None
-    doi = re.split(r"[?#]", m.group(), maxsplit=1)[0].rstrip(".,;)")
-    return re.sub(r"\.pdf$", "", doi, flags=re.I).rstrip(".,;)").lower() or None
+    found = find_dois(text)
+    return found[0] if found else None
 
 
 def confirm(citation: str, cands: list[dict]) -> dict | None:

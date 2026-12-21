@@ -73,9 +73,10 @@ def by_doi(client, doi: str, purpose: str, paper: str | None = None, strict: boo
     return parse_item(msg) if isinstance(msg, dict) else None
 
 
-def bibliographic(client, citation: str, purpose: str, rows: int = 5, strict: bool = False) -> list[dict]:
+def bibliographic(client, citation: str, purpose: str, rows: int = 5, strict: bool = False,
+                  paper: str | None = None) -> list[dict]:
     reply = client.call(SERVICE, WORKS, {"query.bibliographic": citation, "rows": str(rows)}, purpose=purpose,
-                        pause="crossref", count=_count)
+                        pause="crossref", paper=paper, count=_count)
     if strict:
         answered(reply, SERVICE)
     msg = reply.data.get("message") if reply.found and isinstance(reply.data, dict) else None

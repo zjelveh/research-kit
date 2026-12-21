@@ -76,7 +76,7 @@ def test_every_box_adds_up_at_every_point(tmp_path):
     c = adds_up(run)
     assert c["identified"] == {
         "databases": {"by_source": {"crossref": 1, "openalex": 12}, "total": 13},
-        "other": {"by_source": {"web": 3, "known": 1, "lookup": 1, "citation": 0}, "total": 5}}
+        "other": {"by_source": {"web": 3, "known": 1, "lookup": 1, "citation": 0, "collection": 0}, "total": 5}}
     assert c["duplicates"] == {"databases": 1, "other": 1} and c["papers"] == {"databases": 12, "other": 4, "total": 16}
     assert c["out_of_scope"] == {"language": 1, "type": 1, "year": 1, "total": 3}      # W0001 once, by its first reason
     assert (c["screened"], c["open"]["not_screened"], c["open"]["in_batches"]) == (0, 13, 13)
