@@ -26,7 +26,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kitlib import PLUGIN_ROOT, GitTimeout, KitError, git, git_timeout, read_env, time_left  # noqa: E402
+from kitlib import (CONFIG_REL, PLUGIN_ROOT, GitTimeout, KitError, claude_config_dir, git, git_timeout,  # noqa: E402
+                    in_effect, read_env, time_left)
 import code_map  # noqa: E402
 
 CODE_EXT = {".R", ".r", ".Rmd", ".qmd", ".py", ".sh", ".sql", ".stan", ".jl", ".do"}
@@ -345,8 +346,38 @@ def now_iso() -> str:
 
 
 def context_paths(project: Path) -> str:
-    lines = [f"- `{project / rel}`" for rel in ("CLAUDE.md", "state/DECISIONS.md") if (project / rel).is_file()]
+    """The decisions log; outside a kit project the project's CLAUDE.md too, since only a kit project's brief lists it
+    among the requirements."""
+    rels = ["state/DECISIONS.md"] + ([] if (project / CONFIG_REL).is_file() else ["CLAUDE.md"])
+    lines = [f"- `{project / rel}`" for rel in rels if (project / rel).is_file()]
     return "\n".join(lines) or "- none"
+
+
+TOUCHES = "where the change touches it"
+
+
+def requirements(project: Path) -> str:
+    """The brief's list of the files whose rules govern the change, by absolute path: the rules in effect, the user's
+    every-project CLAUDE.md and the project's when they exist, and the kit's skills for code, numbers, tables and
+    figures, with the figure style in effect beside its skill (the table style only seeds a new paper's params.yml,
+    whose table_* entries the tables skill names as the paper's style). None outside a kit project. The KitError
+    in_effect raises when the rules can't be found stops the review: without them it would check the change against
+    nothing."""
+    if not (project / CONFIG_REL).is_file():
+        return "- none: this repo isn't a research-kit project, so this section's instructions don't apply"
+    lines = [f"- `{in_effect('rules')[0]}`: the kit's rules in effect"]
+    user = (claude_config_dir() / "CLAUDE.md").absolute()
+    if user.is_file():
+        lines.append(f"- `{user}`: the user's rules for every project")
+    if (project / "CLAUDE.md").is_file():
+        lines.append(f"- `{project / 'CLAUDE.md'}`: the project's rules")
+    skills = PLUGIN_ROOT / "skills"
+    lines += [f"- `{skills / 'code' / 'SKILL.md'}`",
+              f"- `{skills / 'numbers' / 'SKILL.md'}`, {TOUCHES}",
+              f"- `{skills / 'tables' / 'SKILL.md'}`, {TOUCHES}",
+              f"- `{skills / 'figures' / 'SKILL.md'}`, {TOUCHES}, with the figure style in effect, "
+              f"`{in_effect('figure-style')[0]}`"]
+    return "\n".join(lines)
 
 
 def fill_brief(project: Path, start: str, how: str, head: str, reviewed: str, dirty: bool,
@@ -357,6 +388,7 @@ def fill_brief(project: Path, start: str, how: str, head: str, reviewed: str, di
                  else "committed work only",
         "FILES": "\n".join(f"  - `{f}`" for f in files),
         "CONTEXT": context_paths(project),
+        "REQUIREMENTS": requirements(project),
         "PLAN": f"`{plan}`" if plan else "none",
         "AUTHOR": author.strip() if author and author.strip() else "(none given)",
         "CODE_MAP": code_map.review_section(project, files, start),
@@ -489,7 +521,7 @@ def run_codex(cmd: list[str], copy: Path, brief: str, log: Path, timeout_s: floa
 
 
 SEVERITIES = ("high", "medium", "low")
-CATEGORIES = {"code bug", "wrong number", "reasoning error", "overclaim", "test gap"}
+CATEGORIES = {"code bug", "wrong number", "reasoning error", "overclaim", "test gap", "rule"}
 TOP_KEYS = {"summary_markdown", "findings", "verified", "not_checked"}
 FINDING_KEYS = {"id", "severity", "category", "file", "line", "claim", "evidence", "suggested_fix"}
 

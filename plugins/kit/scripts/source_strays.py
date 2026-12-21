@@ -18,7 +18,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kitlib import KitError, git  # noqa: E402
+from kitlib import KitError, claude_config_dir, git  # noqa: E402
 from source_files import have, kind, page, pdf_info, sha256  # noqa: E402
 from source_library import Library, git_env  # noqa: E402
 
@@ -94,10 +94,6 @@ def sharer(root: Path) -> Path | None:
     return None
 
 
-def config_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
-
-
 def temporary_root() -> Path:
     return Path(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp").expanduser() / f"claude-{os.getuid()}"
 
@@ -125,7 +121,7 @@ def safe_id(session: str) -> bool:
 
 def roots() -> tuple[tuple[Path, str], ...]:
     """Where Claude Code keeps its sessions' folders, and the name of the one in each session's folder."""
-    return (temporary_root(), "scratchpad"), (config_dir() / "projects", "tool-results")
+    return (temporary_root(), "scratchpad"), (claude_config_dir() / "projects", "tool-results")
 
 
 def session_folders(lib: Library, session: str | None) -> tuple[list[Path], list[Path], dict[str, Path]]:
@@ -143,7 +139,7 @@ def session_folders(lib: Library, session: str | None) -> tuple[list[Path], list
                         found.append(root / name / sid / last)
                     sessions.add(sid.removesuffix(".jsonl"))
         shared = names.shared
-    images = [config_dir() / "image-cache" / sid for sid in sorted(sessions) if safe_id(sid)]
+    images = [claude_config_dir() / "image-cache" / sid for sid in sorted(sessions) if safe_id(sid)]
     return found, [d for d in images if any(not n.startswith(".") for n in listing(d))], shared
 
 
@@ -153,7 +149,7 @@ def project_files(lib: Library) -> dict[int, list[Path]]:
     """The project's files by size, in the checkout that holds the sources. Its linked worktrees are passed over, since
     what is only there goes with them; so are links, and Claude Code's own folders when they are in the project."""
     out: dict[int, list[Path]] = {}
-    apart = {temporary_root().resolve(), config_dir().resolve()}
+    apart = {temporary_root().resolve(), claude_config_dir().resolve()}
     for folder, dirs, files in os.walk(lib.home):
         here = Path(folder)
         dirs[:] = [d for d in dirs

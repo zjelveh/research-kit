@@ -7,8 +7,8 @@ import time
 import codex_review
 
 from build_fixture import git, init_repo, write
-from codex_review import REF_NS, main, review_status, validate
-from kitlib import KitError
+from codex_review import REF_NS, main, render_report, review_status, validate
+from kitlib import PLUGIN_ROOT, KitError
 from review_fixture import assert_stopped, code_project, fake_review, head, install_fake_codex
 
 
@@ -180,6 +180,32 @@ def test_a_codex_check_that_hangs_is_exit_3(tmp_path, monkeypatch):
     assert time.monotonic() - t0 < 20
     meta = json.loads((only_folder(p) / "meta.json").read_text())
     assert "login status did not answer within 1 s" in meta["notes"][0]
+
+
+def test_the_brief_of_a_codex_unavailable_run_has_the_requirements(tmp_path, monkeypatch):
+    """The Claude-only fallback reviews against this brief.md, so it checks the same requirements."""
+    install_fake_codex(tmp_path, monkeypatch, mode="nologin")
+    p = code_project(tmp_path)
+    assert run(p) == 3
+    text = (only_folder(p) / "brief.md").read_text()
+    req = text.split("## Requirements to check\n", 1)[1].split("\n## ", 1)[0]
+    assert f"`{PLUGIN_ROOT / 'skills' / 'code' / 'SKILL.md'}`" in req and "category is `rule`" in req
+
+
+def test_rules_that_cant_be_found_stop_the_review_with_exit_2(tmp_path, monkeypatch, capsys):
+    """A review that can't name the rules would check the change against nothing; there is no fallback brief."""
+    install_fake_codex(tmp_path, monkeypatch)
+    p = code_project(tmp_path)
+    write(p / "analysis" / "a.R", "x <- 99\n")                # dirty: the snapshot ref must go too
+    monkeypatch.setenv("KIT_PERSONAL_DIR", "relative/personal")
+    assert run(p) == 2
+    assert "KIT_PERSONAL_DIR='relative/personal' must be an absolute path" in capsys.readouterr().err
+    folder = only_folder(p)
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["status"] == "error" and "must be an absolute path" in meta["notes"][0]
+    assert meta["dirty"] is True and meta["reviewed"]          # the snapshot was taken, then its ref removed
+    assert not (folder / "brief.md").exists() and meta["command"] is None
+    assert git(p, "for-each-ref", REF_NS) == ""
 
 
 def test_codex_unavailable_keeps_the_snapshot_for_a_fallback_review(tmp_path, monkeypatch):
@@ -384,3 +410,16 @@ def test_validate():
                                  "line": "3", "claim": "c", "evidence": "e", "suggested_fix": "f"}]}
     problems = validate(bad)
     assert any("severity" in x for x in problems) and any("line" in x for x in problems)
+
+
+def test_a_finding_of_category_rule_passes_and_prints():
+    rule = {"id": "F1", "severity": "medium", "category": "rule", "file": "analysis/explore/q.R", "line": 1,
+            "claim": "rules.md: \"An explore script starts with three header lines\"; this one has none",
+            "evidence": "e", "suggested_fix": "f"}
+    data = {"summary_markdown": "s", "findings": [rule], "verified": [], "not_checked": []}
+    assert validate(data) == []
+    meta = {"folder": "r1", "base": "a" * 40, "reviewed": "b" * 40, "dirty": False, "changed_files": ["x.R"],
+            "model": None}
+    assert "### F1 (medium, rule): `analysis/explore/q.R:1`" in render_report(data, meta)
+    unknown = {**data, "findings": [{**rule, "category": "rules"}]}
+    assert validate(unknown) == ["finding 1: category 'rules'"]

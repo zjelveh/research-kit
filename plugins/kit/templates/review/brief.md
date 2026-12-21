@@ -39,6 +39,27 @@ reads of the library's data, found by text:
 
 {{CODE_MAP}}
 
+## Requirements to check
+
+The files whose rules govern this change:
+{{REQUIREMENTS}}
+
+How to use them:
+- Check the change against the rules these files set for code, parameters, tests, the pipeline and paper
+  outputs.
+- Skip the steps about how Claude works with the user: asking, approvals, chat, and when Claude commits. A
+  file the rules say to commit with the change (`frozen.yml`, `renv.lock`) is in scope, since the diff
+  shows it.
+- The skills' `"${CLAUDE_PLUGIN_ROOT}/bin/kit" …` commands are Claude's steps; you needn't run them.
+- An `@path` in a `CLAUDE.md` imports that file, relative to that `CLAUDE.md`'s folder (`~` is the home
+  folder): read it as part of the file.
+- Report each violation in the change as a finding whose claim quotes the rule and names its file (for a
+  rule from an imported file, that file). Its category is `rule`, unless it is also a `code bug` or a
+  `wrong number`, which keep their category.
+- A departure that `state/DECISIONS.md` or the project's `CLAUDE.md` records, with its reason, is not a
+  violation.
+- A rule the change doesn't touch is not a finding.
+
 ## What to look for
 
 - Bugs in code and in statistics: wrong formulas or samples, off-by-one bins, clustering or weighting
@@ -55,7 +76,7 @@ reads of the library's data, found by text:
 - Paths that matter but no test exercises.
 - Claims in the author's brief that the evidence does not support.
 
-Skip style and formatting.
+Skip code style and formatting that no listed requirement sets.
 
 ## Your answer
 

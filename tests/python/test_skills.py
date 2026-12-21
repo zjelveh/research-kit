@@ -444,3 +444,18 @@ def test_learn_routes_every_project_lessons_to_the_user_file_and_keeps_one_copy(
     assert "the test is scope" in learn
     assert "imports with `@path`" in learn
     assert "not also in the other" in learn
+
+
+def test_the_review_skill_and_the_guide_say_what_codex_checks():
+    """Codex requirements spec §2: what goes to Codex, and the category its rule findings take."""
+    skill = " ".join((SKILLS / "review" / "SKILL.md").read_text().split())
+    guide = " ".join(section((GUIDE / "how-it-works.md").read_text(), "## Code review", end="\n## ").split())
+    for text in (skill, guide):
+        for part in ("the project's `CLAUDE.md`", "code, numbers, tables and figures", "figure style",
+                     "sends these files to Codex"):
+            assert part in text, part
+    assert "the rules in effect" in skill and "`CLAUDE.md` for every project" in skill and "category `rule`" in skill
+    assert "your rules for every kit project" in guide and "`~/.claude/CLAUDE.md`" in guide
+    assert ("A `rule` finding whose quoted rule is neither in the file it names nor in a file that one imports with "
+            "`@path` is disputed on that alone.") in skill
+    assert "unless it is also a code bug or a wrong number" in skill

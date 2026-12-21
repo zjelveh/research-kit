@@ -6,7 +6,11 @@ description: Use when about to report a change to 2+ code files or a finished pl
 # Independent review
 
 Codex, a different model, reviews the change; you then check every finding against the code and the user
-approves the fixes.
+approves the fixes. In a kit project Codex also checks the change against the rules in effect, the user's
+own `CLAUDE.md` for every project, the project's `CLAUDE.md`, and the kit's code, numbers, tables and
+figures skills with the figure style in effect, so each review sends these files to Codex. A
+change that breaks one of their rules is a finding of category `rule`, unless it is also a code bug or a
+wrong number.
 
 ## 1. Write the author's brief
 
@@ -32,7 +36,8 @@ Open `report.md` and `findings.json`. For every finding, read the cited lines an
 it with the command or test Codex gave. Write `verdicts.md` in the review folder, one entry per finding:
 - **Confirmed**: what you checked.
 - **Disputed**: only with evidence (a line, a test output, a plan or decisions passage). "Looks fine" is
-  not evidence.
+  not evidence. A `rule` finding whose quoted rule is neither in the file it names nor in a file that one
+  imports with `@path` is disputed on that alone.
 - **Unclear**: the question for the user.
 
 ## 4. Report

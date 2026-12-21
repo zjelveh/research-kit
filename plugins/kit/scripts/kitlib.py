@@ -276,6 +276,11 @@ def data_dir() -> Path:
     return _env_dir("KIT_DATA_DIR", "XDG_DATA_HOME", Path.home() / ".local" / "share")
 
 
+def claude_config_dir() -> Path:
+    """Claude Code's configuration folder: CLAUDE_CONFIG_DIR, else ~/.claude."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+
+
 def stable_kit() -> Path:
     """The launcher through the stable path, which plugin updates don't move: git hooks and printed
     commands use it."""

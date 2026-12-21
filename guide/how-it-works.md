@@ -138,4 +138,6 @@ Use it for a correction that should hold from now on. The personal files live in
 2. Claude checks each finding against the code.
 3. Claude proposes fixes for your approval.
 
+In a kit project, Codex also checks the change against your rules for every kit project, Claude Code's `~/.claude/CLAUDE.md`, the project's `CLAUDE.md`, and the kit's skills for code, numbers, tables and figures, with your figure style. Each review sends these files to Codex.
+
 Run it before you report a change to 2+ code files as done.
