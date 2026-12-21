@@ -48,12 +48,19 @@ def test_a_doi_with_a_double_hyphen_passes_on_the_doi():
     ("Widgets in Small Towns", "Jane Doe", "pass"),               # tm 0.6 with the author
     ("Widgets in Small Towns", "Rob Roe", "check"),               # tm 0.6 without: kept for a person
     ("Widgets in Small Towns: A Field", "Rob Roe", "check"),       # tm 0.8 without
-    (TITLE, "Rob Roe", "pass"),                                    # tm 1.0 >= 0.85 alone
+    (TITLE, "Rob Roe", "check"),                                   # tm 1.0 without: title words alone never pass
     ("Widgets in Towns", "Jane Doe", "fail"),                      # tm 0.4
 ])
 def test_each_threshold(tmp_path, title_on_pdf, author_on_pdf, identity):
     s = lit_identity.score(text_of(tmp_path, paper_pdf(title_on_pdf, author_on_pdf)), paper())
     assert s.identity == identity, s.line()
+
+
+def test_a_generic_title_s_words_without_its_author_are_a_check(tmp_path):
+    # Another paper on the topic holds every word of a short, generic title (a book's, here) but not its author.
+    t = text_of(tmp_path, paper_pdf("Gizmo Price Index Analysis in Rural Towns", "Rob Roe"))
+    s = lit_identity.score(t, paper(title="Gizmo Price Index Analysis", author="Ann Poe"))
+    assert (s.matched, s.words, s.am, s.identity, s.kept) == (4, 4, False, "check", True)
 
 
 def test_an_unknown_author_counts_as_found(tmp_path):
@@ -88,7 +95,7 @@ def test_a_citation_standing_in_for_a_title_reaches_check_at_most(tmp_path):
     p = lit_identity.paper_of("W0002", works, {})
     assert p.versions == [Version(cite, "", citation=True)]
     s = lit_identity.score(t, p)
-    assert (s.tm >= 0.85, s.am, s.identity) == (True, None, "check")
+    assert (s.tm, s.am, s.identity) == (1.0, None, "check")
 
 
 def test_paper_of_takes_versions_and_dois_from_index_records_only():

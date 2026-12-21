@@ -80,7 +80,7 @@ For each PDF it prints the two best-matching selected papers and what it would d
 ```
 "${CLAUDE_PLUGIN_ROOT}/bin/lit" inbox <run> --apply
 ```
-files each PDF whose best match passes the identity check as `ok (library)`, never over a paper's `ok` file; a file filed before is skipped. A scan, a partial match, a tie, a paper with a title of fewer than 3 words, a replacement of an `ok` file and a correction of a wrong filing are made only when the user names the paper: `--apply --as <file.pdf>=<W>`. A scan filed that way then needs `confirm`; after `confirm <W> no`, the copy it replaced is still `pdfs/<W>.prev.pdf` (or, when that name was taken, `pdfs/<W>.prev-2.pdf` and so on), and `--as` can file it again. An unreadable file is reported and left. The inbox is never modified, and files that match nothing stay where they are.
+files each PDF whose best match passes the identity check as `ok (library)`, never over a paper's `ok` file; a file filed before is skipped. A scan, a match by title words only, a tie, a paper with a title of fewer than 3 words, a replacement of an `ok` file and a correction of a wrong filing are made only when the user names the paper: `--apply --as <file.pdf>=<W>`. A scan filed that way then needs `confirm`; after `confirm <W> no`, the copy it replaced is still `pdfs/<W>.prev.pdf` (or, when that name was taken, `pdfs/<W>.prev-2.pdf` and so on), and `--as` can file it again. An unreadable file is reported and left. The inbox is never modified, and files that match nothing stay where they are.
 
 ## Rules
 

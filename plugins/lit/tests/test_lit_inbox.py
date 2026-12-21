@@ -55,7 +55,7 @@ def inbox_lines(run):
 
 
 def test_ranking_by_doi_then_matched_words_with_a_generic_title(run, capsys):
-    put(run, "a.pdf", paper_pdf("An Introduction to Widgets in Small Towns: A Field Study", "Kim Zoe"))
+    put(run, "a.pdf", paper_pdf("An Introduction to Widgets in Small Towns: A Field Study", "Jane Doe and Rob Roe"))
     put(run, "b.pdf", paper_pdf("Rural Notes", "Ann Poe", doi="10.1234/g.3"))
     before = snapshot(run / "inbox")
     assert lit_cli.main(["inbox", str(run)]) == 0
@@ -65,6 +65,17 @@ def test_ranking_by_doi_then_matched_words_with_a_generic_title(run, capsys):
     assert "1. W0003" in b and "DOI on page 1" in b
     assert "would be filed as W0001 (ok (library))" in a and "would be filed as W0003" in b
     assert retrieval(run)["W0001"] == "" and snapshot(run / "inbox") == before
+
+
+def test_title_words_without_the_first_author_are_left_for_a_person(run, capsys):
+    # Every title word of W0001 and W0002, but neither first author: title words alone never pass.
+    put(run, "a.pdf", paper_pdf("An Introduction to Widgets in Small Towns: A Field Study", "Kim Zoe"))
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "W0001 (not tried): check; title words 5 of 5 (1.00); author not found" in out
+    assert "left in place: W0001 matches by title words only: name it with --as if it is the paper" in out
+    assert "inbox: 0 filed, 1 left in place" in out
+    assert retrieval(run)["W0001"] == ""
 
 
 def test_a_generic_title_never_replaces_a_good_file(run, capsys):

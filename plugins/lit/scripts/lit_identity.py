@@ -8,10 +8,11 @@ It reads pages 1-3 (pdftotext -layout), folded as lit_match folds titles (ligatu
 
 Outcomes, checked against every version of the paper (each record's title and first author), the best kept:
 `scan` (a text layer under 200 characters); `doi` (the paper's DOI, or a version's, printed on page 1); `pass`
-(tm >= 0.6 with am, or tm >= 0.85); `check` (tm >= 0.6 without am: kept for a person to confirm); `short` (fewer
-than 3 title words, so the title can't decide); `fail`. A citation standing in for a title (an unverified paper's)
-isn't a title (lit spec §5.4): its words include the venue's, so it reaches `check` at most. Only index records give
-DOIs and versions: a known.csv row's or an agent's DOI may be wrong."""
+(tm >= 0.6 with am); `check` (tm >= 0.6 without am, however many title words match: kept for a person to
+confirm, since a generic title's words, such as "Interrupted Time Series Analysis", are all in many papers on its
+topic); `short` (fewer than 3 title words, so the title can't decide); `fail`. A citation standing in for a title
+(an unverified paper's) isn't a title (lit spec §5.4): its words include the venue's, so it reaches `check` at most.
+Only index records give DOIs and versions: a known.csv row's or an agent's DOI may be wrong."""
 from __future__ import annotations
 
 import re
@@ -24,7 +25,7 @@ from lit_match import DASH_RE, STOPWORDS, fold, institutional, surname  # noqa: 
 from lit_merge import NOT_INDEXED, is_notice  # noqa: E402
 
 SCAN_CHARS = 200
-TM_WITH_AUTHOR, TM_ALONE = 0.6, 0.85
+TM_WITH_AUTHOR = 0.6
 MIN_WORDS = 3
 KEPT = ("doi", "pass", "check", "scan")
 RANK = {"doi": 5, "pass": 4, "check": 3, "short": 2, "fail": 1, "scan": 0}
@@ -82,7 +83,7 @@ class Score:
             return "doi"
         if self.words < MIN_WORDS:
             return "short"
-        if not self.citation and (self.tm >= TM_ALONE or (self.tm >= TM_WITH_AUTHOR and self.am is not False)):
+        if not self.citation and self.tm >= TM_WITH_AUTHOR and self.am is not False:
             return "pass"
         return "check" if self.tm >= TM_WITH_AUTHOR else "fail"
 

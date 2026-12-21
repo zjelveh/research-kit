@@ -123,7 +123,7 @@
 - **A citation standing in for a title** (an unverified paper's) holds the venue's and the authors' words too, so a file matched only by it is a `check` at most: a person confirms it.
 - **The DOI on page 1** passes whatever the title: a commentary or erratum that prints the paper's DOI on its first page passes too. Only page 1 is read for it, so a DOI in a reference list doesn't count.
 - **An unknown author counts as found:** an institution, or a surname under 3 letters. A PDF holding 60% of the title words of an institution's report passes.
-- **`check`** (60% to 85% of the title words, the first author not found) keeps the file and lists it in `status.md`; a person settles it with `lit confirm <run> <W> yes|no`.
+- **`check`** (60% of the title words or more, the first author not found) keeps the file and lists it in `status.md`; a person settles it with `lit confirm <run> <W> yes|no`. Title words alone never pass, however many: a generic title's words, such as "Interrupted Time Series Analysis", are all in many papers on its topic.
 - **Scans** (a text layer under 200 characters, and a first page that renders) are kept with that page as `pdfs/<W>-p1.png` for a person to look at. There is no OCR. A file poppler can't read is unreadable, not a scan: fetch and agents' links log it `error` and set it aside in `pdfs/rejected/`, and the inbox leaves it.
 - **Every version counts:** a preprint's PDF passes for its published paper by the preprint's own title and first author.
 

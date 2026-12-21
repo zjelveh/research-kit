@@ -106,7 +106,7 @@ def decide(top: list, papers: dict, works: dict) -> tuple[str | None, str]:
     if s.identity in ("doi", "pass"):
         return wid, ""
     if s.identity == "check":
-        return None, f"{wid} only in part: name it with --as if it is the paper"
+        return None, f"{wid} matches by title words only: name it with --as if it is the paper"
     return None, "not matched"
 
 
