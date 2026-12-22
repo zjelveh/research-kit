@@ -47,7 +47,7 @@ def repos(tmp_path):
     write(src, ".gitignore", ".venv\n")
     write(src, "README.md", "install acme-owner/research-kit\n")
     for rel in ("docs/specs/s.md", "docs/plans/p.md", "docs/measurements/m.md", "docs/reviews/r.md",
-                "bin/measure_hook_limit.py"):
+                "bin/measure_hook_limit.py", "lit.toml"):
         write(src, rel, "private\n")
     write(src, "private/leak_terms.txt", "# names\nsecretproj\n")
     commit_all(src)

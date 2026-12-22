@@ -33,7 +33,7 @@ A project is in the collection only when its repository says so: `lit.toml` at i
 
 The import reads and copies. It changes nothing in the projects, which keep their files.
 1. Ask the user for the folders to import.
-2. For each one, run `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection project <folder>`. It says which project the folder belongs to and whether it is declared in. For a folder outside git, ask the user for a name, and add `--project <name>` to this and the next commands. For a project not declared in, give the user the `lit.toml` line, and leave that folder out.
+2. For each one, run `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection project <folder>`. It says which project the folder belongs to and whether it is declared in. For a folder outside git, ask the user for a name, and add `--project <name>` to this and the next commands. For a project not declared in, give the user the `lit.toml` line, and leave that folder out. When it says a path is a link, tell the user and leave it out: never look up or import what a link leads to without the user.
 3. For a folder in a research-kit project (`.claude/research.yml` is in it or in a folder above it), list the project's private sources with the kit's launcher, `plugin/bin/kit` in the kit's data folder: `$KIT_DATA_DIR` when it is set, else `$XDG_DATA_HOME/research-kit` when `XDG_DATA_HOME` is an absolute path, else `~/.local/share/research-kit`. Write the list into a file in the session's scratchpad:
    ```
    <kit launcher> sources.py private --project <folder> > <scratchpad>/private.txt
@@ -42,7 +42,7 @@ The import reads and copies. It changes nothing in the projects, which keep thei
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/lit" collection add <folder> --skip-list <scratchpad>/private.txt
    ```
-   (`--skip-list` only for a research-kit project.) It stores each PDF and Word file once, with its text, and lists what it skipped: lit run folders, files of projects not declared in, and kinds it doesn't keep.
+   (`--skip-list` only for a research-kit project.) It stores each PDF and Word file once, with its text, and lists what it skipped: lit run folders, files of projects not declared in, kinds it doesn't keep, and links, which it never follows.
 5. For each lit run folder it listed: `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection sync <run>`.
 
 Run each with a 600-second timeout, or in the background for a large folder.

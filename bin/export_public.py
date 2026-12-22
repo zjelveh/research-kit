@@ -36,7 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import leak_check  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-EXCLUDE = ("docs", "private", "bin/measure_hook_limit.py")
+EXCLUDE = ("docs", "private", "bin/measure_hook_limit.py",
+           "lit.toml")         # this repo's own place in lit's collection; a public clone declares nothing (out)
 TERMS = "private/leak_terms.txt"
 PLUGINS = ("plugins/kit", "plugins/lit")   # each refused when it changed without a new version (lit spec §3)
 

@@ -25,6 +25,10 @@
   a preprint and its article that the run joined by title stay two papers (review fixes S7, S10). A person's
   `confirm no` gives a `not-this-paper` withdrawing the file's settlements that name the paper. Bytes no longer in
   the run (and anything in pdfs/rejected/) are never stored.
+- **No run reached through a link** writes anything (lit 0.7.1), nor a run holding a link among its own files (its
+  records, its calls, its decisions, its pdfs/ folder and the files directly in it, whose bytes the full-text
+  decisions are checked against; inbox/ aside, which the collection never reads): run_link. After a command, the
+  hook says so once; sync refuses it (exit 2), like add.
 - **A project not declared in** writes nothing. One with no declaration is said once per command, with the line to
   add; one declared out that the collection still shows gets its `project-out`. A checkout made before its project
   went out (its HEAD lacks the commit the `project-out` names) writes nothing either, and says so once.
@@ -89,6 +93,11 @@ def after_command(store, command: str) -> None:
     if folder is None:
         return
     try:
+        link = lit_project.through_link(store.run)
+        if link is not None:
+            print(f"lit: collection: {lit_project.link_said(store.run, link)}, so nothing of this run goes there; "
+                  f"{lit_project.USERS_CALL}", file=sys.stderr)
+            return
         p = lit_project.project_of(store.run)
         if not p.in_:
             if p.declared is None:
@@ -98,6 +107,11 @@ def after_command(store, command: str) -> None:
                 with contextlib.suppress(lit_collection.CollectionError):      # the next command marks it
                     db = lit_collection_db.current(lit_collection.open_collection(), wait=False)
                     lit_collection_db.mark(db.coll, db, p)
+            return
+        link = run_link(store.run)
+        if link is not None:
+            print(f"lit: collection: {lit_project.link_said(link, link)}, so nothing of this run goes there; "
+                  f"{lit_project.USERS_CALL}", file=sys.stderr)
             return
         lit_collection_db.need_fts5()
         db = lit_collection_db.current(lit_collection.open_collection(), wait=False)
@@ -183,10 +197,12 @@ def index_records(row: dict | None, records: dict) -> list[dict]:
 
 def kept_path(store, w: str, sha: str) -> Path | None:
     """The bytes a kept line names, in the run: pdfs/<w>.pdf when they are its, else a .prev copy that has them. Never
-    pdfs/rejected/."""
+    pdfs/rejected/, and never a link (run_link refuses such a run first; this holds if one appears meanwhile)."""
     pdfs = store.run / "pdfs"
+    if pdfs.is_symlink():
+        return None
     for path in [pdfs / f"{w}.pdf", *sorted(pdfs.glob("W*.prev*.pdf"))]:
-        if path.is_file() and lit_retrieval.digest(path) == sha:
+        if not path.is_symlink() and path.is_file() and lit_retrieval.digest(path) == sha:
             return path
     return None
 
@@ -388,6 +404,25 @@ def write_run(coll, db, store, p: lit_project.Project) -> Counter:
     return done
 
 
+def run_link(run: Path) -> Path | None:
+    """A link on the way to a run, among the files and folders directly in it, or directly in its pdfs/ folder, whose
+    files the kept lines and the full-text decisions are read against; inbox/ aside, which the collection never reads.
+    None when there is none."""
+    link = lit_project.through_link(run)
+    if link is not None:
+        return link
+    for entry in sorted(Path(run).iterdir()):
+        if entry.name == "inbox":
+            continue
+        if entry.is_symlink():
+            return entry
+        if entry.name == "pdfs" and entry.is_dir():
+            for f in sorted(entry.iterdir()):
+                if f.is_symlink():
+                    return f
+    return None
+
+
 def is_run(folder: Path) -> bool:
     return (folder / "plan.md").is_file() and (folder / "records.jsonl").is_file()
 
@@ -399,10 +434,18 @@ def written(done: Counter) -> str:
 
 def sync(coll, paths: list[Path], name: str | None) -> int:
     """`lit collection sync <run>...`: each run read through lit_store.Store, never Store.open. A run whose project
-    isn't in is refused (exit 2), the others written."""
+    isn't in is refused (exit 2), the others written. A run path that is, or goes through, a link is refused before
+    anything is read, and so is a run holding a link among its own files (run_link; lit 0.7.1)."""
     for path in paths:
+        link = lit_project.through_link(path)
+        if link is not None:
+            raise LitError(f"{lit_project.link_said(path, link)}; {lit_project.USERS_CALL}")
         if not is_run(path):
             raise LitError(f"{path}: not a lit run folder (no plan.md and records.jsonl)")
+        link = run_link(path)
+        if link is not None:
+            raise LitError(f"{lit_project.link_said(link, link)}, so nothing of {path} goes there; "
+                           f"{lit_project.USERS_CALL}")
     code = 0
     db = lit_collection_db.current(coll)            # the lock let go before files are stored and texts read (S4)
     for run in paths:

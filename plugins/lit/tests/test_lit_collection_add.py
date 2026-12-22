@@ -318,3 +318,111 @@ def test_add_refuses_a_folder_above_one_project_s_own(coll, tmp_path, capsys):
     assert capsys.readouterr().err.strip() == (f"lit: {parent} is above project kit-a's own folder: add {a} itself, so "
                                                "that its skip list applies")
     assert events(coll) == []
+
+
+# -- links are never followed (lit 0.7.1, the user 2026-12-21) ---------------------------------------------------------
+
+LINK_RULE = ("and lit's collection reads nothing through a link; whether what it leads to belongs in the collection "
+             "is the user's call")
+
+
+@pytest.mark.needs_poppler
+def test_links_in_a_folder_are_skipped_and_listed(coll, tmp_path, capsys):
+    """A linked file and a linked folder under an added folder are never read, nor is a broken link; add lists each."""
+    box = tmp_path / "box"
+    secret = put(box / "report.pdf", page1_pdf("An Invented Monitoring Report by Arm", "Jane Doe"))
+    put(box / "inner" / "data.pdf", page1_pdf("Invented Outcomes by Arm for Nobody", "Rob Roe"))
+    p = project(tmp_path / "work")
+    pdfs = p / "notes" / "lit" / "pdfs"
+    real = put(pdfs / "doe2019.pdf", page1_pdf("Widgets in Small Towns: A Field Study"))
+    (pdfs / "linked.pdf").symlink_to(secret)
+    (p / "notes" / "lit" / "box").symlink_to(box, target_is_directory=True)
+    (pdfs / "gone.pdf").symlink_to(tmp_path / "nowhere.pdf")
+    capsys.readouterr()
+    assert lit("collection", "add", p) == 0
+    assert [f.name for f in (coll / "files").iterdir()] == [f"{sha(real.read_bytes())}.pdf"]
+    assert [e["from"]["path"] for e in events(coll, "file")] == ["notes/lit/pdfs/doe2019.pdf"]
+    assert len(events(coll, "text")) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "add: proj-a: 1 file stored; 1 text read",
+        "add: links not followed (lit's collection reads nothing through a link):",
+        f"  {p / 'notes' / 'lit' / 'box'}", f"  {pdfs / 'gone.pdf'}", f"  {pdfs / 'linked.pdf'}"]
+
+
+def test_a_path_that_is_or_goes_through_a_link_is_refused(coll, tmp_path, capsys):
+    """A path given to add that is a link, or has one on its way, is refused before anything is read or stored."""
+    box = tmp_path / "box"
+    put(box / "sub" / "report.pdf", page1_pdf("An Invented Monitoring Report by Arm", "Jane Doe"))
+    p = project(tmp_path / "work")
+    link = p / "notes" / "box"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(box, target_is_directory=True)
+    one = p / "notes" / "one.pdf"
+    one.symlink_to(box / "sub" / "report.pdf")
+    capsys.readouterr()
+    for given, said in ((link, f"{link} is a link"), (one, f"{one} is a link"),
+                        (link / "sub", f"{link / 'sub'} goes through a link ({link})"),
+                        (link / "sub" / ".." / "sub", f"{link / 'sub' / '..' / 'sub'} goes through a link ({link})")):
+        assert lit("collection", "add", given) == 2
+        assert capsys.readouterr().err.strip() == f"lit: {said}, {LINK_RULE}"
+    assert events(coll) == [] and list((coll / "files").iterdir()) == []
+
+
+def test_a_relative_path_after_cd_through_a_link_is_refused(coll, tmp_path, monkeypatch, capsys):
+    """Review fix: the shell's $PWD keeps the link it went through, where the system's current folder is the real one;
+    a relative path is checked from $PWD when both name one folder."""
+    box = tmp_path / "box"
+    put(box / "report.pdf", page1_pdf("An Invented Monitoring Report by Arm", "Jane Doe"))
+    p = project(tmp_path / "work")
+    link = p / "docs" / "box"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(box, target_is_directory=True)
+    monkeypatch.chdir(link)
+    monkeypatch.setenv("PWD", str(link))
+    capsys.readouterr()
+    assert lit("collection", "add", ".") == 2
+    assert capsys.readouterr().err.strip() == f"lit: . is a link, {LINK_RULE}"
+    assert lit("collection", "project", ".") == 0
+    assert capsys.readouterr().out.strip() == f". is a link, {LINK_RULE}"
+    monkeypatch.setenv("PWD", str(tmp_path))           # a $PWD that names another folder is ignored
+    assert lit("collection", "add", ".") == 0   # box's real folder: outside git with no --project, so nothing is read
+    said = capsys.readouterr()
+    assert "is a link" not in said.out + said.err and "can't tell its project" in said.out
+    assert events(coll) == [] and list((coll / "files").iterdir()) == []
+
+
+def test_project_says_a_path_is_a_link_before_describing_anything(coll, tmp_path, capsys):
+    """Review fix: `project` says that a path is, or goes through, a link, as add would refuse it, and never describes
+    what it leads to."""
+    box = tmp_path / "box"
+    box.mkdir()
+    p = project(tmp_path / "work")
+    link = p / "docs" / "box"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(box, target_is_directory=True)
+    broken = p / "docs" / "gone"
+    broken.symlink_to(tmp_path / "nowhere")
+    capsys.readouterr()
+    assert lit("collection", "project", link, p, broken) == 0       # re-check fix: a broken link is a link too
+    assert capsys.readouterr().out.splitlines() == [f"{link} is a link, {LINK_RULE}", f"{p}: proj-a, declared in",
+                                                    f"{broken} is a link, {LINK_RULE}"]
+
+
+@pytest.mark.needs_poppler
+def test_a_folder_of_many_links_is_one_line(coll, tmp_path, capsys):
+    """Review fix: a folder holding more than three links (as renv's package folders) is one line with their count."""
+    cache = tmp_path / "cache"
+    p = project(tmp_path / "work")
+    lib = p / "renv" / "library"
+    lib.mkdir(parents=True)
+    for n in range(5):
+        (cache / f"pkg{n}").mkdir(parents=True)
+        (lib / f"pkg{n}").symlink_to(cache / f"pkg{n}", target_is_directory=True)
+    put(p / "notes" / "a.pdf", page1_pdf("Widgets in Small Towns: A Field Study"))
+    (p / "notes" / "b.pdf").symlink_to(cache / "pkg0")
+    capsys.readouterr()
+    assert lit("collection", "add", p) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "add: proj-a: 1 file stored; 1 text read",
+        "add: links not followed (lit's collection reads nothing through a link):",
+        f"  {p / 'notes' / 'b.pdf'}", f"  {lib}: 5 links: pkg0, pkg1, pkg2 and 2 more"]

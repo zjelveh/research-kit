@@ -106,7 +106,7 @@ A project without `lit.toml`, or with `collection = "out"`, stays out: lit write
 
 ### What it does
 
-- `/lit:collection` imports a project's papers. It reads and copies, and changes nothing in the project.
+- `/lit:collection` imports a project's papers. It reads and copies, and changes nothing in the project. It never follows a link to a file or a folder.
 - In a project that is in, `/lit:search`, `/lit:screen` and `/lit:retrieve` add what they find and decide as they go.
 - Each file gets the paper it is. When only one candidate's title stands on lines of its own on the file's first page, with its first author and year, lit decides, unless the page opens as a correction, a retraction, a comment, a reply or a review. Otherwise an agent compares the first page with the candidates, quoting what it checked. What stays unsure goes on a short list for you, `review/<computer>.csv` in the collection folder.
 - `lit collection find`, `text` and `show` search the records and the papers' text, from any folder. They match words, not meaning.

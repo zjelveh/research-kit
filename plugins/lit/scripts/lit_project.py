@@ -17,6 +17,8 @@
 - **What can't be computed is out:** a bare repository, a git folder kept apart from its checkout (a bare
   repository's worktree, a separate git folder, a submodule), a temporary folder, and a folder outside git with no
   `--project`.
+- **No file is read through a link** (lit 0.7.1, the user 2026-12-21): through_link() finds a link on the way to a
+  path, the path itself included, so that add, sync and a run's command refuse it (link_said()).
 - **lit never writes lit.toml.** Declaring is the project's own change, made in that project's session with the
   user's OK; lit prints the line to add (line())."""
 from __future__ import annotations
@@ -195,6 +197,44 @@ def declared_since(p: Project) -> datetime | None:
         return datetime.fromtimestamp((p.where / FILE).stat().st_mtime, tz=timezone.utc)
     except OSError:
         return None
+
+
+def absolute(path) -> Path:
+    """A path made absolute, never resolved. A relative one is taken from $PWD when it names the current folder (the
+    shell's path, which keeps a link it went through, where the system's gives the real folder), else from that."""
+    path = Path(path)
+    if path.is_absolute():
+        return path
+    pwd = os.environ.get("PWD")
+    if pwd and Path(pwd).is_absolute():
+        try:
+            if os.path.samefile(pwd, os.getcwd()):
+                return Path(pwd) / path
+        except OSError:
+            pass
+    return path.absolute()
+
+
+def through_link(path) -> Path | None:
+    """The first link on the way to a path, the path itself included, its parts as given (made absolute, never
+    resolved, so a `..` after a link still counts it); None when there is none. lit's collection reads nothing through
+    a link: a linked file or folder may lead anywhere, such as a folder that must never be copied."""
+    parts = absolute(path).parts
+    for n in range(2, len(parts) + 1):
+        here = Path(*parts[:n])
+        if here.is_symlink():
+            return here
+    return None
+
+
+def link_said(path, link: Path) -> str:
+    """What a refusal says of a path that is, or goes through, a link."""
+    if absolute(path) == link:
+        return f"{path} is a link, and lit's collection reads nothing through a link"
+    return f"{path} goes through a link ({link}), and lit's collection reads nothing through a link"
+
+
+USERS_CALL = "whether what it leads to belongs in the collection is the user's call"
 
 
 def line(p: Project) -> str:

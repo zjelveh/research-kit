@@ -155,6 +155,7 @@
 - **A file that hasn't synced yet** (its size or SHA-256 doesn't match its name) is "not synced here yet", and is used once it arrives.
 - **A paper's key** (its smallest DOI, and so on) can change when a new identifier arrives. Nothing stores it: use any of the paper's identifiers.
 - **A project that goes out** is hidden, not removed: its files and records stay in the folder.
+- **Links.** The import never follows a link, to a file or a folder, and lists each one it skipped: a paper that a project holds only through a link isn't stored. Whether the folder it leads to belongs in the collection is your call. A mounted folder and a hard link aren't links: the import reads them. A run holding a link among its own files writes nothing to the collection until the link is removed. Before the collection, lit's inbox and the kit's source library still copy what a link leads to, and the copy is then an ordinary file. A program that changes folder without setting `$PWD`, and a file swapped for a link between lit's check and its read, can get past the check.
 - **Files twice.** A project keeps its own copy of each file the import read, so for now a file is in the project and in the collection.
 
 ## Time and tokens

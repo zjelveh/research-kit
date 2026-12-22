@@ -320,9 +320,13 @@ def described(p: lit_project.Project) -> str:
 def project(paths: list[Path], name: str | None) -> int:
     """`lit collection project`: one line per path. Nothing is written anywhere."""
     for path in paths:
-        if not path.exists():
+        if lit_project.through_link(path) is None and not path.exists():
             raise LitError(f"{path}: no such file or folder")
     for path in paths:
+        link = lit_project.through_link(path)
+        if link is not None:                    # add would refuse it: said before its target is described (0.7.1)
+            print(f"{lit_project.link_said(path, link)}; {lit_project.USERS_CALL}")
+            continue
         got = lit_project.project_of(path, name)
         print(f"{path}: {described(got)}")
         for other in lit_project.nested(path) if got.git and got.root else []:
@@ -359,9 +363,10 @@ def read_skip_list(path: Path) -> tuple[set, set]:
     return shas, paths
 
 
-def walk(top: Path, collection: Path, runs: list[Path]):
+def walk(top: Path, collection: Path, runs: list[Path], links: list[Path] | None = None):
     """The files under a path, in order: hidden folders, the collection's own folder and lit run folders pruned (run
-    folders listed in `runs`). A file given inside a run folder is left for sync too."""
+    folders listed in `runs`). A file given inside a run folder is left for sync too. A linked file or folder is
+    never followed, a broken one included, and is listed in `links` (lit 0.7.1)."""
     if not top.is_dir():
         run = next((d for d in top.parents if is_run(d)), None)
         if run is not None:
@@ -378,10 +383,35 @@ def walk(top: Path, collection: Path, runs: list[Path]):
         if os.path.realpath(here) == collection:
             dirs[:] = []
             continue
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        kept = []
+        for d in sorted(d for d in dirs if not d.startswith(".")):
+            if (here / d).is_symlink():
+                if links is not None:
+                    links.append(here / d)
+            else:
+                kept.append(d)
+        dirs[:] = kept
         for n in sorted(names):
-            if not n.startswith("."):
-                yield here / n
+            if n.startswith("."):
+                continue
+            if (here / n).is_symlink():
+                if links is not None:
+                    links.append(here / n)
+                continue
+            yield here / n
+
+
+def link_lines(links: list[Path]) -> list[str]:
+    """The links add didn't follow, one line each; a folder holding more than three (as renv's package folders) gets
+    one line with their count and the first three names."""
+    by_folder: dict[Path, list[Path]] = {}
+    for link in dict.fromkeys(links):
+        by_folder.setdefault(link.parent, []).append(link)
+    out = []
+    for folder, these in by_folder.items():
+        out += ([f"  {folder}: {len(these)} links: {', '.join(x.name for x in these[:3])} and {len(these) - 3} more"]
+                if len(these) > 3 else [f"  {link}" for link in these])
+    return out
 
 
 class Added:
@@ -395,6 +425,7 @@ class Added:
         self.listed = 0
         self.out: Counter = Counter()           # a project not in -> its files
         self.runs: list[Path] = []
+        self.links: list[Path] = []             # linked files and folders, never followed (lit 0.7.1)
         self.not_kept: Counter = Counter()      # an extension -> files
         self.unsynced: list[str] = []
         self.docs: set = set()
@@ -409,6 +440,9 @@ class Added:
         if self.out:
             out.append("add: skipped files of projects not in the collection:")
             out += [f"  {what}: {counted(n, 'file')}" for what, n in self.out.items()]
+        if self.links:
+            out.append("add: links not followed (lit's collection reads nothing through a link):")
+            out += link_lines(self.links)
         if self.runs:
             out.append("add: lit run folders, for lit collection sync:")
             out += [f"  {run}" for run in dict.fromkeys(self.runs)]
@@ -468,8 +502,11 @@ def one_project(top: Path, collection: str, projects: lit_project.Projects, name
 
 
 def add(coll, paths: list[Path], name: str | None, skip_list: Path | None) -> int:
-    """`lit collection add` (§3.2)."""
+    """`lit collection add` (§3.2). A path that is, or goes through, a link is refused (lit 0.7.1)."""
     for path in paths:
+        link = lit_project.through_link(path)
+        if link is not None:
+            raise LitError(f"{lit_project.link_said(path, link)}; {lit_project.USERS_CALL}")
         if not path.exists():
             raise LitError(f"{path}: no such file or folder")
         if name:
@@ -486,7 +523,7 @@ def add(coll, paths: list[Path], name: str | None, skip_list: Path | None) -> in
     met, texted = set(), set()
     blocked: dict[tuple, str | None] = {}       # a checkout -> why it writes nothing of its project (S2)
     for top in paths:
-        for path in walk(top, collection, did.runs):
+        for path in walk(top, collection, did.runs, did.links):
             if path.resolve() in skip_paths:
                 did.listed += 1
                 continue

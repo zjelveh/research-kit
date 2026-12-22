@@ -299,3 +299,124 @@ def test_runs_write_no_absolute_path(coll, tmp_path):
         if path.is_file() and path.suffix in (".jsonl", ".csv", ".md", ".json", ".txt"):
             text = path.read_text(encoding="utf-8", errors="replace")
             assert str(coll) not in text and str(lit_paths.state_dir()) not in text, path
+
+
+# -- links are never followed (lit 0.7.1, the user 2026-12-21) ---------------------------------------------------------
+
+USERS_CALL = "whether what it leads to belongs in the collection is the user's call"
+
+def test_a_kept_file_that_is_a_link_is_not_followed(coll, tmp_path, capsys):
+    """A run whose kept PDF is a link is refused by sync, which names the link: nothing of the run is read (re-check
+    fix: the full-text decisions are checked against these bytes too)."""
+    set_collection("")
+    _, run = make(tmp_path)
+    put(run, "doe.pdf", own(1))
+    assert lit("inbox", run, "--apply") == 0
+    kept = run / "pdfs" / "W0001.pdf"
+    elsewhere = tmp_path / "elsewhere" / "W0001.pdf"
+    elsewhere.parent.mkdir()
+    elsewhere.write_bytes(kept.read_bytes())
+    kept.unlink()
+    kept.symlink_to(elsewhere)
+    set_collection(coll)
+    capsys.readouterr()
+    assert lit("collection", "sync", run) == 2
+    assert events(coll) == [] and list((coll / "files").iterdir()) == []
+    assert capsys.readouterr().err.strip() == (
+        f"lit: {kept} is a link, and lit's collection reads nothing through a link, so nothing of {run} goes there; "
+        f"{USERS_CALL}")
+
+
+def test_a_run_reached_through_a_link_writes_nothing(coll, tmp_path, capsys):
+    """A run whose path goes through a link writes nothing to the collection after a command, and sync refuses it; the
+    run by its own path writes."""
+    set_collection("")
+    p, run = make(tmp_path)
+    via = tmp_path / "via"
+    via.symlink_to(p, target_is_directory=True)
+    linked = via / RUN
+    put(linked, "doe.pdf", own(1))
+    set_collection(coll)
+    capsys.readouterr()
+    assert lit("inbox", linked, "--apply") == 0
+    assert (f"lit: collection: {linked} goes through a link ({via}), and lit's collection reads nothing through a "
+            f"link, so nothing of this run goes there; {USERS_CALL}") in capsys.readouterr().err.splitlines()
+    assert events(coll) == []
+    assert lit("collection", "sync", linked) == 2
+    assert capsys.readouterr().err.strip() == (f"lit: {linked} goes through a link ({via}), and lit's collection reads "
+                                               f"nothing through a link; {USERS_CALL}")
+    assert events(coll) == []
+    assert lit("collection", "sync", run) == 0
+    assert len(events(coll, "file")) == 1
+
+
+def kept_then_linked(tmp_path, coll):
+    """proj-a's run with W0001 kept while no collection was set, then its pdfs/W0001.pdf made a link to a copy."""
+    set_collection("")
+    p, run = make(tmp_path)
+    put(run, "doe.pdf", own(1))
+    assert lit("inbox", run, "--apply") == 0
+    kept = run / "pdfs" / "W0001.pdf"
+    elsewhere = tmp_path / "elsewhere" / "W0001.pdf"
+    elsewhere.parent.mkdir()
+    elsewhere.write_bytes(kept.read_bytes())
+    kept.unlink()
+    kept.symlink_to(elsewhere)
+    set_collection(coll)
+    return p, run
+
+
+def test_the_hook_names_a_kept_file_that_is_a_link(coll, tmp_path, capsys):
+    """Review fix: after a command, a run whose kept file is a link writes nothing, and the hook names the link."""
+    _, run = kept_then_linked(tmp_path, coll)
+    capsys.readouterr()
+    assert lit("merge", run) == 0
+    assert (f"lit: collection: {run / 'pdfs' / 'W0001.pdf'} is a link, and lit's collection reads nothing through a "
+            f"link, so nothing of this run goes there; {USERS_CALL}") in capsys.readouterr().err.splitlines()
+    assert events(coll) == []
+
+
+def test_a_linked_pdfs_folder_is_named_not_read(coll, tmp_path, capsys):
+    """A run whose pdfs/ folder is a link: sync refuses it, naming the link, and reads nothing in it."""
+    set_collection("")
+    _, run = make(tmp_path)
+    put(run, "doe.pdf", own(1))
+    assert lit("inbox", run, "--apply") == 0
+    moved = tmp_path / "elsewhere"
+    (run / "pdfs").rename(moved)
+    (run / "pdfs").symlink_to(moved, target_is_directory=True)
+    set_collection(coll)
+    capsys.readouterr()
+    assert lit("collection", "sync", run) == 2
+    assert capsys.readouterr().err.strip() == (
+        f"lit: {run / 'pdfs'} is a link, and lit's collection reads nothing through a link, so nothing of {run} goes "
+        f"there; {USERS_CALL}")
+    assert events(coll) == []
+
+
+def test_a_run_whose_own_file_is_a_link_writes_nothing(coll, tmp_path, capsys):
+    """Review fix: a run one of whose own files is a link writes nothing; sync refuses it, the hook says so."""
+    set_collection("")
+    _, run = make(tmp_path)
+    records = run / "records.jsonl"
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    elsewhere.write_bytes(records.read_bytes())
+    records.unlink()
+    records.symlink_to(elsewhere)
+    set_collection(coll)
+    capsys.readouterr()
+    assert lit("collection", "sync", run) == 2
+    assert capsys.readouterr().err.strip() == (
+        f"lit: {records} is a link, and lit's collection reads nothing through a link, so nothing of {run} goes there; "
+        f"{USERS_CALL}")
+    assert events(coll) == []
+    selected = run / "selected.txt"              # merge rewrites records.jsonl, which would replace its link
+    records.unlink()
+    records.write_bytes(elsewhere.read_bytes())
+    elsewhere.write_bytes(selected.read_bytes())
+    selected.unlink()
+    selected.symlink_to(elsewhere)
+    assert lit("merge", run) == 0
+    assert (f"lit: collection: {selected} is a link, and lit's collection reads nothing through a link, so nothing of "
+            f"this run goes there; {USERS_CALL}") in capsys.readouterr().err.splitlines()
+    assert events(coll) == []
