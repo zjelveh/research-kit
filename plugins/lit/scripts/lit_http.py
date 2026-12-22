@@ -72,12 +72,14 @@ class Deferred(Exception):
 
 class Stopped(Exception):
     """A strand page that failed (an error, a block, or an answer of an unexpected shape): the strand stops there
-    instead of ending "done", and its rest is queued like a deferral, as a failure, with exit 2 (lit spec §4)."""
+    instead of ending "done", and its rest is queued like a deferral, as a failure, with exit 2 (lit spec §4).
+    `status`: the HTTP status of the answer that failed, 0 when none came (no network, a host that can't be reached)
+    or when nothing was sent (a key refused earlier in the command)."""
     error, budget, untried, until = True, False, False, None
 
-    def __init__(self, service: str, reason: str):
+    def __init__(self, service: str, reason: str, status: int = 0):
         super().__init__(f"{service}: {reason}")
-        self.service, self.reason = service, reason
+        self.service, self.reason, self.status = service, reason, status
         self.work: dict | None = None
 
 
@@ -91,7 +93,7 @@ def page_data(reply: "Reply", service: str, kind=dict):
     if reply.outcome == "not-found":
         return None
     if not reply.found:
-        raise Stopped(service, _why(reply))
+        raise Stopped(service, _why(reply), reply.status)
     if not isinstance(reply.data, kind):
         raise Stopped(service, "an answer of an unexpected shape")
     return reply.data
@@ -102,7 +104,7 @@ def answered(reply: "Reply", service: str) -> None:
     result is an answer; a call that failed (an error, a block, a timeout, another 4xx, a refused key,
     LIT_NO_NETWORK) raises Stopped, so the row or find is queued as a failure."""
     if reply.outcome not in ("ok", "cached", "not-found"):
-        raise Stopped(service, _why(reply))
+        raise Stopped(service, _why(reply), reply.status)
 
 
 def _sleep(seconds: float) -> None:

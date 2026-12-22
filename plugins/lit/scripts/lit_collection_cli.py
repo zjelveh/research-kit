@@ -16,12 +16,15 @@ Standard library only; Python 3.11+.
   lit's client, with a call store in lit's state folder (§2.5).
 - **batch** writes the files that wait for an agent, with their first pages and candidates, and claims them;
   `batch --reopen <id>` gives up a batch whose agent stopped, so its files without an answer wait again; **ingest**
-  records the agents' answers, accepting only quotes that check (§3.3 step 3). **claim** takes over files whose owner
-  no longer runs.
+  records the agents' answers, accepting only quotes that check (§3.3 step 3), and makes a file whose agent read its
+  own title, first author and year wait for identify's search of them (§3.5). For answers given before lit 0.7.3,
+  `ingest --again` judges again the refused ones under the current rules, and `batch --retry-none` sends back to
+  agents, once, the files they answered none under the first brief. **claim** takes over files whose owner no longer
+  runs.
 - **review** writes this computer's list for the user; **apply** records the answers filled in there (§3.3 step 4).
   **link** and **exclude** are the user's word on two identifiers, and on a paper or a file out of every search.
-- **status** counts the files and papers, how each file was identified, what waits for an agent or the user (and
-  the files identify hasn't looked at yet), the open batches with their age, the texts' troubles, exclusions,
+- **status** counts the files and papers, how each file was identified, what waits for an agent, a search of an
+  agent's reading or the user (and the files identify hasn't looked at yet), the open batches with their age, the texts' troubles, exclusions,
   projects in, out, seen without a declaration and hidden by another project's project-out, the papers known only by
   a run, the records that cross a distinct pair, each computer's last event, unreadable lines, names lit didn't write
   and queued calls (§3.3). It writes nothing.
@@ -74,14 +77,18 @@ def main(args: list[str]) -> int:
     sync = actions.add_parser("sync", help="write what a run holds that the collection lacks; the run is left as it is")
     sync.add_argument("paths", nargs="+", type=Path, metavar="run")
     sync.add_argument("--project", metavar="NAME")
-    actions.add_parser("identify", help="find candidates, and settle what the automatic test can")
+    actions.add_parser("identify", help="find candidates, settle what the automatic test can, and search the agents' "
+                                         "readings")
     actions.add_parser("resume", help="run the queued calls that are due")
     batch_ = actions.add_parser("batch", help="write the next batch of files for an agent to identify")
     batch_.add_argument("--count", action="store_true")
     batch_.add_argument("--all", action="store_true")
     batch_.add_argument("--reopen", metavar="ID", help="close an open batch whose agent stopped without finishing")
+    batch_.add_argument("--retry-none", action="store_true",
+                        help="send back to agents the files they answered none under the first brief")
     ingest_ = actions.add_parser("ingest", help="record agents' answers")
-    ingest_.add_argument("files", nargs="+", type=Path, metavar="file")
+    ingest_.add_argument("files", nargs="*", type=Path, metavar="file")
+    ingest_.add_argument("--again", action="store_true", help="judge again the answers refused before")
     claim_ = actions.add_parser("claim", help="take over files whose owner no longer runs")
     whose = claim_.add_mutually_exclusive_group(required=True)
     whose.add_argument("sha256", nargs="?")
@@ -111,6 +118,10 @@ def main(args: list[str]) -> int:
     for sub in (find_, text_, show_):
         sub.add_argument("--json", action="store_true")
     a = ap.parse_args(args)
+    if a.action == "ingest" and a.again and a.files:
+        raise LitError("ingest --again takes no file: it judges again the refused answers this computer holds")
+    if a.action == "ingest" and not a.again and not a.files:
+        raise LitError("ingest: name the answers file of a batch, or give --again")
     if a.action in ("find", "text", "show"):
         return lit_collection_find.run(a.action, a)
     name = project_name(getattr(a, "project", None))
@@ -131,9 +142,9 @@ def main(args: list[str]) -> int:
             if a.action == "status":
                 return status(coll, db)
             if a.action == "batch":
-                return lit_identify.batch(coll, db, a.count, a.all, a.reopen)
+                return lit_identify.batch(coll, db, a.count, a.all, a.reopen, a.retry_none)
             if a.action == "ingest":
-                return lit_identify.ingest(coll, db, a.files)
+                return lit_identify.ingest_again(coll, db) if a.again else lit_identify.ingest(coll, db, a.files)
             if a.action == "review":
                 return lit_identify.review(coll, db)
             return lit_identify.claim(coll, db, a.sha256, a.frm)
@@ -241,11 +252,18 @@ def status(coll, db) -> int:
     routed, said = lit_identify.latest(lit_identify.CANDIDATES), lit_identify.latest(lit_identify.SAID)
     fresh = sum(1 for sha, f in files.items() if f.owner == me and f.state == "unidentified"
                 and not lit_identify.excluded(view, f) and lit_identify.last_word(sha, routed, said) is None)
+    reads = len(lit_identify.waiting_for_search(view, me))     # an agent's reading, to search (lit 0.7.3)
+    held = [sha for sha in busy if sha not in agents and sha in files and files[sha].owner == me      # Q6's re-check:
+            and files[sha].state == "unidentified" and not lit_identify.excluded(view, files[sha])    # a late reading
+            and (said.get(sha) or {}).get("verdict") == lit_identify.READ                             # for a file in
+            and lit_identify.last_word(sha, routed, said) is said.get(sha)]                           # an open batch
+    agents = [*agents, *held]
     waits = [len(agents), sum(sha in busy for sha in agents), len(lit_identify.for_user(view, me)),
              sum(1 for f in files.values()
-                 if f.state == "unidentified" and f.owner != me and not lit_identify.excluded(view, f)), fresh]
-    out.append(counts_line("waiting", waits, f"{waits[0]} for an agent ({waits[1]} in an open batch), {waits[2]} on "
-                                             f"the user's list, {waits[3]} owned by another computer"
+                 if f.state == "unidentified" and f.owner != me and not lit_identify.excluded(view, f)), fresh, reads]
+    out.append(counts_line("waiting", waits, f"{waits[0]} for an agent ({waits[1]} in an open batch), {reads} for a "
+                                             "search of an agent's reading (lit collection identify), "
+                                             f"{waits[2]} on the user's list, {waits[3]} owned by another computer"
                                              + (f"; {fresh} not looked at yet (lit collection identify)" if fresh
                                                 else "")))
     opened = lit_identify.open_batches()                # with their age and the command (review fix I-I2)

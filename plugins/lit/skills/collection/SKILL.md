@@ -18,7 +18,7 @@ Run `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection status`. When it says that no co
 ## 2. What leaves the machine
 
 Before the first import or identification on a computer, tell the user:
-- to OpenAlex and Crossref go the DOIs printed in a file, the identifiers the user types in their list, and, for a file outside a project's `notes/lit/sources/`, the title-like lines of its first page, with emails, addresses, links and download stamps removed; the contact email goes with them when the user has set `contact_email`, and the keys when they are set;
+- to OpenAlex and Crossref go the DOIs printed in a file, the identifiers the user types in their list, and, for a file outside a project's `notes/lit/sources/`, the title-like lines of its first page, with emails, addresses, links and download stamps removed; and, for such a file that an agent read without finding a candidate that is it, the title and the first author's surname the agent quoted from its first page; the contact email goes with them when the user has set `contact_email`, and the keys when they are set;
 - each service sees the machine's IP address, along with which papers it is asked about;
 - to Dropbox, or wherever the folder is synced, goes the whole collection folder: every file, its full text, and the projects' names, runs, papers and screening decisions;
 - agents read first pages as part of this Claude Code session, like any file Claude reads.
@@ -53,14 +53,23 @@ Each file gets the paper it is: its DOI, or another identifier when it has none.
 1. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection identify` finds candidates, from the DOIs on a file's first pages and a search on its first lines, and settles a file when only one candidate's title stands on lines of its own on the file's first page, with its first author and year, and the page doesn't open as a correction, a retraction, a comment, a reply or a review. On exit 75 or 76 (`DEFERRED: ...`), tell the user when the limit resets, and stop. Never retry in a loop: after the reset, `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection resume` runs what was queued.
 2. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection batch --count`: tell the user how many files and agents the rest takes, and wait for approval.
 3. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection batch --all`. For each batch it prints, dispatch one Sonnet agent with `identify-brief.md` (in this skill's folder), filling in `{batch}` and `{file}` as `batch` says. When each agent has finished: `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection ingest <file>`. When an agent ended without its status line (after `ingest`, `status` still lists its batch as open), run `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection batch --reopen <batch ID>`: the files it didn't answer wait for an agent again, for the next `batch`.
-4. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection review` writes the user's list, `review/<computer>.csv` in the collection folder: scans, files without text (a `.doc` file, or one lit couldn't read), files no candidate matched, files the agent says aren't a paper, answers whose quotes didn't check out, and files with two identifications that disagree. An agent's "not a paper" settles nothing: the file stays on the list, for the user to write `not a paper` or another answer. Give the user its path. For each row the user fills in `answer`: a DOI or another identifier (`pmid:`, `openalex:`, `arxiv:`), `version of <identifier or sha256>`, `part of <identifier or sha256>`, `not a paper`, or `exclude`, with the reason in `note`. Never fill in `answer` yourself.
-5. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection apply`. It looks each DOI up and checks the paper's title, first author and year on the file's first page. It refuses a row that fails, and says why: show the user each refusal. Such a row goes in only when the user writes `yes` in its `anyway` column.
+4. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection identify` again. When no candidate was the file, the agent quoted the file's own title, first author and year; `identify` searches for the paper by those quotes, and settles the file when exactly one paper matches. On exit 75 or 76, do as in step 1.
+5. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection review` writes the user's list, `review/<computer>.csv` in the collection folder: scans, files without text (a `.doc` file, or one lit couldn't read), files no candidate matched, files whose agent's reading found no single paper, files the agent says aren't a paper, answers whose quotes didn't check out, and files with two identifications that disagree. An agent's "not a paper" settles nothing: the file stays on the list, for the user to write `not a paper` or another answer. Give the user its path. For each row the user fills in `answer`: a DOI or another identifier (`pmid:`, `openalex:`, `arxiv:`), `version of <identifier or sha256>`, `part of <identifier or sha256>`, `not a paper`, or `exclude`, with the reason in `note`. Never fill in `answer` yourself.
+6. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection apply`. It looks each DOI up and checks the paper's title, first author and year on the file's first page. It refuses a row that fails, and says why: show the user each refusal. Such a row goes in only when the user writes `yes` in its `anyway` column.
+
+Files the agents answered before lit 0.7.3 go through these steps, in this order:
+1. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection apply`, for the rows the user filled in.
+2. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection ingest --again`. It judges the refused answers again, under the current rules.
+3. `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection batch --retry-none`. It sends back to agents, once, the files they answered `none`.
+4. The agents, as in step 3 above.
+5. `identify`, as in step 4 above.
+6. `review`, as in step 5 above.
 
 A file whose owner computer no longer runs: `"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection claim <sha256>`, or `claim --from <computer>` for every file of a computer whose state was lost.
 
 ## 6. Status
 
-`"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection status` gives the files and papers, how each was identified, what waits for an agent or the user, the scans, the files not synced here yet, the projects out, and each computer's last event. Show it to the user after an import or an identification.
+`"${CLAUDE_PLUGIN_ROOT}/bin/lit" collection status` gives the files and papers, how each was identified, what waits for an agent, a search or the user, the scans, the files not synced here yet, the projects out, and each computer's last event. Show it to the user after an import or an identification.
 
 ## 7. Search
 

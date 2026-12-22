@@ -253,7 +253,8 @@ def project_groups(projects) -> dict[tuple, tuple]:
 
 class FileView(NamedTuple):
     """A file as the view has it: its sources (`file` events' `from`, those of projects that went out left out), whether
-    one is a kit project's notes/lit/sources/, its live settlements (`id` and `part` events), its state, who settled
+    any `file` event ever written for it is from a kit project's notes/lit/sources/ (its project in or out now: lit
+    0.7.3), its live settlements (`id` and `part` events), its state, who settled
     it (the strongest live one's), its owner and the computers whose claims count, why it is excluded, the text event
     read here, whether it is whole here, and the key of its paper."""
     sha: str
@@ -666,7 +667,7 @@ class View:
             owner, claimed = self._owners(sha)
             self.files[sha] = FileView(
                 sha, files[-1].get("ext", ""), files[-1].get("bytes"), pages, self._sources[sha],
-                any(w.get("sources") is True for w in self._sources[sha]), settled, self._file_state[sha],
+                any((e.get("from") or {}).get("sources") is True for e in files), settled, self._file_state[sha],
                 max((e.get("by", "") for e in settled), key=lambda b: BY_RANK.get(b, 0), default=""), owner, claimed,
                 None, self._text(sha), sha in self.here.files, self._by_file[sha])
 

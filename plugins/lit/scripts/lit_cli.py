@@ -49,10 +49,13 @@ USAGE = """usage: lit <command> [args]
                                   store PDFs and Word files, with their text
     sync <run>... [--project NAME]
                                   write what a run holds that the collection lacks; the run is left as it is
-    identify                      find candidates, and settle what the automatic test can
+    identify                      find candidates, settle what the automatic test can, and search the agents' readings
     resume                        run the queued calls that are due
-    batch [--count] [--all]       write the next batch of files for an agent to identify
-    ingest <file>...              record agents' answers
+    batch [--count] [--all] | --reopen <id> | --retry-none
+                                  write the next batch of files for an agent to identify; --reopen gives up a batch
+                                  whose agent stopped; --retry-none sends back to agents, once, the files they
+                                  answered none under the first brief
+    ingest <file>... | --again    record agents' answers; --again judges again the answers refused before
     review                        write this computer's list for the user
     apply                         record the answers the user filled in there
     claim <sha256> | --from <computer>

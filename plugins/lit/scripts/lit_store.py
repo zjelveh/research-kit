@@ -540,10 +540,12 @@ class Store:
     def _note(self, d) -> None:
         (self.errors if getattr(d, "error", False) else self.deferrals).append(d)
 
-    def defer(self, d) -> None:
+    def defer(self, d, *, failed: bool | None = None) -> None:
         """A command's Deferred, or a Stopped (lit_http): queue its work and count it for the exit code. A Stopped
-        is a failure, so rerunning the command that stopped ends in queue_failed.jsonl as `resume` does."""
-        self.enqueue(d.service, d.reason, d.until, d.work, budget=d.budget, failed=getattr(d, "error", False))
+        is a failure, so rerunning the command that stopped ends in queue_failed.jsonl as `resume` does; `failed`
+        says otherwise when given (the collection's reading items count only a failure about the file's request)."""
+        self.enqueue(d.service, d.reason, d.until, d.work, budget=d.budget,
+                     failed=getattr(d, "error", False) if failed is None else failed)
         self._note(d)
 
     def due(self, now: datetime, blocked=()) -> list[dict]:
@@ -564,12 +566,14 @@ class Store:
     def queue_failed(self) -> list[dict]:
         return read_jsonl(self.run / QUEUE_FAILED)
 
-    def requeue(self, entry: dict, d) -> None:
+    def requeue(self, entry: dict, d, *, failed: bool | None = None) -> None:
         """A queued entry deferred or stopped again: its work and due time updated. A deferral counts as a failure
         unless the budget caused it or the call was never tried (its service was already deferred in this
-        command)."""
+        command); `failed` says otherwise when given (the collection's reading items count only a failure about the
+        file's request)."""
         self._note(d)
-        failed = not d.budget and not getattr(d, "untried", False)
+        if failed is None:
+            failed = not d.budget and not getattr(d, "untried", False)
         self._again(entry, d.work or entry["work"], d.reason, d.service, d.until, failed=failed)
 
     def requeue_failure(self, entry: dict, why: str) -> None:

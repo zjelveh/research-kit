@@ -118,6 +118,7 @@ A project without `lit.toml`, or with `collection = "out"`, stays out: lit write
 |---|---|
 | The DOIs printed in a file, and the identifiers you type in your list | OpenAlex and Crossref |
 | The title-like lines of a file's first page, with emails, addresses, links and download stamps removed; never for a file in a project's `notes/lit/sources/` | OpenAlex, and Crossref when OpenAlex has no match |
+| For a file an agent read without finding a candidate that is it, the title and the first author's surname the agent quoted from its first page; never for a file in a project's `notes/lit/sources/` | OpenAlex and Crossref |
 | `contact_email`, only when you set it | OpenAlex and Crossref |
 
 Your keys go with the calls when you set them, and are never logged. Each service sees your machine's IP address, along with which papers it is asked about. Agents read first pages as part of your Claude Code session, like any file Claude reads.

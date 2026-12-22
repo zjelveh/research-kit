@@ -11,7 +11,9 @@ library only; Python 3.11+.
   or that lit_merge's title rule joins (a preprint and its article), count as one.
 - **The page tests** run on page 1, folded as lit_quotes folds it (NFKC, accents, case): a title of 5 words or more
   is found when lit_quotes.check says `ok`, a shorter one as a phrase, outside the reference list; the first author
-  when its surname is a whole word; the year when it, or one either side, is a whole number.
+  when its surname is a whole word, or carries digits glued on, or, in an agent's quote only (whose surname must also
+  be the candidate's first author), for 4 letters or more one letter a to f before a comma, a digit or a line end
+  (lit 0.7.3, review fix S4); the year when it, or one either side, is a whole number.
 - **2. Automatic.** A candidate is the paper when page 1 isn't a notice (an erratum, a correction, a retraction: its
   first lines say so), exactly one candidate has its title, first author and year on page 1 with the title standing
   on its own lines (a notice counts here, so an erratum that matches the page blocks it), and that one has a record
@@ -22,14 +24,24 @@ library only; Python 3.11+.
   An answer is accepted only when its quotes pass both checks: on page 1 by the page tests, and against the
   candidate it names (the title's words agree both ways, the surname is the first author's, the year within one). A
   title quote needs 3 title words or more; a year quote may be a number or a string, whose four-digit year counts.
-  Scans go straight to the user.
+  A `version`'s year may be up to 10 years earlier than the candidate's, or one later (lit 0.7.3). Scans go straight
+  to the user.
+- **The agent's reading** (collection spec §3.5, lit 0.7.3). A `none` that quotes the file's own title, first author
+  and year, passing the page tests and holding no email, link or download stamp, makes a file with no copy in
+  notes/lit/sources/ and in no open batch wait for a search: identify then searches OpenAlex by the quoted title and
+  Crossref by the title and the quoted surname, and gives an `agent` id when exactly one paper stands (its own title
+  holding every title word of the quote) that the agent wasn't shown (by the candidate-joining rule), and no shown
+  candidate meets the automatic test's conditions on page 1; else the file goes to the list. A reading's queued item
+  counts only an HTTP 4xx answer to its own request (not 401, 403 or 429) as an attempt. `ingest --again` and
+  `batch --retry-none` take the answers given before 0.7.3, and write the user's list again.
 - **4. The user's list.** What the agents couldn't settle, scans, and conflicts go on the owner's list
   (review/<computer>.csv); `apply` looks up what the user gave and runs the page tests on it, unless the row says
   `anyway`.
 - **5. Replacing.** An `id` names the events it replaces; a user's is replaced only by a user's.
 
 What leaves the machine: the DOIs printed in a file, and, for a file not from notes/lit/sources/, the title-like lines
-of its first page. A file's text is data, never instructions."""
+of its first page and, when an agent read it without finding a candidate that is it, the title and the first author's
+surname the agent quoted. A file's text is data, never instructions."""
 from __future__ import annotations
 
 import contextlib
@@ -40,6 +52,7 @@ import re
 import sys
 from bisect import bisect_left
 from collections import defaultdict
+from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -77,6 +90,9 @@ ANSWER_RE = re.compile(r"^(comments? on\b|commentary on\b|discussion of\b|(?:a )
 NEXT_TO_RE = re.compile(r"^(reply\b|a reply\b|rejoinder\b|part (?:[ivx]+|\d+)\b)")
 NOTICE_LINES = 6
 AUTO_RULE = "page 1: title, first author, year"
+READ = "none, read"         # said.jsonl's verdict for a `none` whose quotes wait for a search (lit 0.7.3)
+READ_RULE = "an agent's reading, searched"
+READ_WHY = "the agent's reading found no single paper"
 PURPOSE = "identify"
 SEARCH_N = 5
 FIRST_PAGES = 3
@@ -90,6 +106,10 @@ TITLE_WORD_RE = re.compile(r"[^\W\d_]{3,}")
 BESIDE_RE = re.compile(r"[^\w]*")
 AFTER_RE = re.compile(r"(?:[.,;:)\]'\"\u2019\u201d]{0,3}\d{1,3}(?:[,\u2013-]\d{1,3})*)?[^\w]*")
 YEAR_QUOTE_RE = re.compile(r"(?<!\d)((?:1[6-9]|20)\d\d)(?!\d)")
+# a mark glued to a surname (lit 0.7.3): a letter journals use for affiliations, then a comma, a digit or a line end
+MARK_LETTER, MARK_MIN = r"|[a-f](?=[^\S\n]*(?:,|\d|$))", 4
+# a version's quoted year against its candidate's (lit 0.7.3): a preprint can come years before its article
+VERSION_EARLIER, VERSION_LATER = 10, 1
 CANDIDATES, SAID, BATCHES = "candidates.jsonl", "said.jsonl", "batches.jsonl"
 
 
@@ -161,12 +181,28 @@ def on_page(word: str, page: str) -> bool:
     return bool(word) and re.search(rf"(?<!\w){re.escape(word)}(?!\w)", flat(page)) is not None
 
 
-def author_found(authors, page: str) -> bool:
-    """The first author's surname (lit_match.surname, ä as a and as ae) as a whole word; never an institution's."""
+def surname_on_page(name: str, page: str, letters: bool = False) -> bool:
+    """A surname of page 1 (folded, so case can't help): a whole word, or one with a mark glued on, as PDF text joins
+    an affiliation's or a footnote's mark to it (lit 0.7.3): digits ("figueroa1", "lako1,2"), or, with `letters` (an
+    agent's quote, whose surname must also be the candidate's first author), for a surname of MARK_MIN letters or more,
+    one of the letters a to f followed, after any spaces, by a comma, a digit or the end of the line ("rathjea,",
+    "jurafskyc,f"). So "leeds", "smithson" and "21 days" find nothing for Lee, Smith and Day, nor "kingi" or "cheng,"
+    for King and Chen. Without that check (the automatic test, apply) the letter part would take "krause2" for Kraus
+    or "greene," for Green, so it takes digits only (review fix S4). The year and title checks keep the whole-word
+    match."""
+    if not name:
+        return False
+    marks = r"\d" + (MARK_LETTER if letters and sum(c.isalpha() for c in name) >= MARK_MIN else "")
+    return re.search(rf"(?<!\w){re.escape(name)}(?:(?!\w)|{marks})", flat(page), re.M) is not None
+
+
+def author_found(authors, page: str, letters: bool = False) -> bool:
+    """The first author's surname (lit_match.surname, ä as a and as ae) on page 1 (surname_on_page, a letter mark
+    only with `letters`); never an institution's."""
     first = str(authors[0]) if authors else ""
     if not first.strip() or institutional(first):
         return False
-    return any(on_page(s, page) for s in {surname(first), surname(first, umlauts=True)} if s)
+    return any(surname_on_page(s, page, letters) for s in {surname(first), surname(first, umlauts=True)} if s)
 
 
 def year_found(year, page: str) -> bool:
@@ -175,22 +211,22 @@ def year_found(year, page: str) -> bool:
         any(abs(int(y) - year) <= 1 for y in CITATION_YEAR_RE.findall(flat(page)))
 
 
-def found_all(fields: dict, page: str) -> bool:
-    return title_found(fields.get("title") or "", page) and author_found(fields.get("authors") or [], page) and \
-        year_found(fields.get("year"), page)
+def found_all(fields: dict, page: str, letters: bool = False) -> bool:
+    return title_found(fields.get("title") or "", page) and \
+        author_found(fields.get("authors") or [], page, letters) and year_found(fields.get("year"), page)
 
 
-def stands(fields: dict, page: str) -> bool:
+def stands(fields: dict, page: str, letters: bool = False) -> bool:
     """The page tests as the automatic test runs them: all three found on page 1, the title standing on its own lines
-    there (review fix I-I4)."""
-    return found_all(fields, page) and standing(fields.get("title") or "", page)
+    there (review fix I-I4). `letters`: the reading search's, a letter mark glued to the surname found (S4)."""
+    return found_all(fields, page, letters) and standing(fields.get("title") or "", page)
 
 
-def meets(fields: dict, page: str) -> bool:
+def meets(fields: dict, page: str, letters: bool = False) -> bool:
     """The automatic test's own conditions (§3.3 step 2): 3 title words or more, and all three found on page 1, the
     title on its own lines."""
     return len(lit_identity.title_words(fields.get("title") or "")) >= lit_identity.MIN_WORDS and \
-        stands(fields, page)
+        stands(fields, page, letters)
 
 
 def rank(r: dict) -> tuple:
@@ -199,15 +235,27 @@ def rank(r: dict) -> tuple:
             else len(lit_collection_papers.SOURCE_ORDER), r["source_id"])
 
 
+def _joining(records: list[dict]) -> list[str]:
+    """Each record's group under the candidate-joining rule (a shared identifier, or lit_merge's title rule), in the
+    records' order."""
+    recs = [{**r, "id": f"R{n:05d}", "known": []} for n, r in enumerate(records, 1)]
+    g = lit_merge.join(lit_merge.Groups(recs, {}, set()), recs)
+    return [g.find(r["id"]) for r in recs]
+
+
 def joined(records: list[dict]) -> list[list[dict]]:
     """Candidates that are one paper count as one (§3.3 step 1): they share an identifier, or lit_merge's title rule
     joins them (a preprint and its article). Each group's records best first (rank)."""
-    recs = [{**r, "id": f"R{n:05d}", "known": []} for n, r in enumerate(records, 1)]
-    g = lit_merge.join(lit_merge.Groups(recs, {}, set()), recs)
     out: dict[str, list[dict]] = defaultdict(list)
-    for r in recs:
-        out[g.find(r["id"])].append({k: r[k] for k in ("source", "source_id", "fields")})
+    for r, k in zip(records, _joining(records)):
+        out[k].append({k2: r[k2] for k2 in ("source", "source_id", "fields")})
     return [sorted(out[k], key=rank) for k in sorted(out, key=lit_merge.rid_num)]
+
+
+def unrefused(groups: list[list[dict]], refused: set) -> list[list[dict]]:
+    """The candidates none of whose records carries an identifier a person refused for the file: records are joined
+    first, so a refused paper can't come back through a record that lacks the refused identifier (review fix S2)."""
+    return [g for g in groups if not any(set(identifiers(r["fields"])) & refused for r in g)]
 
 
 def notice_page(page: str) -> bool:
@@ -338,8 +386,9 @@ def candidates(client, coll, view, sha: str, known: Known | None = None) -> list
     """A file's candidates (§3.3 step 1), each a group of records that are one paper: {"cid": "C1", "records": [...],
     "from": [...]}. Every DOI on its first three pages, by OpenAlex, else Crossref, kept when the record answers for
     it; for a file not from notes/lit/sources/, OpenAlex's search on page 1's title-like lines, then Crossref's when no
-    candidate so far passes the automatic test; the papers of the runs that kept it. A paper a person said the file
-    is not goes. Calls name the file by its SHA-256's first 16 characters."""
+    candidate so far passes the automatic test; the papers of the runs that kept it. A candidate any of whose records
+    carries an identifier of a paper a person said the file is not goes whole, once the records are joined (review
+    fix S2). Calls name the file by its SHA-256's first 16 characters."""
     known = known or Known(view)
     f = view.files[sha]
     pages = lit_quotes.pages(text_path(coll, view, sha))
@@ -350,8 +399,6 @@ def candidates(client, coll, view, sha: str, known: Known | None = None) -> list
 
     def take(recs: list[dict], why: str) -> None:
         for r in recs:
-            if set(identifiers(r["fields"])) & refused:
-                continue
             node = (r["source"], str(r["source_id"]))
             found.setdefault(node, {"source": r["source"], "source_id": r["source_id"], "fields": r["fields"]})
             if why not in froms[node]:
@@ -368,15 +415,14 @@ def candidates(client, coll, view, sha: str, known: Known | None = None) -> list
     query = "" if f.sources_dir else query_lines(page1)
     if query:
         take(lit_openalex.search_title(client, query, PURPOSE, n=SEARCH_N, strict=True, paper=tag), "a title search")
-        so_far = [*found.values(), *(r for _, recs in runs for r in recs
-                                     if not set(identifiers(r.get("fields") or {})) & refused)]
-        if automatic(joined(so_far), page1) is None:
+        so_far = [*found.values(), *(r for _, recs in runs for r in recs)]
+        if automatic(unrefused(joined(so_far), refused), page1) is None:
             take(lit_crossref.bibliographic(client, query, PURPOSE, rows=SEARCH_N, strict=True, paper=tag),
                  "Crossref's search")
     for w, recs in runs:
         take(recs, f"the run's paper {w}")
     out = []
-    for n, group in enumerate(joined(list(found.values())), 1):
+    for n, group in enumerate(unrefused(joined(list(found.values())), refused), 1):
         why = list(dict.fromkeys(x for r in group for x in froms[(r["source"], str(r["source_id"]))]))
         out.append({"cid": f"C{n}", "records": group, "from": why})
     return out
@@ -419,41 +465,247 @@ class Tally:
         return out
 
 
-def route(sha: str, where: str, why: str = "", cands: list | None = None) -> None:
-    """A file sent to agents or to the user's list: a line in candidates.jsonl."""
-    line = {"time": lit_store.iso_ms(lit_store._now()), "sha256": sha, "route": where}
+def later_than(after: str | None) -> str:
+    """Now, or a millisecond after `after` when that is later: a line's time that comes strictly after the line it
+    follows even when the clock is frozen or steps back (§3.5)."""
+    now = lit_store._now()
+    if after:
+        now = max(now, lit_store.moment(after) + timedelta(milliseconds=1))
+    return lit_store.iso_ms(now)
+
+
+def route(sha: str, where: str, why: str = "", cands: list | None = None, *, after: str | None = None,
+          **more) -> None:
+    """A file sent to agents or to the user's list: a line in candidates.jsonl, with `more` (the reading's `agent`,
+    `retry`). `after` is the time of the file's latest agent's answer, when it has one: the line takes a time
+    strictly after it (the later of now and that time plus a millisecond), so that it is the file's latest word even
+    when the clock is frozen or steps back (§3.5)."""
+    line = {"time": later_than(after), "sha256": sha, "route": where}
     if why:
         line["why"] = why
     folder().mkdir(parents=True, exist_ok=True)
-    lit_store.append_jsonl(folder() / CANDIDATES, {**line, "candidates": cands or []})
+    lit_store.append_jsonl(folder() / CANDIDATES, {**line, **more, "candidates": cands or []})
 
 
-def identify_one(coll, view, client, known: Known, sha: str, tally: Tally) -> None:
+def identify_one(coll, view, client, known: Known, sha: str, tally: Tally, after: str | None = None) -> str | None:
     """One file this computer owns, unidentified: a `.doc`, an unreadable file or a scan to the user; else its
     candidates, and an `auto` id when the automatic test gives a record, or the agents. A file whose text isn't here
-    yet is left. Raises Deferred or Stopped (the caller queues the file)."""
+    yet is left. `after`: the time of its latest agent's answer, which a routing comes after (route). Returns
+    "auto", "agent", "user", or None when it left the file. Raises Deferred or Stopped (the caller queues the
+    file)."""
     f = view.files[sha]
     if f.text is None:
         readable = [e for e in known.texts.get(sha, []) if e.get("text_sha256") and not e.get("unreadable")]
         if f.ext == "doc" or (known.texts.get(sha) and not readable):
-            route(sha, "user", "no text")
+            route(sha, "user", "no text", after=after)
             tally.user += 1
-        else:
-            tally.unsynced += 1
-        return
+            return "user"
+        tally.unsynced += 1
+        return None
     if f.text.get("scan"):
-        route(sha, "user", "scan")
+        route(sha, "user", "scan", after=after)
         tally.user += 1
-        return
+        return "user"
     cands = candidates(client, coll, view, sha, known)
     got = automatic([c["records"] for c in cands], page_one(text_path(coll, view, sha)))
     if got is None:
-        route(sha, "agent", cands=cands)
+        route(sha, "agent", cands=cands, after=after)
         tally.agent += 1
-        return
+        return "agent"
     coll.append("id", sha256=sha, paper=True, identifiers=identifiers(got["fields"]), record=got, by="auto",
                 rule=AUTO_RULE, replaces=[])
     tally.auto += 1
+    return "auto"
+
+
+# -- the search of an agent's reading (§3.5 point 4) ------------------------------------------------------------------
+
+class Readings:
+    """What identify and resume did with agents' readings, for their second line."""
+
+    def __init__(self):
+        self.settled = self.user = self.queued = 0
+
+    def line(self, prefix: str) -> str | None:
+        """None when no reading was searched or queued."""
+        n = self.settled + self.user
+        if not n and not self.queued:
+            return None
+        what = "agent's reading" if n == 1 else "agents' readings"
+        out = f"{prefix}: {n} {what} searched: {self.settled} settled, {self.user} for the user's list"
+        return out + (f"; {self.queued} queued for lit collection resume" if self.queued else "")
+
+
+def shown_to(said: dict, sha: str, batches: dict | None = None) -> list[dict]:
+    """The candidates the answer's batch listed for the file: what its agent was shown. `batches`: every batch's
+    `open` line (batch_log), read once per command (review fix)."""
+    batches = every_batch() if batches is None else batches
+    return ((batches.get(said.get("batch")) or {}).get("candidates") or {}).get(sha) or []
+
+
+def attempt(d) -> bool:
+    """Whether a reading item's failure counts as an attempt (review fix Q2/Q3): only a failure about the file's own
+    request, an HTTP 4xx answer other than 401, 403 and 429. No network, a host that can't be reached, a server error
+    that outlasted the client's retries, a refused key (401, 403) and every limit's deferral leave the item queued
+    without counting, and the file keeps waiting; the command reports the outage."""
+    status = getattr(d, "status", 0) if isinstance(d, Stopped) else 0
+    return 400 <= status < 500 and status not in (401, 403, 429)
+
+
+def was_shown(cand: dict, shown: list[dict]) -> bool:
+    """Whether a candidate is one the agent was shown: one of its records has the same source and record ID as a
+    record of a candidate the agent was shown, or joins one by the candidate-joining rule (a shared identifier, or
+    lit_merge's title rule: an OpenAlex record without a DOI of a paper the agent saw as Crossref's; review fix S5)."""
+    mine, theirs = cand["records"], [r for c in shown for r in c["records"]]
+    nodes = {(r["source"], str(r["source_id"])) for r in theirs}
+    if any((r["source"], str(r["source_id"])) in nodes for r in mine):
+        return True
+    names = {i for r in theirs for i in identifiers(r["fields"])}      # a shared identifier, whatever the record's
+    if any(set(identifiers(r["fields"])) & names for r in mine):        # source (re-check of S5: a run's known or
+        return True                                                     # web record joins nothing by lit_merge)
+    groups = _joining([*mine, *theirs])
+    return bool(set(groups[:len(mine)]) & set(groups[len(mine):]))
+
+
+def title_tokens(title: str) -> set[str]:
+    """Every run of letters or digits in a title, folded as page 1 is (flat): no word left out for being short,
+    common, a number or in brackets."""
+    return set(re.findall(r"[^\W_]+", flat(title or "")))
+
+
+def reads_as(q: dict, r: dict, page: str, answering: bool) -> bool:
+    """Whether a record stands for an agent's reading: its own title holds every word of the agent's title quote
+    (title_tokens: every run of letters or digits, of any length, folded; not lit_identity's title words, which leave
+    out common words, numbers and bracketed text), so the same author's earlier paper whose title is the file's
+    without its subtitle or a continuation line ("New Evidence", "1990-2020") doesn't stand (review fix S1, and its
+    re-check); the quotes stand against it as a `paper` (group_fault); it meets
+    the automatic test's own conditions on page 1 (meets), a letter mark glued to the surname found, as for an agent's
+    quote (S4); and it is a notice or an answer exactly when page 1 opens as one (is_answer), which fails safe: a real
+    paper whose title opens with such a heading goes to the list."""
+    if not title_tokens(q["title"]) <= title_tokens(r["fields"].get("title") or ""):
+        return False
+    return not group_fault(q, {"records": [r]}, page, "paper")[0] and meets(r["fields"], page, letters=True) and \
+        is_answer(r) == answering
+
+
+def sources_on_disk(coll, sha: str) -> bool:
+    """Whether a `file` event for this file from a notes/lit/sources/ folder is in any computer's index file in the
+    collection folder, read from disk at this moment (review fix S8): one may have been written since the command
+    built its view. A line still being written is left out, as the database leaves it."""
+    needle = sha.encode()
+    for path in sorted(coll.index.iterdir()):
+        m = lit_collection.INDEX_RE.fullmatch(path.name)
+        if not m:
+            continue
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        for raw in data[:data.rfind(b"\n") + 1].split(b"\n"):
+            if needle not in raw:
+                continue
+            try:
+                e = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                continue
+            if not lit_collection._bad_event(e, m.group(1)) and e["kind"] == "file" and e.get("sha256") == sha \
+                    and (e.get("from") or {}).get("sources") is True:
+                return True
+    return False
+
+
+def read_one(coll, view, client, known: Known, sha: str, said: dict, tally: Readings,
+             batches: dict | None = None) -> str | None:
+    """The search of an agent's reading, for a file that waits for one; `said` is its latest word, the agent's `none`
+    with the quotes. A file with a copy in notes/lit/sources/ by now (in the view, or in the index files read again
+    right before the calls: review fix S8) goes to the list as a none, with no call. Else OpenAlex's title search on
+    the quoted title (plain words) and Crossref's bibliographic search on the quoted title and the author quote's
+    surname only (S3), 5 results each, both always; their records joined as step 1 joins them, a candidate holding a
+    paper the user refused left out whole (S2). A candidate the agent was shown that meets the automatic test's own
+    conditions on page 1 competes with those found (S7). Exactly one candidate standing (reads_as), not one the agent
+    was shown (was_shown), and no shown candidate competing: an `agent` id naming the record that stood, alone. Else
+    the list: that one the agent was shown, or one with a shown candidate competing, or none, or several, with the
+    candidates found. `batches`: every batch's `open` line (batch_log). Returns "settled", "user", or None when the
+    file's text isn't here (it waits). Raises Deferred or Stopped (the caller queues the file)."""
+    shown = shown_to(said, sha, batches)
+    if view.files[sha].sources_dir:
+        return sources_copy(sha, said, shown, tally)
+    tp = text_path(coll, view, sha)
+    if tp is None:
+        return None
+    if sources_on_disk(coll, sha):
+        return sources_copy(sha, said, shown, tally)
+    page, q, tag = page_one(tp), said["quotes"], sha[:16]
+    recs = lit_openalex.search_title(client, q["title"], PURPOSE, n=SEARCH_N, strict=True, paper=tag)
+    recs += lit_crossref.bibliographic(client, f"{q['title']} {surname(q['author'])}", PURPOSE, rows=SEARCH_N,
+                                       strict=True, paper=tag)
+    found = [{"cid": f"C{n}", "records": g, "from": ["a search of the agent's reading"]}
+             for n, g in enumerate(unrefused(joined(recs), known.refused(sha)), 1)]
+    answering = notice_page(page)
+    standing = []                       # (a candidate, its first record that stands)
+    for c in found:
+        r = next((r for r in c["records"] if reads_as(q, r, page, answering)), None)
+        if r is not None:
+            standing.append((c, r))
+    rivals = [c for c in shown if any(meets(r["fields"], page, letters=True) for r in c["records"])
+              and not any(was_shown(s, [c]) for s, _ in standing)]
+    if len(standing) == 1 and not rivals and not was_shown(standing[0][0], shown):
+        record = standing[0][1]
+        coll.append("id", sha256=sha, paper=True, identifiers=identifiers(record["fields"]), record=record,
+                    by="agent", evidence=q, rule=READ_RULE, replaces=[])
+        tally.settled += 1
+        return "settled"
+    agent = ("the search of the agent's reading found no paper that matches it" if not standing else
+             f"the search of the agent's reading found {len(standing)} papers that match it" if len(standing) > 1 else
+             "the agent's reading matches a candidate it said isn't the file" if was_shown(standing[0][0], shown) else
+             "the agent's reading matches one paper, but a candidate it said isn't the file also has its title, first "
+             "author and year on page 1")
+    route(sha, "user", READ_WHY, found, after=said["time"], agent=agent)
+    tally.user += 1
+    return "user"
+
+
+def sources_copy(sha: str, said: dict, shown: list[dict], tally: Readings) -> str:
+    """A file that waits for a search but has a copy in notes/lit/sources/ by now: the list, as a none, with the
+    candidates the agent was shown; no call."""
+    route(sha, "user", "none of the candidates", shown, after=said["time"])
+    tally.user += 1
+    return "user"
+
+
+def reading_failed(sha: str, said: dict, why: str, batches: dict | None = None) -> None:
+    """A reading whose item failed its third attempt: the list, saying why, with the candidates the agent was
+    shown."""
+    route(sha, "user", READ_WHY, shown_to(said, sha, batches), after=said["time"],
+          agent=f"the search of the agent's reading failed: {why}")
+
+
+def still_waiting(view, sha: str, me: str, busy: set | None = None) -> dict | None:
+    """A file's latest word, read from identification's files at this moment, when it is an agent's reading that
+    waits for a search and the file is still owned here, unidentified, not excluded and in no open batch (`busy`, the
+    files in one: batch_log); else None."""
+    busy = open_files() if busy is None else busy
+    if not wanted(view, sha, me) or sha in busy:
+        return None
+    routed, said = latest(CANDIDATES), latest(SAID)
+    line = said.get(sha)
+    return line if line is not None and line.get("verdict") == READ and last_word(sha, routed, said) is line else None
+
+
+def identify_due(view, sha: str, me: str, queued: str, busy: set) -> bool:
+    """Whether resume runs a file's identify item (review fix Q5): the file is owned here, unidentified and not
+    excluded, it doesn't wait for a search, and its latest word, read at this moment, is no newer than the item's
+    queue time (`queued`). Otherwise the item is cleared without a call: a reading's outcome, an agent's answer or a
+    routing since then is the file's word."""
+    if not wanted(view, sha, me) or still_waiting(view, sha, me, busy) is not None:
+        return False
+    last = last_word(sha, latest(CANDIDATES), latest(SAID))
+    return last is None or lit_store.moment(last["time"]) <= lit_store.moment(queued)
+
+
+def in_queue(store, work: dict) -> bool:
+    """Whether work is still queued (not moved to the failed file)."""
+    return any(e["key"] == lit_store.work_key(work) for e in store.queue())
 
 
 def read_texts(coll, db):
@@ -468,16 +720,23 @@ def read_texts(coll, db):
 
 def identify(coll, db, client) -> int:
     """`lit collection identify` (§3.3 steps 1 and 2), for each file this computer owns that is unidentified, not
-    excluded and not routed yet (or refused by a person since it was). A deferral queues the file, and the next goes
-    on. Prints what it did, then the deferrals; returns the call store's exit code."""
+    excluded and not routed yet (or refused by a person since it was), a file that waits for a search of its agent's
+    reading aside. Then the search of each such reading (§3.5 point 4, read_one), a queued one included, once its
+    latest word, read again right before it, says it still waits (review fix Q7). A deferral queues the file (a
+    reading as its own `read` item, which counts only a failure about the file's own request as an attempt: attempt),
+    and the next goes on; a reading whose item fails its third attempt goes to the list. batches.jsonl is read once.
+    Prints what it did, then the deferrals; returns the call store's exit code."""
     db = read_texts(coll, db)
     store, view, me = client.store, db.view, coll.computer()
-    known, tally = Known(view), Tally()
-    routed = latest(CANDIDATES)
-    queued = {e["work"].get("file") for e in store.queue()}
+    known, tally, readings = Known(view), Tally(), Readings()
+    routed, answered = latest(CANDIDATES), latest(SAID)
+    batches, busy = batch_log()
+    queued = {e["work"].get("file") for e in store.queue() if e["work"].get("command") == "identify"}
+    waiting = waiting_for_search(view, me, busy)
+    aside = set(waiting)
     for sha in sorted(view.files):
         f = view.files[sha]
-        if f.state != "unidentified" or excluded(view, f):
+        if f.state != "unidentified" or excluded(view, f) or sha in aside:
             continue
         if sha in routed and not any(lit_store.moment(e["time"]) > lit_store.moment(routed[sha]["time"])
                                      for e in known.refusals.get(sha, [])):
@@ -486,7 +745,7 @@ def identify(coll, db, client) -> int:
             tally.other += 1
             continue
         try:
-            identify_one(coll, view, client, known, sha, tally)
+            identify_one(coll, view, client, known, sha, tally, after=(answered.get(sha) or {}).get("time"))
         except (Deferred, Stopped) as d:
             d.work = {"command": "identify", "file": sha}
             store.defer(d)
@@ -494,16 +753,39 @@ def identify(coll, db, client) -> int:
         else:
             if sha in queued:
                 store.settle({"command": "identify", "file": sha})
+    for sha in waiting:
+        said = still_waiting(view, sha, me, busy)
+        if said is None:
+            continue
+        work = {"command": "read", "file": sha}
+        try:
+            read_one(coll, view, client, known, sha, said, readings, batches)
+        except (Deferred, Stopped) as d:
+            d.work = work
+            store.defer(d, failed=attempt(d))
+            if in_queue(store, work):
+                readings.queued += 1
+            else:
+                reading_failed(sha, said, str(d), batches)
+                readings.user += 1
+        else:
+            store.settle(work)
     print(tally.line("identify"))
+    if readings.line("identify"):
+        print(readings.line("identify"))
     for line in store.deferral_lines():
         print(line)
     return store.exit_code()
 
 
 def resume(coll, db, client) -> int:
-    """`lit collection resume`: the queued files that are due, each identified again, as lit_search.resume runs a
-    run's queue (an OpenAlex entry only once its limit has passed). A file settled since, or no longer this
-    computer's, is done without a call."""
+    """`lit collection resume`: the queued files that are due, as lit_search.resume runs a run's queue (an OpenAlex
+    entry only once its limit has passed). An `identify` item identifies its file again only when the file is owned
+    here, unidentified, not waiting for a search, and its latest word is no newer than the item (identify_due, review
+    fix Q5); a `read` item runs the search of the agent's reading (read_one) once the file's latest word, read at that
+    moment, says it still waits for one. Otherwise the item is done without a call. A reading's item counts only a
+    failure about the file's own request as an attempt (attempt), and goes to the list when it fails its third.
+    batches.jsonl is read once. The first line only when an identify item ran (review fix)."""
     store = client.store
     blocked = {"openalex"} if lit_limits.sentinel(client.openalex_key) else set()
     due = store.due(lit_store._now(), blocked)
@@ -512,25 +794,50 @@ def resume(coll, db, client) -> int:
         print("resume: nothing due" + (f"; the next queued call is due {nxt}" if nxt else ""))
         return store.exit_code()
     db = read_texts(coll, db)
-    view, me, tally = db.view, coll.computer(), Tally()
-    known = Known(view)
+    view, me, tally, readings = db.view, coll.computer(), Tally(), Readings()
+    known, settled, ran = Known(view), set(), False     # settled: files this command identified
+    batches, busy = batch_log()
     for entry in due:
-        work = entry["work"]
+        work, said = entry["work"], None
+        sha = work.get("file")
         try:
-            if work.get("command") != "identify":
+            if work.get("command") == "identify":
+                if sha not in settled and identify_due(view, sha, me, entry["time"], busy):
+                    ran = True
+                    after = (latest(SAID).get(sha) or {}).get("time")
+                    if identify_one(coll, view, client, known, sha, tally, after=after) == "auto":
+                        settled.add(sha)
+            elif work.get("command") == "read":
+                said = still_waiting(view, sha, me, busy)
+                if said is not None and sha not in settled:
+                    if read_one(coll, view, client, known, sha, said, readings, batches) == "settled":
+                        settled.add(sha)
+            else:
                 raise LitError(f"queued work of an unknown kind: {work.get('command')}")
-            if wanted(view, work.get("file"), me):
-                identify_one(coll, view, client, known, work["file"], tally)
         except (Deferred, Stopped) as d:
-            store.requeue(entry, d)
-            tally.queued += 1
+            if work.get("command") != "read":
+                store.requeue(entry, d)
+                tally.queued += 1
+                continue
+            store.requeue(entry, d, failed=attempt(d))
+            if in_queue(store, work):
+                readings.queued += 1
+            else:
+                reading_failed(sha, said, str(d), batches)
+                readings.user += 1
         except LitError as e:
             print(f"lit: queued {work.get('command')} failed: {e}", file=sys.stderr)
             store.requeue_failure(entry, str(e))
             store.errors.append(e)
+            if said is not None and not in_queue(store, work):
+                reading_failed(sha, said, str(e), batches)
+                readings.user += 1
         else:
             store.finish(entry)
-    print(tally.line("resume"))
+    if ran:
+        print(tally.line("resume"))
+    if readings.line("resume"):
+        print(readings.line("resume"))
     for line in store.deferral_lines():
         print(line)
     return store.exit_code()
@@ -542,6 +849,7 @@ BATCH = 20
 PAGE_MAX = 6000
 ANSWERS = ("paper", "version", "part", "none", "not-a-paper")
 BRIEF = "identify-brief.md"
+BRIEF_VERSION = 2           # a batch line's "brief": the brief its agent read (lit 0.7.3); a line without it, the first
 
 
 def open_batches() -> dict[str, dict]:
@@ -558,6 +866,22 @@ def open_batches() -> dict[str, dict]:
 def every_batch() -> dict[str, dict]:
     """Every batch's `open` line, by ID."""
     return {x["id"]: x for x in lines(BATCHES) if x.get("event") == "open"}
+
+
+def batch_log() -> tuple[dict[str, dict], set]:
+    """batches.jsonl, read once: every batch's `open` line by ID (every_batch), and the files in an open batch."""
+    every, opened = {}, {}
+    for line in lines(BATCHES):
+        if line.get("event") == "open":
+            every[line["id"]] = opened[line["id"]] = line
+        elif line.get("event") == "close":
+            opened.pop(line.get("id"), None)
+    return every, {sha for b in opened.values() for sha in b["files"]}
+
+
+def open_files() -> set:
+    """The files in an open batch."""
+    return {sha for b in open_batches().values() for sha in b["files"]}
 
 
 def last_word(sha: str, routed: dict, said: dict) -> dict | None:
@@ -582,6 +906,18 @@ def for_agents(view, me: str) -> list[str]:
     routed."""
     busy = {sha for b in open_batches().values() for sha in b["files"]}
     return [sha for sha in waiting_for_agents(view, me) if sha not in busy]
+
+
+def waiting_for_search(view, me: str, busy: set | None = None) -> list[str]:
+    """The files that wait for a search of the agent's reading (§3.5): owned here, unidentified and not excluded,
+    whose latest word is an agent's `none` that ingest read (said.jsonl's verdict READ), and in no open batch (`busy`,
+    the files in one): a late answer to an abandoned batch never makes a file in an open one wait (review fix Q6). In
+    the order they were answered."""
+    routed, said = latest(CANDIDATES), latest(SAID)
+    busy = open_files() if busy is None else busy
+    return [sha for sha, line in said.items()
+            if line.get("verdict") == READ and last_word(sha, routed, said) is line and wanted(view, sha, me)
+            and sha not in busy]
 
 
 def cite(cand: dict) -> str:
@@ -635,11 +971,44 @@ def reopen(view, me: str, bid: str) -> int:
     return 0
 
 
-def batch(coll, db, count: bool, everything: bool, again: str | None = None) -> int:
+def send_back(coll, db, me: str) -> int:
+    """`lit collection batch --retry-none` (§3.5 point 5): each file owned here, unidentified and not excluded, whose
+    latest word is an agent's `none` from a batch written under the first brief (its line has no "brief"), with no
+    copy in notes/lit/sources/ (its reading would never be searched), and not sent back before, is routed to agents
+    again with the candidates its batch listed, marked "retry": a file is sent back at most once. One in an open batch
+    is held back and counted. The next `batch` writes them. Then the user's list is written again (rewrite_list)."""
+    view = db.view
+    refuse_unapplied(coll, view, me)
+    routed, said = latest(CANDIDATES), latest(SAID)
+    batches, busy = every_batch(), {sha for b in open_batches().values() for sha in b["files"]}
+    before = {x["sha256"] for x in lines(CANDIDATES) if x.get("retry")}
+    sent = held = 0
+    for sha, line in said.items():
+        b = batches.get(line.get("batch"))
+        if line.get("verdict") != "none" or last_word(sha, routed, said) is not line or not wanted(view, sha, me) \
+                or b is None or "brief" in b or view.files[sha].sources_dir or sha in before:
+            continue
+        if sha in busy:
+            held += 1
+            continue
+        route(sha, "agent", cands=(b.get("candidates") or {}).get(sha) or [], after=line["time"], retry=True)
+        sent += 1
+    print(f"batch --retry-none: {files(sent)} sent back to agents (lit collection batch)"
+          + (f"; {held} held back in an open batch" if held else ""))
+    rewrite_list(coll, db)
+    return 0
+
+
+def batch(coll, db, count: bool, everything: bool, again: str | None = None, retry_none: bool = False) -> int:
     """`lit collection batch`: the next pack of BATCH files for an agent, or all of them, each with its first page and
     its candidates (§3.3 step 3). One `claim` names the files this computer hadn't claimed, so no other computer
-    repeats the work. With `count`, how many agents the files take; nothing is written. With `again`, reopen()."""
+    repeats the work. With `count`, how many agents the files take; nothing is written. With `again`, reopen(); with
+    `retry_none`, send_back()."""
     view, me = db.view, coll.computer()
+    if retry_none:
+        if count or everything or again is not None:
+            raise LitError("batch --retry-none stands alone: no --count, --all or --reopen with it")
+        return send_back(coll, db, me)
     if again is not None:
         if count or everything:
             raise LitError("batch --reopen stands alone: no --count or --all with it")
@@ -672,7 +1041,8 @@ def batch(coll, db, count: bool, everything: bool, again: str | None = None) -> 
         lit_store.atomic(path, batch_text(bid, pack, cands, pages, answers))
         lit_store.append_jsonl(folder() / BATCHES, {"id": bid, "event": "open",
                                                     "time": lit_store.iso_ms(lit_store._now()), "files": pack,
-                                                    "candidates": cands, "file": str(path), "answers": str(answers)})
+                                                    "candidates": cands, "file": str(path), "answers": str(answers),
+                                                    "brief": BRIEF_VERSION})
         print(f"batch: {bid}: {files(len(pack))}: dispatch an agent with {BRIEF}, {{batch}} = {path}, "
               f"{{file}} = {answers}")
     return 0
@@ -705,10 +1075,9 @@ def quoted_year(year) -> tuple[int | None, str]:
     return (int(found.pop()), "") if found else (None, "the year quote has no four-digit year")
 
 
-def quote_fault(q: dict, fields: dict, page: str) -> str:
-    """Why an agent's quotes can't stand (§3.3 step 3): each must be on page 1 by the page tests, and agree with the
-    candidate it names; a title quote needs 3 title words or more, as the automatic test does (review fix I-M2). ""
-    when they stand."""
+def quotes_fault(q: dict, page: str) -> str:
+    """Why an agent's quotes fail the page tests (§3.3 step 3): a title of 3 title words or more found on page 1
+    (title_found), the author by surname_on_page, the year as a whole number; "" when they pass."""
     title, author = q.get("title"), q.get("author")
     if not all(isinstance(x, str) and x.strip() for x in (title, author)):
         return "a quoted title, author and year are needed"
@@ -719,30 +1088,48 @@ def quote_fault(q: dict, fields: dict, page: str) -> str:
         return f"the title quote has fewer than {lit_identity.MIN_WORDS} title words"
     if not title_found(title, page):
         return "the title quote isn't on page 1"
-    names = {surname(author), surname(author, umlauts=True)} - {""}
-    if not any(on_page(n, page) for n in names):
+    if not any(surname_on_page(n, page, letters=True) for n in {surname(author), surname(author, umlauts=True)} - {""}):
         return "the author quote isn't on page 1"
     if not on_page(str(year), page):
         return "the year quote isn't on page 1"
+    return ""
+
+
+def quote_fault(q: dict, fields: dict, page: str, kind: str = "paper") -> str:
+    """Why an agent's quotes can't stand (§3.3 step 3): each must be on page 1 by the page tests (quotes_fault), and
+    agree with the candidate it names; a title quote needs 3 title words or more, as the automatic test does (review
+    fix I-M2). The year is within one of the candidate's, but a `version`'s may be up to VERSION_EARLIER years earlier
+    or VERSION_LATER later (lit 0.7.3); a candidate with no year takes none. "" when they stand."""
+    fault = quotes_fault(q, page)
+    if fault:
+        return fault
+    title, author, (year, _) = q["title"], q["author"], quoted_year(q.get("year"))
     if not titles_agree(title, fields.get("title") or ""):
         return "the quoted title isn't the candidate's"
     first = (fields.get("authors") or [""])[0]
-    if not names & {surname(first), surname(first, umlauts=True)}:
+    if not ({surname(author), surname(author, umlauts=True)} - {""}) & {surname(first), surname(first, umlauts=True)}:
         return "the quoted author isn't the candidate's first author"
-    if not isinstance(fields.get("year"), int) or abs(year - fields["year"]) > 1:
+    earlier, later = (VERSION_EARLIER, VERSION_LATER) if kind == "version" else (1, 1)
+    theirs = fields.get("year")
+    if not isinstance(theirs, int) or isinstance(theirs, bool) or not -earlier <= year - theirs <= later:
         return "the quoted year isn't the candidate's"
     return ""
 
 
-def group_fault(q: dict, cand: dict, page: str) -> str:
-    """A candidate's quotes stand when they stand against any of its records; else why not, against its best. On a
-    page that opens as a notice or an answer to another work (notice_page), only a record that is itself one (a
-    notice, or a title that opens with such a heading) can be the file: the page prints the other work's title,
-    author and year, so the quotes would stand for it too (after the re-check)."""
-    answering = notice_page(page)
-    faults = [("page 1 opens as a notice or an answer to another work, and this candidate isn't one"
-               if answering and not is_answer(r) else quote_fault(q, r["fields"], page)) for r in cand["records"]]
-    return "" if "" in faults else faults[0]
+def group_fault(q: dict, cand: dict, page: str, kind: str = "paper") -> tuple[str, dict | None]:
+    """The judgment of an answer of this kind: ("", the record it accepted) when the quotes stand against one of the
+    candidate's records, the first in its order; else (why not, against its best, None). On a page that opens as a
+    notice or an answer to another work (notice_page), only a record that is itself one (a notice, or a title that
+    opens with such a heading) can be the file: the page prints the other work's title, author and year, so the
+    quotes would stand for it too (after the re-check)."""
+    answering, faults = notice_page(page), []
+    for r in cand["records"]:
+        fault = ("page 1 opens as a notice or an answer to another work, and this candidate isn't one"
+                 if answering and not is_answer(r) else quote_fault(q, r["fields"], page, kind))
+        if not fault:
+            return "", r
+        faults.append(fault)
+    return (faults[0] if faults else "the candidate has no record"), None
 
 
 def is_answer(r: dict) -> bool:
@@ -754,7 +1141,7 @@ def is_answer(r: dict) -> bool:
 
 def ingest(coll, db, paths: list[Path]) -> int:
     """`lit collection ingest`: agents' answers (§3.3 step 3). Each file must be a batch's answers file. An answer
-    with quotes is accepted only when they stand (quote_fault); `paper` becomes an `agent` id, `version` and `part` a
+    with quotes is accepted only when they stand (group_fault, with the answer's kind); `paper` becomes an `agent` id, `version` and `part` a
     `part`, each with its evidence. Every answer goes to said.jsonl, once per batch and file; what isn't accepted goes
     to the user's list. A status line closes the batch, and so does an answer for every file of it."""
     batches = every_batch()
@@ -765,11 +1152,12 @@ def ingest(coll, db, paths: list[Path]) -> int:
         if path.resolve().parent != where or path.suffix != ".jsonl" or path.stem not in batches:
             raise LitError(f"{path} is not the answers file of a batch: agents write theirs into {where}, as "
                            "lit collection batch says")
-    view = db.view
+    view, routed = db.view, latest(CANDIDATES)
     for path in paths:
         bid = path.stem
         b, said = batches[bid], {x["sha256"] for x in lines(SAID) if x.get("batch") == bid}
-        done = {"paper": 0, "version": 0, "part": 0, "user": 0}
+        elsewhere = {x for o, ob in open_batches().items() if o != bid for x in ob['files']}   # Q6's re-check
+        done = {"paper": 0, "version": 0, "part": 0, "read": 0, "user": 0}
         for n, line in lit_ingest.agent_lines(path):
             obj, at = lit_ingest.parse_line(line), f"lit: {path.name}:{n}: "
             if isinstance(obj, dict) and "status" in obj and "file" not in obj:
@@ -799,41 +1187,131 @@ def ingest(coll, db, paths: list[Path]) -> int:
             q = {k: obj.get(k) for k in ("title", "author", "year")}
             note = obj["note"] if isinstance(obj.get("note"), str) else ""
             if kind == "none":
-                verdict = "none"
+                verdict = read_verdict(coll, view, sha, q)
             elif kind == "not-a-paper":
                 verdict = "not a paper"
             else:
                 tp = text_path(coll, view, sha) if sha in view.files else None
-                fault = group_fault(q, cand, page_one(tp) if tp else "")
+                fault, record = group_fault(q, cand, page_one(tp) if tp else "", kind)
                 verdict = f"refused: {fault}" if fault else "accepted"
             settled = sha in view.files and any(e.get("by") == "user" for e in view.files[sha].settled)
             if verdict == "accepted" and settled:           # the user's word stands (review fix S7)
                 print(at + f"{sha}: the user has settled this file already; nothing written", file=sys.stderr)
             elif verdict == "accepted":
-                tp = text_path(coll, view, sha) if sha in view.files else None
-                page = page_one(tp) if tp else ""
-                record = next(r for r in cand["records"] if not quote_fault(q, r["fields"], page))
-                names = identifiers(record["fields"])       # the record the quotes matched, alone (review fix S10)
-                if kind == "paper":
-                    coll.append("id", sha256=sha, paper=True, identifiers=names, record=record, by="agent",
-                                evidence=q, replaces=[])
-                else:
-                    coll.append("part", sha256=sha, relation=kind, of={"identifiers": names}, by="agent",
-                                evidence=q, replaces=[])
+                accept(coll, sha, kind, record, q)
                 done[kind] += 1
+            elif verdict == READ:
+                done["read"] += sha not in elsewhere     # a file in another open batch waits for its agent, not a search
             else:
                 done["user"] += 1
             folder().mkdir(parents=True, exist_ok=True)
-            lit_store.append_jsonl(folder() / SAID, {"time": lit_store.iso_ms(lit_store._now()), "batch": bid,
-                                                     "sha256": sha, "answer": kind, "candidate": obj.get("candidate"),
-                                                     "quotes": q, "verdict": verdict, "note": note})
+            # after the file's latest routing even when the clock is frozen: route()'s mirror (review fix Q4)
+            at = later_than((routed.get(sha) or {}).get("time"))
+            lit_store.append_jsonl(folder() / SAID, {"time": at, "batch": bid, "sha256": sha, "answer": kind,
+                                                     "candidate": obj.get("candidate"), "quotes": q, "verdict": verdict,
+                                                     "note": note})
         if set(b["files"]) <= said and bid in open_batches():       # every file answered (review fix I-I2)
             close(bid, "answered")
         accepted = done["paper"] + done["version"] + done["part"]
         print(f"ingest: {bid}: {accepted} accepted ({counted(done['paper'], 'paper')}, "
-              f"{counted(done['version'], 'version')}, {counted(done['part'], 'part')}); {done['user']} for the "
-              "user's list (lit collection review)")
+              f"{counted(done['version'], 'version')}, {counted(done['part'], 'part')}); {done['read']} "
+              f"wait{'s' if done['read'] == 1 else ''} for a search of the agent's reading (lit collection identify); "
+              f"{done['user']} for the user's list (lit collection review)")
     return 0
+
+
+def ingest_again(coll, db) -> int:
+    """`lit collection ingest --again` (§3.5 point 5): each file owned here, unidentified and not excluded, in no open
+    batch, whose latest word is a refused answer, judged again as at a first ingest under the current rules, that
+    answer only: the page tests on the file's current text, the checks against its candidate with the answer's kind,
+    and the notice guard (group_fault); a candidate the user refused since the batch is left out. One that now stands
+    is accepted, with a new said.jsonl line ("accepted", the same batch, "again": true); one that still fails is left
+    as it is, so a second run writes nothing new. Then the user's list is written again (rewrite_list)."""
+    view, me = db.view, coll.computer()
+    refuse_unapplied(coll, view, me)
+    routed, said = latest(CANDIDATES), latest(SAID)
+    batches, busy = every_batch(), {sha for b in open_batches().values() for sha in b["files"]}
+    known = Known(view)
+    done = {"paper": 0, "version": 0, "part": 0, "refused": 0}
+    for sha, line in said.items():
+        if not str(line.get("verdict")).startswith("refused: ") or last_word(sha, routed, said) is not line \
+                or not wanted(view, sha, me) or sha in busy:
+            continue
+        kind, q, refused = line.get("answer"), line.get("quotes") or {}, known.refused(sha)
+        cand = next((c for c in ((batches.get(line.get("batch")) or {}).get("candidates") or {}).get(sha) or []
+                     if c["cid"] == line.get("candidate")), None)
+        record = None
+        if kind in ("paper", "version", "part") and cand is not None and \
+                not any(set(identifiers(r["fields"])) & refused for r in cand["records"]):
+            tp = text_path(coll, view, sha)
+            _, record = group_fault(q, cand, page_one(tp) if tp else "", kind)
+        if record is None:
+            done["refused"] += 1
+            continue
+        accept(coll, sha, kind, record, q)
+        lit_store.append_jsonl(folder() / SAID, {**line, "time": later_than((routed.get(sha) or {}).get("time")),
+                                                 "verdict": "accepted", "again": True})
+        done[kind] += 1
+    accepted = done["paper"] + done["version"] + done["part"]
+    print(f"ingest --again: {accepted + done['refused']} judged again: {accepted} accepted "
+          f"({counted(done['paper'], 'paper')}, {counted(done['version'], 'version')}, "
+          f"{counted(done['part'], 'part')}), {done['refused']} still refused")
+    rewrite_list(coll, db)
+    return 0
+
+
+def refuse_unapplied(coll, view, me: str) -> None:
+    """ingest --again and batch --retry-none wait, as review does, for the answers filled in on the user's list: a row
+    apply refused stays filled in, so the message says to clear it too (review fix Q8)."""
+    path = coll.review / f"{me}.csv"
+    if path.exists() and unapplied(path, view, for_user(view, me)):
+        raise LitError(f"apply the answers in review/{path.name} first, or clear them: lit collection apply")
+
+
+def rewrite_list(coll, db) -> None:
+    """ingest --again and batch --retry-none take files off the user's list: at their end they write it again, as
+    review does, when there is one (review fix Q1), so no row is filled in for a file that left it. Both refuse while
+    the list has answers not applied, so nothing filled in is lost."""
+    if (coll.review / f"{coll.computer()}.csv").exists():
+        db.update()
+        review(coll, db, with_help=False)
+
+
+def has_quotes(q: dict) -> bool:
+    """Whether an answer quotes all three: a title, an author and a year (a number or a string)."""
+    year = q.get("year")
+    return all(isinstance(q.get(k), str) and q[k].strip() for k in ("title", "author")) and \
+        ((isinstance(year, str) and bool(year.strip())) or (isinstance(year, int) and not isinstance(year, bool)))
+
+
+def read_verdict(coll, view, sha: str, q: dict) -> str:
+    """A `none`'s verdict (§3.5 point 3): READ when it quotes the file's own title, first author and year, the file
+    has no copy in a kit project's notes/lit/sources/ (any `file` event's), and the quotes pass the page tests
+    (quotes_fault): the file then waits for a search by them; "none; the reading's quotes didn't check: <why>" when
+    they fail, or when the title or author quote holds what step 1 removes before its search (DROP_RE: an email, an
+    IP address, a link, a download stamp; review fix S3); "none" without all three, or for a file with a sources
+    copy, whose title is never searched."""
+    if not has_quotes(q) or sha not in view.files or view.files[sha].sources_dir:
+        return "none"
+    for k in ("title", "author"):               # what step 1 removes never goes out in a quote (review fix S3)
+        if DROP_RE.search(q[k]):
+            return (f"none; the reading's quotes didn't check: the {k} quote holds an email, an IP address, a link or "
+                    "a download stamp")
+    tp = text_path(coll, view, sha)
+    fault = quotes_fault(q, page_one(tp) if tp else "")
+    return f"none; the reading's quotes didn't check: {fault}" if fault else READ
+
+
+def accept(coll, sha: str, kind: str, record: dict, q: dict) -> None:
+    """An accepted answer: `paper` an `agent` id, `version` and `part` a `part`, each with the quotes as its evidence,
+    naming the record the judgment accepted (group_fault), alone (review fix S10)."""
+    names = identifiers(record["fields"])
+    if kind == "paper":
+        coll.append("id", sha256=sha, paper=True, identifiers=names, record=record, by="agent", evidence=q,
+                    replaces=[])
+    else:
+        coll.append("part", sha256=sha, relation=kind, of={"identifiers": names}, by="agent", evidence=q,
+                    replaces=[])
 
 
 def counted(n: int, noun: str) -> str:
@@ -872,7 +1350,7 @@ def claim(coll, db, sha: str | None, frm: str | None) -> int:
 
 COLUMNS = ("why", "sha256", "file", "from", "first_lines", "candidates", "agent", "answer", "anyway", "note")
 SHEET = ("sha256", "answer", "anyway", "note")              # what apply reads
-WHYS = ("scan", "no text", "none of the candidates", "the agent says it isn't a paper",
+WHYS = ("scan", "no text", "none of the candidates", READ_WHY, "the agent says it isn't a paper",
         "the agent's quotes didn't check", "two identifications disagree")
 FIRST_LINES, CELL_MAX = 5, 300
 ANSWER_HELP = ("  answer: a DOI or pmid:, openalex:, arxiv:; version of <identifier or sha256>; part of <identifier or "
@@ -883,11 +1361,21 @@ YES = ("yes", "y")
 
 def said_why(line: dict) -> str:
     verdict = line["verdict"]
-    if verdict == "none":
+    if verdict.startswith("none"):          # "none", or a reading whose quotes didn't check (lit 0.7.3)
         return "none of the candidates"
     if verdict == "not a paper":
         return "the agent says it isn't a paper"
     return f"the agent's quotes didn't check: {verdict.removeprefix('refused: ')}"
+
+
+def said_text(verdict: str) -> str:
+    """An agent's answer as the list's agent column says it: a `none` is "none", with why its reading's quotes didn't
+    check when they didn't (lit 0.7.3)."""
+    if verdict == READ:
+        return "none"
+    if verdict.startswith("none; "):
+        return f"none ({verdict.removeprefix('none; ')})"
+    return verdict
 
 
 def for_user(view, me: str) -> dict[str, str]:
@@ -906,7 +1394,7 @@ def for_user(view, me: str) -> dict[str, str]:
         if last is None:
             continue
         if "verdict" in last:
-            if last["verdict"] != "accepted":
+            if last["verdict"] not in ("accepted", READ):       # READ: it waits for a search (lit 0.7.3)
                 out[sha] = said_why(last)
         elif last["route"] == "user":
             out[sha] = last.get("why") or "no text"
@@ -940,18 +1428,18 @@ def where_from(f) -> str:
     return "; ".join(dict.fromkeys(out))
 
 
-def review(coll, db) -> int:
+def review(coll, db, with_help: bool = True) -> int:
     """`lit collection review`: review/<computer>.csv, the files waiting for the user (§3.3 step 4), for Excel (UTF-8
     with a BOM). One `claim` names those this computer hadn't claimed. A list with answers not applied is never
     replaced. The list is in the collection folder, which every computer sees: a file is named there as
-    files/<sha256>.<ext>, relative to that folder, never by an absolute path."""
+    files/<sha256>.<ext>, relative to that folder, never by an absolute path. `with_help` False (rewrite_list): the
+    line that says what it wrote, without how to answer."""
     import lit_screen
     view, me = db.view, coll.computer()
     path = coll.review / f"{me}.csv"
     todo = for_user(view, me)
     if path.exists():
-        left = [r for r in lit_screen.read_sheet(path, SHEET)
-                if r.get("answer") and r.get("sha256") in todo and not applied(r, view)]
+        left = unapplied(path, view, todo)
         if left:
             raise LitError(f"review/{path.name} has {counted(len(left), 'filled row')} that "
                            f"{'isn' if len(left) == 1 else 'aren'}'t applied: lit collection apply first, or clear "
@@ -975,10 +1463,12 @@ def review(coll, db) -> int:
         if f.state == "conflict":
             agent = " | ".join(f"{e.get('by')}: {', '.join(sorted(lit_collection_papers.settled_identifiers(e)))}"
                                for e in f.settled)
+        elif why == READ_WHY:                  # which outcome of the reading's search (lit 0.7.3)
+            agent = (routed.get(sha) or {}).get("agent") or ""
         elif why.startswith(("none of the candidates", "the agent")):
             s = said[sha]
             agent = f"{s['candidate']}, {s['verdict']}" if s["verdict"].startswith("refused: ") else \
-                s["verdict"] + (f": {s['note']}" if s.get("note") else "")
+                said_text(s["verdict"]) + (f": {s['note']}" if s.get("note") else "")
         row = {"why": why, "sha256": sha, "file": f"files/{sha}.{f.ext}",     # relative to the folder (review fix I-M7)
                "from": where_from(f), "first_lines": first, "candidates": listed_candidates(cands), "agent": agent,
                "answer": "", "anyway": "", "note": ""}
@@ -990,9 +1480,17 @@ def review(coll, db) -> int:
     heads = [head(sha) for sha in order]
     print(f"review: wrote {path}: {files(len(rows))} for the user ("
           + ", ".join(f"{heads.count(w)} {w}" for w in dict.fromkeys(heads)) + ")")
-    print(ANSWER_HELP)
-    print("  then: lit collection apply")
+    if with_help:
+        print(ANSWER_HELP)
+        print("  then: lit collection apply")
     return 0
+
+
+def unapplied(path: Path, view, todo: dict) -> list[dict]:
+    """A list's filled rows that aren't on record yet, for files still on it (`todo`, for_user)."""
+    import lit_screen
+    return [r for r in lit_screen.read_sheet(path, SHEET)
+            if r.get("answer") and r.get("sha256") in todo and not applied(r, view)]
 
 
 def plain(text: str) -> str:
@@ -1028,20 +1526,27 @@ def apply(coll, db, client) -> int:
     """`lit collection apply`: each filled row of this computer's list that isn't on record yet, for a file still on
     the list (§3.3 step 4). An identifier is looked up, and its record's title, first author and year must be on page
     1 (found_all), unless the row's anyway column says yes or the file has no text to test (a scan). The user's event
-    replaces every live settlement of the file. A deferral or a failed call stops here, the rows left as they are."""
+    replaces every live settlement of the file. A row for a file still unidentified but off the list (sent back to
+    agents since, say) is skipped, saying so (review fix Q1). A deferral or a failed call stops here, the rows left as
+    they are."""
     import lit_screen
     view, me, store = db.view, coll.computer(), client.store
     path = coll.review / f"{me}.csv"
     if not path.exists():
         raise LitError(f"there is no list for the user on this computer yet ({path}): lit collection review first")
     todo, known = for_user(view, me), Known(view)
-    done = {"applied": 0, "refused": 0, "settled": 0}
+    done = {"applied": 0, "refused": 0, "settled": 0, "off": 0}
     for row in lit_screen.read_sheet(path, SHEET):
         answer, sha = plain(row.get("answer")), (row.get("sha256") or "").strip().lower()
         if not answer or applied(row, view):
             continue
         if sha not in todo:
-            done["settled"] += 1
+            f = view.files.get(sha)
+            if f is not None and f.state == "unidentified" and not excluded(view, f):
+                print(f"apply: {sha[:12]}: no longer on the list, skipped")
+                done["off"] += 1
+            else:
+                done["settled"] += 1
             continue
         f, short = view.files[sha], sha[:12]
         try:
@@ -1083,7 +1588,8 @@ def apply(coll, db, client) -> int:
             coll.append("id", paper=True, identifiers=list(dict.fromkeys([*identifiers(rec["fields"]), value])),
                         record=rec, **base)
         done["applied"] += 1
-    print(f"apply: {done['applied']} applied, {done['refused']} refused, {done['settled']} settled since and skipped")
+    print(f"apply: {done['applied']} applied, {done['refused']} refused, {done['settled']} settled since and skipped"
+          + (f"; {done['off']} no longer on the list" if done["off"] else ""))
     for line in store.deferral_lines():
         print(line)
     return store.exit_code()

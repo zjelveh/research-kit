@@ -165,7 +165,8 @@ def test_ingest_routes_each_kind_of_answer(coll, capsys):
     capsys.readouterr()
     assert lit("collection", "ingest", answers) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "ingest: I0001: 5 accepted (3 papers, 1 version, 1 part); 6 for the user's list (lit collection review)"]
+        "ingest: I0001: 5 accepted (3 papers, 1 version, 1 part); 0 wait for a search of the agent's reading (lit "
+        "collection identify); 6 for the user's list (lit collection review)"]
     ids = {e["sha256"]: e for e in events(coll, "id")}
     assert set(ids) == {s[1], s[10], s[11]}
     one = ids[s[1]]
@@ -207,7 +208,8 @@ def test_ingest_twice_adds_nothing_and_bad_lines_are_skipped(coll, capsys):
     assert lit("collection", "ingest", answers) == 0
     got = capsys.readouterr()
     assert got.out.splitlines() == [
-        "ingest: I0001: 1 accepted (1 paper, 0 versions, 0 parts); 0 for the user's list (lit collection review)"]
+        "ingest: I0001: 1 accepted (1 paper, 0 versions, 0 parts); 0 wait for a search of the agent's reading (lit "
+        "collection identify); 0 for the user's list (lit collection review)"]
     err = got.err
     assert f"I0001.jsonl:2: {'ab' * 32} is not a file of batch I0001; skipped" in err
     assert f"I0001.jsonl:3: C9 is not a candidate of {s[2]} in batch I0001; skipped" in err
@@ -376,3 +378,46 @@ def test_a_file_with_no_candidate_says_what_to_answer(coll, capsys):
     assert lit("collection", "batch") == 0
     text = (folder() / "batches" / "I0001.md").read_text(encoding="utf-8")
     assert "Candidates: none (answer none or not-a-paper)\n" in text and "Candidates:\n" not in text
+
+
+# -- lit 0.7.3: a version's year (collection spec §3.5 point 2) ---------------------------------------------------
+
+VERSION_TITLE = "Widget Taxes and Town Budgets in Hill Counties"
+
+
+def test_a_version_s_year_may_be_up_to_ten_years_earlier(coll, capsys):
+    """For a `version`, the quoted year may be up to 10 years earlier than the candidate's, or one later; a `paper`
+    or a `part` keeps one year either side, and a candidate record with no year takes no version. The `part` names
+    the record that stood (here the candidate's second record: its first is too late for the quoted year)."""
+    def cand(n, year):
+        return [group("C1", rec(f"W91{n:02d}", VERSION_TITLE, "Kim Quiller", year, doi=f"10.5555/v.{n}"))]
+    late = rec("W9100", VERSION_TITLE, "Kim Quiller", 2025, doi="10.5555/v.0")
+    stood = {"source": "crossref", "source_id": "10.5555/v.1",
+             "fields": {"title": VERSION_TITLE, "authors": ["Kim Quiller"], "year": 2019, "doi": "10.5555/v.1"}}
+    cases = {    # n: (the year on page 1, the answer, the candidates)
+        1: (2014, "version", [group("C1", late, stood)]),
+        2: (2008, "version", cand(2, 2019)),
+        3: (2021, "version", cand(3, 2019)),
+        4: (2014, "version", cand(4, None)),
+        5: (2017, "paper", cand(5, 2019)),
+        6: (2014, "part", cand(6, 2019)),
+        7: (2020, "version", cand(7, 2019)),
+    }
+    s = {n: routed(coll, n, first_page(VERSION_TITLE, "Kim Quiller", year), cands)
+         for n, (year, _, cands) in cases.items()}
+    assert lit("collection", "batch", "--all") == 0
+    answers = folder() / "answers" / "I0001.jsonl"
+    write(answers, *[answer(s[n], kind, title=VERSION_TITLE, author="Kim Quiller", year=str(year))
+                     for n, (year, kind, _) in cases.items()])
+    capsys.readouterr()
+    assert lit("collection", "ingest", answers) == 0
+    assert capsys.readouterr().out.splitlines()[0].startswith(
+        "ingest: I0001: 2 accepted (0 papers, 2 versions, 0 parts);")
+    said = {x["sha256"]: x["verdict"] for x in state("said.jsonl")}
+    assert said[s[1]] == said[s[7]] == "accepted"
+    for n in (2, 3, 4, 5, 6):
+        assert said[s[n]] == "refused: the quoted year isn't the candidate's", n
+    parts = {e["sha256"]: e for e in events(coll, "part")}
+    assert set(parts) == {s[1], s[7]}
+    assert parts[s[1]]["relation"] == "version" and parts[s[1]]["of"] == {"identifiers": ["doi:10.5555/v.1"]}
+    assert parts[s[7]]["of"] == {"identifiers": ["doi:10.5555/v.7", "openalex:W9107"]}

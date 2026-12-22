@@ -157,6 +157,7 @@
 - **A project that goes out** is hidden, not removed: its files and records stay in the folder.
 - **Links.** The import never follows a link, to a file or a folder, and lists each one it skipped: a paper that a project holds only through a link isn't stored. Whether the folder it leads to belongs in the collection is your call. A mounted folder and a hard link aren't links: the import reads them. A run holding a link among its own files writes nothing to the collection until the link is removed. Before the collection, lit's inbox and the kit's source library still copy what a link leads to, and the copy is then an ordinary file. A program that changes folder without setting `$PWD`, and a file swapped for a link between lit's check and its read, can get past the check.
 - **Files twice.** A project keeps its own copy of each file the import read, so for now a file is in the project and in the collection.
+- **A cited title on a line of its own.** When a file's first page prints another work's title on lines of its own, with that work's author and year, such as the book a chapter belongs to or a cited paper's title wrapped onto its own line, lit can take that work for the file, by its first-page test or by the search of an agent's reading.
 
 ## Time and tokens
 

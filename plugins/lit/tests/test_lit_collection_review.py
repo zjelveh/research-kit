@@ -343,3 +343,35 @@ def test_the_list_names_each_file_relative_to_the_collection_folder(coll, tmp_pa
     path, _ = sheet()
     text = path.read_text(encoding="utf-8-sig")
     assert str(tmp_path) not in text and str(coll) not in text
+
+
+# -- lit 0.7.3: a mark glued to a surname (collection spec §3.5 point 1) ------------------------------------------
+
+@pytest.mark.parametrize("byline, applies", [("Kim Quiller1, Rob Roe2", True), ("Kim Quillera, Rob Roeb", False)])
+def test_apply_finds_a_surname_with_digits_glued_on_but_not_a_letter(coll, net, capsys, byline, applies):
+    """The page prints "Quiller1," (Quiller, with the affiliation mark 1): the user's DOI applies without anyway. A
+    letter mark ("Quillera,") counts only in an agent's quote, whose surname must also be the candidate's first author;
+    apply has no such check, so the row needs anyway (lit 0.7.3 review, S4)."""
+    sha = put_text(coll, b"a marked page", [first_page(TITLE, byline, 2019)])
+    lit_identify.route(sha, "agent", cands=[])
+    assert lit("collection", "batch") == 0
+    answers = folder() / "answers" / "I0001.jsonl"
+    answers.write_text(json.dumps({"file": sha, "answer": "none", "note": "a study of widgets"}) + "\n",
+                       encoding="utf-8")
+    assert lit("collection", "ingest", answers) == 0
+    assert lit("collection", "review") == 0
+    assert rows()[sha]["why"] == "none of the candidates"
+    net.add("api.openalex.org", "/works/https://doi.org/10.5555/w.1",
+            ok(oa_work(9001, TITLE, ["Kim Quiller", "Rob Roe"], 2019, "10.5555/w.1")))
+    fill({sha: {"answer": "10.5555/w.1"}})
+    capsys.readouterr()
+    assert lit("collection", "apply") == 0
+    out = capsys.readouterr().out.splitlines()
+    if applies:
+        assert out[-1] == "apply: 1 applied, 0 refused, 0 settled since and skipped"
+        assert users(coll)[-1]["sha256"] == sha and users(coll)[-1]["record"]["source_id"] == "W9001"
+    else:
+        assert out == [f"apply: {sha[:12]}: refused: the record of doi:10.5555/w.1 doesn't match page 1 (title found; "
+                       "first author not found; year found); write yes in its anyway column to apply it all the same",
+                       "apply: 0 applied, 1 refused, 0 settled since and skipped"]
+        assert users(coll) == []

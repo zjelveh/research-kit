@@ -12,7 +12,7 @@ Rules:
 - A paper prints its own title and authors at the top of its first page. A title that shows only in a sentence or in a reference is a paper it cites, not the file.
 - A correction, a retraction, a comment, a reply or a review prints the title of the work it is about, and is not that work: answer the candidate that is the notice or the answer itself, or `none`.
 
-For each file, append one JSON line. When a candidate is the file, copy from the first page, exactly as printed there, its title, its first author's name and its year:
+For each file, append one JSON line. When a candidate is the file, copy from the first page its title and its year exactly as printed there, and its first author's name as printed, without any mark printed beside it:
 
     {"file": "<sha256>", "answer": "paper", "candidate": "C2", "title": "<the title as printed>", "author": "<the first author as printed>", "year": "<the year's four digits as printed>"}
 
@@ -22,6 +22,8 @@ The answers:
 - `part`: the file is part of the candidate (an appendix, a supplement). Give the same three quotes, as the part prints them.
 - `none`: no candidate is the file. Add a `note` that says what the file is, in 25 words or fewer.
 - `not-a-paper`: the file isn't a paper, a report or a book (a form, a slide deck, a data dictionary). Add a `note`.
+
+With `none`, also quote the file's own title, first author and year, as `paper` does, when page 1 prints all three: the title the file gives itself at the top of the page (not a running head, a journal's name or a work it cites), the first author's name without any mark printed beside it, and the year the file gives for itself. lit then searches for the paper by your quotes. Leave the three out when page 1 doesn't print all of them.
 
 lit checks each quote against the first page and against the candidate you name. A quote that isn't there sends the file to the user.
 

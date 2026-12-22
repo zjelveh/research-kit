@@ -303,11 +303,12 @@ def test_an_agent_can_t_name_the_original_on_a_notice_or_answer_page():
     original = {"records": [rec()]}
     for p in (page("Comment on", f"“{TITLE}”", "Jane Doe", "Town Studies 2019"),
               page("CORRECTION", TITLE, "Jane Doe", "Town Studies 2019")):
-        assert "isn't one" in lit_identify.group_fault(q, original, p)
+        assert "isn't one" in lit_identify.group_fault(q, original, p)[0]
     comment = {"records": [rec(sid="W9002", title=f"Comment on “{TITLE}”", authors=["Jane Doe"], year=2019)]}
     p = page(f"Comment on “{TITLE}”", "Jane Doe", "Town Studies 2019")
-    assert lit_identify.group_fault({"title": f"Comment on “{TITLE}”", "author": "Doe", "year": "2019"}, comment, p) == ""
-    assert lit_identify.group_fault(q, original, OWN) == ""
+    assert lit_identify.group_fault({"title": f"Comment on “{TITLE}”", "author": "Doe", "year": "2019"}, comment,
+                                    p) == ("", comment["records"][0])
+    assert lit_identify.group_fault(q, original, OWN) == ("", original["records"][0])
 
 
 def test_an_agent_s_title_with_a_subtitle_the_record_lacks():
@@ -315,7 +316,122 @@ def test_an_agent_s_title_with_a_subtitle_the_record_lacks():
     short = {"records": [rec(title="Is Widget Misconduct Contagious?")]}
     printed = "Is Widget Misconduct Contagious? Peer Influence on Council Behavior in Small Towns"
     p = page(printed, "Jane Doe", "Town Studies 2019")
-    assert lit_identify.group_fault({"title": printed, "author": "Doe", "year": "2019"}, short, p) == ""
+    assert lit_identify.group_fault({"title": printed, "author": "Doe", "year": "2019"}, short, p)[0] == ""
     assert lit_identify.group_fault({"title": "Gizmo Pricing in Rural Counties Today", "author": "Doe",
                                      "year": "2019"}, short, page("Gizmo Pricing in Rural Counties Today",
-                                                                  "Jane Doe", "2019")) != ""
+                                                                  "Jane Doe", "2019"))[0] != ""
+
+
+# -- lit 0.7.3: a mark glued to a surname (collection spec §3.5 point 1) ------------------------------------------
+
+
+def quoted(name: str, p: str) -> str:
+    """Why an agent's quotes of TITLE, this author and 2019 fail the page tests on p ("" when they pass)."""
+    return lit_identify.quotes_fault({"title": TITLE, "author": name, "year": "2019"}, p)
+
+
+@pytest.mark.parametrize("name, line", [
+    ("Ana Marbeck", "Ana Marbeck1, Rob Roe2"),                       # digits
+    ("Li Tavo", "Li Tavo1,2 and Rob Roe3"),
+    ("Wei Zhong", "Wei Zhong1∗ and Rob Roe"),
+])
+def test_digits_glued_to_a_surname_are_a_mark_everywhere(name, line):
+    """The automatic test and apply (author_found) and an agent's quote all find a surname with digits glued on."""
+    p = page(TITLE, line, "Town Studies 2019")
+    assert lit_identify.author_found([name], p)
+    assert quoted(name, p) == ""
+
+
+@pytest.mark.parametrize("name, line", [
+    ("Kim Quiller", "Kim Quillera, Rob Roeb and Ann Poec"),          # a letter mark, then a comma
+    ("Eva Ostrander", "Eva Ostrandera , Rob Roeb"),                  # spaces before the comma
+    ("Dan Hollis", "Dan Hollisc,f and Rob Roe"),
+    ("Mei Chen", "Mei Chena, Rob Roeb"),                             # a real mark on a 4-letter surname
+    ("Kim Quiller", "Rob Roe and Kim Quillerb"),                     # a letter mark at the end of the line
+    ("Kim Quiller", "Kim Quillerd2 and Rob Roe"),                    # a letter mark, then a digit
+])
+def test_a_letter_glued_to_a_surname_is_a_mark_only_in_an_agent_s_quote(name, line):
+    """The letter part (a to f) is found in an agent's quote, whose surname must also be the candidate's first author;
+    the automatic test and apply, with no such check, take glued digits only (lit 0.7.3 review, S4)."""
+    p = page(TITLE, line, "Town Studies 2019")
+    assert quoted(name, p) == ""
+    assert not lit_identify.author_found([name], p)
+
+
+@pytest.mark.parametrize("name, line", [
+    ("Al Kraus", "Ann Smith1, Tom Krause2"),
+    ("Bo Green", "Ann Smith, Paul Greene,"),
+    ("Al Martin", "Ann Smitha, Martina"),
+    ("Jo Albert", "Ann Smith, Lucy Alberta,"),
+])
+def test_the_automatic_test_refuses_a_longer_name_that_ends_in_a_to_f(name, line):
+    """S4: a surname that is another name's start, followed by a letter a to f and a comma, a digit or a line end:
+    the automatic test doesn't find the record's first author there."""
+    r = rec(authors=[name], doi="10.5555/w.1")
+    p = page(TITLE, line, "Town Studies 2019")
+    assert not lit_identify.author_found([name], p)
+    assert lit_identify.automatic(lit_identify.joined([r]), p) is None
+
+
+@pytest.mark.parametrize("name, line", [
+    ("Ann Lee", "A study for Leeds Town Council"),
+    ("Bo Smith", "Bo Smithson and Rob Roe"),
+    ("Jo Day", "Widgets sold within 21 days"),
+    ("Ann Lee", "Rob Roe on the lees of wine"),
+    ("Ann Le", "Ann Lee3 and Rob Roe"),                              # a surname of 2 letters takes no letter
+    ("Ann Lee", "Ann Leea, Rob Roeb"),                               # nor one of 3
+    ("Al King", "Al Kingi and Rob Roe"),                             # mid-line
+    ("Al King", "Al Kingi, Rob Roe"),                                # before a comma
+    ("Al King", "Al Kingi1 and Rob Roe"),                            # before a digit
+    ("Al King", "Rob Roe and Al Kingi"),                             # before a line end
+    ("Mei Chen", "Mei Cheng and Rob Roe"),
+    ("Mei Chen", "Mei Cheng, Rob Roe"),
+    ("Mei Chen", "Mei Cheng1 and Rob Roe"),
+    ("Mei Chen", "Rob Roe and Mei Cheng"),
+    ("Kim Quiller", "Kim Quillerab, Rob Roe"),                       # two letters are a word, not a mark
+])
+def test_a_longer_word_is_not_a_glued_mark(name, line):
+    p = page(TITLE, line, "Town Studies 2019")
+    assert not lit_identify.author_found([name], p)
+    assert quoted(name, p) == "the author quote isn't on page 1"
+
+
+def test_the_year_keeps_the_whole_number():
+    assert not lit_identify.year_found(2019, page(TITLE, "Kim Quiller", "Town Studies 20191"))
+    quiller = rec(authors=["Kim Quiller"])["fields"]
+    q = {"title": TITLE, "author": "Kim Quiller", "year": "2019"}
+    assert lit_identify.quote_fault(q, quiller, page(TITLE, "Kim Quiller", "Town Studies 20191")) == \
+        "the year quote isn't on page 1"
+
+
+def test_the_automatic_test_takes_a_digit_mark_and_an_agent_s_quotes_a_letter_mark_too():
+    quiller = rec(authors=["Kim Quiller"], doi="10.5555/w.1")
+    for line, auto in (("Kim Quillera, Rob Roeb", None), ("Kim Quiller1, Rob Roe2", quiller)):
+        p = page(TITLE, line, "Town Studies 2019")
+        assert lit_identify.automatic(lit_identify.joined([quiller]), p) == auto, line
+        assert lit_identify.quote_fault({"title": TITLE, "author": "Kim Quiller", "year": "2019"},
+                                        quiller["fields"], p) == "", line
+
+
+def test_a_quote_that_keeps_the_mark_is_still_not_the_candidate_s_author():
+    quiller = rec(authors=["Kim Quiller"])["fields"]
+    p = page(TITLE, "Kim Quillera, Rob Roeb", "Town Studies 2019")
+    assert lit_identify.quote_fault({"title": TITLE, "author": "Kim Quillera", "year": "2019"}, quiller, p) == \
+        "the quoted author isn't the candidate's first author"
+
+
+# -- lit 0.7.3: a version's year (collection spec §3.5 point 2) ---------------------------------------------------
+
+
+def test_the_judgment_takes_the_answer_s_kind_and_returns_the_record_it_accepted():
+    """A version's year may be up to 10 years earlier than the record's, or one later; a paper's and a part's within
+    one. The judgment returns the record that stood, not the candidate's best."""
+    q = {"title": TITLE, "author": "Doe", "year": "2014"}
+    p = page(TITLE, "Jane Doe", "Working paper, 2014")
+    late, stood = rec(sid="W9001", year=2025), rec("crossref", "10.5555/w.1", year=2019, doi="10.5555/w.1")
+    assert lit_identify.group_fault(q, {"records": [late, stood]}, p, "version") == ("", stood)
+    for kind in ("paper", "part"):
+        assert lit_identify.group_fault(q, {"records": [late, stood]}, p, kind) == (
+            "the quoted year isn't the candidate's", None), kind
+    for year, ok in ((2024, True), (2025, False), (2013, True), (2012, False), (None, False)):
+        assert (lit_identify.quote_fault(q, rec(year=year)["fields"], p, "version") == "") is ok, year

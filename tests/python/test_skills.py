@@ -385,9 +385,13 @@ def test_readme_and_known_issues_cover_reports():
 def test_kit_lit_hands_searches_to_lit():
     fm, text = frontmatter(SKILLS / "lit" / "SKILL.md")
     assert fm["description"] == ("Use when adding, citing or organizing references, or editing the .bib or map.md, "
-                                 "in a research-kit project; to search for, screen or retrieve papers, use "
-                                 "/lit:search, /lit:screen and /lit:retrieve.")
+                                 "in a research-kit project; to search for papers or other sources, screen them or "
+                                 "retrieve them, use /lit:search, /lit:screen and /lit:retrieve.")
     assert "`/lit:search`" in text and "notes/lit/searches/<YYYY-MM-DD-topic>/" in text
+    # kit 0.20.7 (the user, 2026-12-21): every source search through lit; deep research only by name; stop without lit
+    assert "Every search for sources runs through `/lit:search`" in text and "court opinions" in text
+    assert "only when the user asks for it by name" in text
+    assert "isn't among your skills" in text and "`/reload-plugins`, and stop" in text
     assert "`/lit:retrieve`" in text and "`needs_download.md`" in text
     assert "`/lit:screen`" in text and "`criteria.md`" in text and "`prisma.md`" in text
     assert "never edited by hand" in text and "lit@research-kit" in text and "contact_email" in text
