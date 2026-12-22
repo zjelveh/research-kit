@@ -690,3 +690,15 @@ def test_a_book_judged_against_an_article_is_noted(row_type, record_type, note):
     assert lit_verify.judge_row(titled, cand, "doi") == ("verified", note)
     cited = {**titled, "title": "", "citation": "Doe, J. (1967). The invented theory of widgets. Town Press."}
     assert lit_verify.judge_row(cited, cand, "crossref") == ("verified", note)
+
+
+def test_a_title_with_nothing_to_search_for_searches_the_citation(tmp_path, net):
+    """lit 0.7.2 re-check fix: a known row whose title has no words left once OpenAlex's search syntax is out searches
+    its citation in OpenAlex, as a row with no title does."""
+    run = make_run(tmp_path, known='key,citation,doi,title,year,first_author,type\n'
+                                   'odd,"Roe, R. (2018). Gizmos of the rural north.",,?!,2018,Roe,\n')
+    net.add("api.openalex.org", "/works", ok({"results": []}))
+    net.add("api.crossref.org", "/works", ok({"message": {"items": []}}))
+    assert lit_cli.main(["verify", str(run)]) == 0
+    searched = [r["params"]["search"] for r in net.requests if r["params"].get("search")]
+    assert searched == ["Roe, R. 2018 . Gizmos of the rural north."]

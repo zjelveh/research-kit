@@ -193,6 +193,37 @@ def test_each_verdict(tmp_path, capsys, online):
     assert not net.sent("My Draft Paper")
 
 
+def test_a_title_search_sends_plain_words(tmp_path, capsys, online):
+    """lit 0.7.2: a title search sends plain words, without what OpenAlex's search can read as syntax."""
+    net = online(Net(titles={"crime and punishment": [work("Crime and Punishment (Revisited)", ["Jane Doe"], 2004)]}))
+    bib = "@article{cp, author = {Doe, Jane}, title = {CRIME AND PUNISHMENT (REVISITED)*}, year = {2004}}"
+    code, out, _ = run(project(tmp_path, bib), capsys)
+    searched = [p["search"] for u, p, _ in net.calls if "search" in p and "/sources" not in u]
+    assert searched and all(s == "CRIME and PUNISHMENT REVISITED" for s in searched)
+    assert "1 verified" in out
+
+
+def test_a_venue_search_sends_plain_words(tmp_path, capsys, online):
+    """Review fix: the venue (source) search sends plain words too."""
+    net = online(Net())
+    bib = ("@article{x, author = {Doe, Jane}, title = {An Invented Paper on Widgets}, "
+           "journal = {Crime (and) Justice | Review}, year = {2020}}")
+    run(project(tmp_path, bib), capsys)
+    venues = [p["search"] for u, p, _ in net.calls if "/sources" in u]
+    assert venues == ["Crime and Justice Review"]
+
+
+def test_a_venue_or_title_with_nothing_to_search_for_sends_nothing(tmp_path, capsys, online):
+    """Re-check fix: a venue placeholder such as {?} is no venue, and a title with no words left makes no search."""
+    net = online(Net())
+    bib = ("@article{v, author = {Doe, Jane}, title = {An Invented Paper on Widgets}, journal = {?}, year = {2020}}\n"
+           "@article{t, author = {Doe, Jane}, title = {?!}, year = {2020}}")
+    code, out, _ = run(project(tmp_path, bib), capsys)
+    assert not [u for u, p, _ in net.calls if "/sources" in u]
+    assert not [p for u, p, _ in net.calls if p.get("search") == ""]
+    assert "unchecked: t: a title with nothing to search for, and no DOI or arXiv id" in out.splitlines()
+
+
 def test_verified_notes_print_only_with_v(tmp_path, capsys, online):
     online(Net(titles={"do police reduce crime": [work(
         "Do Police Reduce Crime? Estimates Using the Allocation of Police Forces after a Terrorist Attack",
@@ -600,7 +631,7 @@ def test_parenthesised_entry_with_and_without_lookup(tmp_path, capsys, online):
         "no stored copy: 1 cited reference (sources.py check lists them)\n"                  # kit 0.20.0's line
     net = online(Net())
     run(p, capsys)
-    assert net.sent("Crime (and) Punishment")
+    assert net.sent("Crime and Punishment")         # lit 0.7.2: sent as plain words, without the parentheses
 
 
 def test_an_unreadable_cited_entry(tmp_path, capsys, online):

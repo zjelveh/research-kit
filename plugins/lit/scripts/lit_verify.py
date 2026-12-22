@@ -145,8 +145,8 @@ def steps(client, row: dict):
             rec, other = lit_crossref.by_doi(client, row["doi"], "verify", strict=True), rec
         yield "doi", [rec] if rec else [], other
     yield "crossref", lit_crossref.bibliographic(client, row["citation"] or row["title"], "verify", strict=True), None
-    yield "openalex", lit_openalex.search_title(client, row["title"] or row["citation"][:300], "verify",
-                                                strict=True), None
+    title = row["title"] if lit_openalex.plain_search(row["title"] or "") else ""     # nothing to search: the citation
+    yield "openalex", lit_openalex.search_title(client, title or row["citation"][:300], "verify", strict=True), None
 
 
 def known_record(row: dict, verdict: str, differs: list[str], rec_id: str | None, how, cand,

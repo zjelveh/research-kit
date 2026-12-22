@@ -115,3 +115,43 @@ def test_parse_work_keeps_pdf_urls_and_open_landing_pages():
     f = lit_openalex.parse_work(w)["fields"]
     assert f["pdf_urls"] == ["https://pub.example.org/a/9.pdf"]
     assert f["oa_landing"] == ["https://pub.example.org/a/9", "https://repo.example.org/item/9"]
+
+
+# -- plain words for OpenAlex's search (lit 0.7.2) ---------------------------------------------------------------------
+
+def test_plain_search_takes_out_what_openalex_reads_as_search_syntax():
+    """Six page 1 searches got an HTTP 400, each with an operator in capitals or nested parentheses beside a star or
+    brackets; sent as plain words, all six were answered."""
+    assert lit_openalex.plain_search("A paper, revisited") == "A paper, revisited"
+    assert lit_openalex.plain_search("VISUAL INFERENCE AND GRAPHICAL REPRESENTATION IN arXiv:2112.03096v2 [econ.EM] "
+                                     "REGRESSION DISCONTINUITY DESIGNS* Christina Korting") == (
+        "VISUAL INFERENCE and GRAPHICAL REPRESENTATION IN arXiv:2112.03096v2 econ.EM REGRESSION DISCONTINUITY DESIGNS "
+        "Christina Korting")
+    assert lit_openalex.plain_search('Journal (2018) 63:513 (0123456789().,-volV) "Shelters" NOT OR {x} ~y ^z \\w'
+                                     ) == "Journal 2018 63:513 0123456789 .,-volV Shelters not or x y z w"
+    assert lit_openalex.plain_search("-Leading minus and a mid-word hyphen, ANDROID ORBIT NOTE") == (
+        "Leading minus and a mid-word hyphen, ANDROID ORBIT NOTE")
+
+
+def test_search_title_sends_plain_words(client, net):
+    net.add("api.openalex.org", "/works", lambda req: ok({"results": [oa_work(1, "A Paper")]}))
+    lit_openalex.search_title(client, "THE EFFECT OF CAMERAS AND COMPLAINTS: A TRIAL Barak Ariel† Alex Sutherland*",
+                              "identify")
+    assert net.requests[-1]["params"]["search"] == ("THE EFFECT OF CAMERAS and COMPLAINTS: A TRIAL Barak Ariel† Alex "
+                                                    "Sutherland")
+
+
+def test_plain_search_takes_out_or_and_not_signs_and_wildcards():
+    """Review fix: OpenAlex reads | as OR (a stray one gets an HTTP 400, "an empty OR operand", and one between words
+    widens the search) and ! as NOT; its documentation calls ? a wildcard inside a word. Wiley's page 1 prints its
+    dates with pipes."""
+    assert lit_openalex.plain_search("Received: 18 March 2019 | Revised: 2 July 2019 | Accepted: 5 July 2019") == (
+        "Received: 18 March 2019 Revised: 2 July 2019 Accepted: 5 July 2019")
+    assert lit_openalex.plain_search("Crime deterrence punishment |") == "Crime deterrence punishment"
+    assert lit_openalex.plain_search("Crime || deterrence") == "Crime deterrence"
+    assert lit_openalex.plain_search("Mind the Gap! Women?s Work") == "Mind the Gap Women s Work"
+
+
+def test_search_title_with_nothing_left_makes_no_call(client, net):
+    assert lit_openalex.search_title(client, "(*) | !", "verify") == []
+    assert net.requests == []

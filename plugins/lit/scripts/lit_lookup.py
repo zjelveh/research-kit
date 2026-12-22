@@ -107,6 +107,12 @@ def cache_dir() -> Path:
 
 
 # -- HTTP (replaced in tests) -------------------------------------------------------------------------------------
+
+def has_venue(ref: dict) -> bool:
+    """Whether the entry names a venue OpenAlex can be asked about: one with words left once plain_search has taken
+    out what its search reads as syntax (a placeholder such as `{?}` has none) (lit 0.7.2)."""
+    return bool(lit_openalex.plain_search(ref.get("venue") or ""))
+
 class Response(tuple):
     """(status, body), unpacked as before, with the answer's headers as .headers (names in lower case)."""
 
@@ -558,16 +564,19 @@ class Session:
             steps.append(("doi", f"{OPENALEX}/https://doi.org/{doi_path(ref['doi'])}", {"select": DOI_FIELDS}))
         if ref.get("arxiv"):
             steps.append(("arxiv", ARXIV, {"id_list": ref["arxiv"], "max_results": "1"}))
-        if ref.get("title"):
-            steps.append(("title", OPENALEX, {"search": ref["title"], "select": FIELDS, "per-page": "10"}))
+        plain = lit_openalex.plain_search(ref.get("title") or "")      # lit 0.7.2: no search syntax (HTTP 400)
+        if plain:
+            steps.append(("title", OPENALEX, {"search": plain, "select": FIELDS, "per-page": "10"}))
             if ref.get("year"):
-                steps.append(("title+year", OPENALEX, {"search": ref["title"], "filter": f"publication_year:{ref['year']}",
+                steps.append(("title+year", OPENALEX, {"search": plain, "filter": f"publication_year:{ref['year']}",
                                                        "select": FIELDS, "per-page": "5"}))
             if (ref.get("arxiv") and not derived) or "arxiv.org" in (ref.get("url") or "") or ref["kind"] == "misc":
                 query = 'ti:"' + re.sub(r'["\\]', " ", ref["title"]) + '"'
                 steps.append(("arxiv-title", ARXIV, {"search_query": query, "max_results": "5"}))
         if not steps:
-            return {"verdict": "unchecked", "why": "no title, DOI or arXiv id"}
+            why = "a title with nothing to search for, and no DOI or arXiv id" if (ref.get("title") or "").strip() \
+                else "no title, DOI or arXiv id"
+            return {"verdict": "unchecked", "why": why}
         best, failed, other, unknown, renamed = None, [], None, [], None
         answered = merged = None          # the DOI OpenAlex answered the entry's with, and that record's OpenAlex id
         stood_in = no_record = False      # Crossref's record stood in for it, or Crossref had none
@@ -667,7 +676,8 @@ class Session:
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
         hit = None if self.refresh_all else self.cache.get(digest, "sources")
         if hit is None:
-            status, body = self.get(SOURCES, {"search": venue, "select": SOURCE_FIELDS, "per-page": "10"})
+            status, body = self.get(SOURCES, {"search": lit_openalex.plain_search(venue), "select": SOURCE_FIELDS,
+                                              "per-page": "10"})
             if status != 200:
                 if self.failure(OPENALEX_HOST, status)[1]:
                     return None
@@ -751,7 +761,7 @@ class Session:
             return {**res, "verdict": "not found", "why": res["other"]}
         if kind in INDEXED_TYPES and forthcoming(ref):
             return {**res, "verdict": "not confirmed", "why": "forthcoming; check its URL"}
-        if kind in INDEXED_TYPES and venue:
+        if kind in INDEXED_TYPES and has_venue(ref):
             state = self.venue_state(ref)
             if state is None:
                 why = self.down.get(OPENALEX_HOST) or f"{OPENALEX_HOST} unreachable"
@@ -800,7 +810,7 @@ class Session:
         """A mismatch found by title search counts (exit 1) only where `not found` would: an article,
         inproceedings or conference paper in a venue OpenAlex knows and covers with DOIs that year (spec §3.4)."""
         if res["verdict"] != "mismatch" or through_identifier(res) or ref["kind"] not in INDEXED_TYPES \
-                or not ref.get("venue"):
+                or not has_venue(ref):
             return res
         state = self.venue_state(ref)
         if state is None:

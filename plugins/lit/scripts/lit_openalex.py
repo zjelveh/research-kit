@@ -82,9 +82,28 @@ def by_id(client, value: str, purpose: str, paper: str | None = None, strict: bo
     return parse_work(reply.data) if reply.found and isinstance(reply.data, dict) else None
 
 
+SEARCH_SYNTAX_RE = re.compile(r'[*?|!()"\[\]{}~^\\]')
+LEADING_MINUS_RE = re.compile(r"(^|\s)-+")
+OPERATOR_RE = re.compile(r"\b(AND|OR|NOT)\b")
+
+
+def plain_search(text: str) -> str:
+    """Text for OpenAlex's `search` as plain words (lit 0.7.2): the characters it can read as search syntax (* and,
+    inside a word, ? as wildcards, | as OR, ! as NOT, parentheses, quotes, ~, and brackets, braces, ^ and a backslash,
+    which mean nothing in a title) become spaces, a minus that opens a word goes, and AND, OR and NOT in capitals,
+    which it reads as operators, go to lower case. Six of the first collection import's page 1 searches got an HTTP 400, each
+    with an operator in capitals or nested parentheses beside a star or brackets; a stray | gets one too ("an empty OR
+    operand"). Sent as plain words, all six were answered."""
+    text = LEADING_MINUS_RE.sub(r"\1", SEARCH_SYNTAX_RE.sub(" ", text))
+    return " ".join(OPERATOR_RE.sub(lambda m: m.group(1).lower(), text).split())
+
+
 def search_title(client, text: str, purpose: str, n: int = 10, strict: bool = False,
                  paper: str | None = None) -> list[dict]:
-    reply = client.call(SERVICE, WORKS, {"search": text[:300], "select": SELECT, "per-page": str(n)},
+    words = plain_search(text)[:300]
+    if not words:                       # nothing left to search for: no call
+        return []
+    reply = client.call(SERVICE, WORKS, {"search": words, "select": SELECT, "per-page": str(n)},
                         purpose=purpose, cost="list", paper=paper, count=_count)
     if strict:
         answered(reply, SERVICE)
