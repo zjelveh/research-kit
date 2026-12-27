@@ -166,3 +166,79 @@ def test_relative_kit_folders_are_refused_and_create_nothing(tmp_path):
     p = kit_project(tmp_path)
     r = kit("session-start", cwd=p, env={"KIT_DATA_DIR": "rel"}, stdin="{}")
     assert r.returncode == 0 and "ERROR research-kit: KIT_DATA_DIR must be an absolute path" in r.stdout
+
+
+# -- the reminders' hooks (kit hooks spec §3.1) ------------------------------------------------------------------------
+
+def test_hooks_json_runs_the_reminders():
+    import json
+    hooks = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text())["hooks"]
+    assert hooks["PreToolUse"] == [{"matcher": "Edit|Write|MultiEdit|WebSearch|Skill", "hooks": [
+        {"type": "command", "command": '"${CLAUDE_PLUGIN_ROOT}/bin/kit" pre-tool', "timeout": 10}]}]
+    assert {"matcher": "Bash", "hooks": [
+        {"type": "command", "command": '"${CLAUDE_PLUGIN_ROOT}/bin/kit" post-bash', "timeout": 10}]} in hooks["PostToolUse"]
+
+
+def hook_input(cwd, tool, tool_input, event="PreToolUse"):
+    import json
+    return json.dumps({"session_id": "s-1", "cwd": str(cwd), "hook_event_name": event, "tool_name": tool,
+                       "tool_input": tool_input})
+
+
+SEARCH = ("WebSearch", {"query": "widgets"})
+CURL = ("Bash", {"command": "curl -o r.pdf https://example.org/r"})
+
+
+def test_the_reminders_are_silent_outside_a_kit_project(tmp_path):
+    (tmp_path / "r.pdf").write_bytes(b"%PDF-1.4\n")
+    r = kit("pre-tool", cwd=tmp_path, stdin=hook_input(tmp_path, *SEARCH))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    r = kit("post-bash", cwd=tmp_path, stdin=hook_input(tmp_path, *CURL, event="PostToolUse"))
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert not (data_dir() / "hooks").exists()
+
+
+def test_the_reminders_answer_through_the_launcher_in_a_kit_project(tmp_path):
+    import json
+    p = kit_project(tmp_path)
+    r = kit("pre-tool", cwd=tmp_path, stdin=hook_input(p, *SEARCH))
+    assert r.returncode == 0 and json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    (p / "r.pdf").write_bytes(b"%PDF-1.4\n")
+    r = kit("post-bash", cwd=tmp_path, stdin=hook_input(p, *CURL, event="PostToolUse"))
+    out = json.loads(r.stdout)["hookSpecificOutput"]
+    assert r.returncode == 0 and out["hookEventName"] == "PostToolUse" and "You downloaded" in out["additionalContext"]
+
+
+def fake_python(tmp_path, code=0):
+    """A stand-in for the kit's Python that writes down each time it is started, and its arguments."""
+    venv, calls = tmp_path / "fake-venv", tmp_path / "calls.txt"
+    write(venv / "bin" / "python", f'#!/bin/sh\necho "$@" >> "{calls}"\ncat >/dev/null\nexit {code}\n')
+    (venv / "bin" / "python").chmod(0o755)
+    return {"KIT_VENV": str(venv)}, calls
+
+
+def test_pre_tool_starts_one_python_without_the_environment_probe_and_exits_0(tmp_path):
+    p = kit_project(tmp_path)
+    env, calls = fake_python(tmp_path, code=3)
+    r = kit("pre-tool", cwd=p, env=env, stdin=hook_input(p, *SEARCH))
+    assert (r.returncode, r.stdout) == (0, "")
+    assert calls.read_text() == f"{PLUGIN_ROOT}/scripts/hook_rules.py pre-tool\n"
+
+
+def test_post_bash_starts_python_only_for_curl_or_wget(tmp_path):
+    p = kit_project(tmp_path)
+    env, calls = fake_python(tmp_path)
+    for command in ("ls -l", "git status"):
+        assert kit("post-bash", cwd=p, env=env, stdin=hook_input(p, "Bash", {"command": command})).returncode == 0
+    assert not calls.exists()
+    for command in ("curl -O https://example.org/a.pdf", "wget https://example.org/a.pdf"):
+        assert kit("post-bash", cwd=p, env=env, stdin=hook_input(p, "Bash", {"command": command})).returncode == 0
+    assert calls.read_text() == f"{PLUGIN_ROOT}/scripts/hook_rules.py post-bash\n" * 2
+
+
+def test_the_reminders_without_the_kits_python_are_silent(tmp_path):
+    p = kit_project(tmp_path)
+    for env in ({"KIT_VENV": str(tmp_path / "none")}, {"KIT_DATA_DIR": "relative"}):
+        for cmd, given in (("pre-tool", SEARCH), ("post-bash", CURL)):
+            r = kit(cmd, cwd=p, env=env, stdin=hook_input(p, *given))
+            assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), (cmd, env)

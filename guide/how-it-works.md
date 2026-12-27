@@ -1,6 +1,6 @@
 # How it works
 
-This page shows how the parts of the kit connect, what a session in a kit project starts with, what a kit project holds, and the skills for checkpoints, lessons and code review. Back to the [front page](../README.md).
+This page shows how the parts of the kit connect, what a session in a kit project starts with, when the kit stops Claude, what a kit project holds, and the skills for checkpoints, lessons and code review. Back to the [front page](../README.md).
 
 ## The parts
 
@@ -65,6 +65,23 @@ Every session in a kit project begins with three things:
 A second hook runs after each of Claude's web fetches: a PDF that a fetch opened is stored at once in the project the fetch ran in (see [What is stored, and where](#what-is-stored-and-where)).
 
 Outside kit projects the kit does nothing.
+
+## When the kit stops Claude
+
+In a kit project, the first time in a session that Claude is about to take one of these actions, the kit stops it and says what to do first:
+
+| Action | What Claude does first |
+|---|---|
+| Changing the paper's prose | Shows you the new text and waits for your approval |
+| Typing a number into the paper | Takes the number from the numbers file (`/kit:numbers`) |
+| Citing a source with no copy in the library | Stores the source, or records why it can't (`/kit:lit`) |
+| Creating a code file | Runs `/kit:code` |
+| Changing a table's or a figure's code | Starts in `/kit:tables` or `/kit:figures`, where you choose the design |
+| Searching the web | Uses `/lit:search`, if the search is for sources |
+
+Claude then takes that step, and the action goes through when it tries again. Citations stop Claude once for each source without a copy. After the conversation is compacted or cleared, each stop can happen once more, because the summary may have dropped what Claude was told.
+
+When Claude downloads a PDF or a web page with `curl` or `wget`, the kit tells it to store the file.
 
 ## A kit project
 

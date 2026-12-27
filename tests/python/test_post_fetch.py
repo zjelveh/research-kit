@@ -234,7 +234,7 @@ def test_a_web_page_that_was_saved_keeps_its_title(p, claude):
 
 def test_hooks_json_runs_it_on_webfetch():
     hooks = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PostToolUse"]
-    assert hooks == [{"matcher": "WebFetch", "hooks": [
+    assert [h for h in hooks if h["matcher"] == "WebFetch"] == [{"matcher": "WebFetch", "hooks": [
         {"type": "command", "command": '"${CLAUDE_PLUGIN_ROOT}/bin/kit" post-fetch', "timeout": 30}]}]
     assert post_fetch.LOCK_WAIT_S < 30
 

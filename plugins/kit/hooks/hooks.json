@@ -1,5 +1,5 @@
 {
-  "description": "research-kit SessionStart context (spec §5.1), and a file that WebFetch saved stored in the project's library (source library spec §5); silent outside kit projects (shareable-kit spec §3).",
+  "description": "research-kit SessionStart context (spec §5.1), a file that WebFetch saved stored in the project's library (source library spec §5), and the reminders before an edit, a web search or a skill and after a download by command (kit hooks spec §3); silent outside kit projects (shareable-kit spec §3).",
   "hooks": {
     "SessionStart": [
       {
@@ -13,6 +13,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|WebSearch|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kit\" pre-tool",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "WebFetch",
@@ -21,6 +33,16 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kit\" post-fetch",
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/kit\" post-bash",
+            "timeout": 10
           }
         ]
       }

@@ -125,6 +125,14 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - `state/.hook.log` grows between checkpoints. `/kit:checkpoint full` trims it to its last 500 lines.
 - `state/.sessions/` keeps one small start record per conversation and is never pruned.
 
+## When the kit stops Claude (`hook_rules.py`)
+
+- The kit sees only the files that Claude's edits and commands name. A script that Claude runs can change files without the kit seeing it: a table script run with `Rscript`, or a PDF fetched inside Python. A download made any way but `curl` or `wget`, such as through a browser or a connector, gets no note to store it.
+- The kit tells prose from markup by the command around the words. Changed words inside `\emph{...}`, `\caption{...}` or `\footnote{...}` count as prose. Changed words inside other commands (`\textcolor{red}{...}`), in math, or in the preamble (a `\title` there) go in without a stop.
+- An edit the number check can't read, such as one that leaves a brace unclosed, gets no stop for prose or for typed numbers. The commit check reads the file again at the next commit.
+- Claude Code stops a check that runs longer than 10 seconds. The action then goes ahead, with no stop and no note.
+- A check that fails with an error lets the action go ahead. Claude is told once per session, and the error goes to `state/.hook.log`. The same happens when `.claude/research.yml` can't be read.
+
 ## Languages and environments (`scaffold.py`, `numbers_build.py`)
 
 - `add-package` on a project that already has the language: if it fails after installing, the package stays in the ignored `renv/library/` or `.venv/` (harmless; nothing references it).

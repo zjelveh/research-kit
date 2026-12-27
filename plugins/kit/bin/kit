@@ -6,6 +6,8 @@
 #   kit setup                          create the Python environment if needed, and the stable path
 #   kit session-start                  the SessionStart hook
 #   kit post-fetch                     the PostToolUse hook on WebFetch: stores the file it saved (source library spec §5)
+#   kit pre-tool                       the PreToolUse hook on edits, web searches and skills: the reminders (kit hooks spec §3)
+#   kit post-bash                      the PostToolUse hook on Bash: the reminder after a curl or wget download
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 plugin=${here%/bin}
@@ -103,6 +105,18 @@ post-fetch)   # whatever happens here, the fetch goes on: always exit 0
     fi
     printf '{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "%s"}}\n' "$msg"
     exit 0 ;;
+pre-tool)   # whatever happens here, the action goes on: always exit 0
+    # Without the kit's Python it says nothing, since session start already reports a missing environment. The
+    # yaml probe of env_ok is left out: it would start a second Python on every edit.
+    if [ -n "$bad" ] || [ ! -x "$py" ]; then drain; exit 0; fi
+    "$py" "$plugin/scripts/hook_rules.py" pre-tool
+    exit 0 ;;
+post-bash)   # Python starts only for a command that may have downloaded a file: always exit 0
+    if [ -t 0 ]; then input=; else input=$(tr -d '\000'); fi
+    case $input in *curl*|*wget*) ;; *) exit 0 ;; esac
+    if [ -n "$bad" ] || [ ! -x "$py" ]; then exit 0; fi
+    printf '%s\n' "$input" | "$py" "$plugin/scripts/hook_rules.py" post-bash
+    exit 0 ;;
 which|customize|where)
     need_env
     exec "$py" "$plugin/scripts/personal.py" "$cmd" "$@" ;;
@@ -115,6 +129,6 @@ python)
     need_env
     exec "$py" "$plugin/scripts/$cmd" "$@" ;;
 *)
-    echo "usage: kit setup | session-start | post-fetch | which|customize <item> [name] | where | python [args] | <script>.py [args]" >&2
+    echo "usage: kit setup | session-start | post-fetch | pre-tool | post-bash | which|customize <item> [name] | where | python [args] | <script>.py [args]" >&2
     exit 2 ;;
 esac

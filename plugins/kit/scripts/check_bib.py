@@ -189,11 +189,19 @@ def cite_lists(text: str):
         pos = m.end()
 
 
+def keys_in(text: str) -> set[str]:
+    """The keys that one file's text cites, its comments stripped first, as cited_keys reads each file. The kit's
+    citation reminder reads an edit's text before and after with it."""
+    keys = set()
+    for items in cite_lists(strip_comments(text)):
+        keys.update(k for k in items if k != "*" and not NOT_IN_KEYS & set(k))
+    return keys
+
+
 def cited_keys(files: list[Path]) -> set[str]:
     keys = set()
     for tex in files:
-        for items in cite_lists(read(tex)):
-            keys.update(k for k in items if k != "*" and not NOT_IN_KEYS & set(k))
+        keys |= keys_in(tex.read_text(encoding="utf-8", errors="replace"))
     return keys
 
 

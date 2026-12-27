@@ -500,3 +500,35 @@ def test_an_error_looking_for_lit_is_a_status_line(tmp_path, monkeypatch):
         raise OSError(5, "Input/output error")
     monkeypatch.setattr(session_start, "find_lit", boom)
     assert "ERROR lit: [Errno 5] Input/output error" in build_context(p, {}, LIMITS, RULES)
+
+
+@pytest.mark.parametrize("source, kept", [("compact", False), ("clear", False), ("startup", True), ("resume", True)])
+def test_compaction_and_clear_delete_the_sessions_reminder_marks(tmp_path, monkeypatch, capsys, source, kept):
+    """The reminders may have been summarized away (kit hooks spec §3.2): each rule stops once more."""
+    import hook_rules
+    import session_start
+    from kitlib import data_dir
+    p = cmd_new("demo", tmp_path, ["r"])
+    for name in ("s1-main", "s1-agent-2", "s2-main"):
+        hook_rules.record(data_dir() / "hooks" / f"{name}.json", {"prose"})
+    monkeypatch.chdir(p)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s1", "source": source, "cwd": str(p)})))
+    assert session_start.main() == 0
+    left = sorted(f.name for f in (data_dir() / "hooks").glob("*.json"))
+    assert left == (["s1-agent-2.json", "s1-main.json", "s2-main.json"] if kept else ["s2-main.json"])
+    assert "marks" not in capsys.readouterr().out
+
+
+def test_marks_that_cant_be_deleted_are_an_error_line(tmp_path, monkeypatch, capsys):
+    import hook_rules
+    import session_start
+    p = cmd_new("demo", tmp_path, ["r"])
+
+    def fails(session_id):
+        raise PermissionError("an invented refusal")
+    monkeypatch.setattr(hook_rules, "forget", fails)
+    monkeypatch.chdir(p)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s1", "source": "compact", "cwd": str(p)})))
+    assert session_start.main() == 0
+    out = capsys.readouterr().out
+    assert "project: demo" in out and "ERROR research-kit: the reminders' marks weren't cleared: an invented refusal" in out

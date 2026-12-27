@@ -20,6 +20,7 @@ The kit grew out of writing several empirical papers with Claude Code at once. T
 | **Sessions lost their place.** Notes grew without limit, and each project's setup was copied by hand. | One plugin serves every project, and each session starts from a short summary of where things stand. |
 | **Overleaf and git fell out of step.** A web edit silently undid a fix. | The paper is a git copy of the Overleaf project, and each session starts by checking it. |
 | **Replication waited until the end.** Nothing recorded which version of each data file the paper used, or checked that the code still rebuilt the paper's tables. | The kit records each data file's checksum, and it builds and reruns the replication package for you. |
+| **Claude forgot the procedures.** It changed a table's code without `/kit:tables`, or cited a paper with no copy in the library. | The first time this happens in a session, the kit stops Claude and points it to the procedure. |
 
 The aim is code you can release as a replication package without rewriting it.
 

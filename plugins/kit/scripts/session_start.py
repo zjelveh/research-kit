@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hook_rules  # noqa: E402
 import lint_numbers  # noqa: E402
 import codex_review  # noqa: E402
 from check_state_size import allotment  # noqa: E402
@@ -280,6 +281,11 @@ def main() -> int:
     try:
         raw = "" if sys.stdin.isatty() else sys.stdin.read()
         hook_input = json.loads(raw) if raw.strip() else {}
+        if hook_input.get("source") in ("compact", "clear") and hook_input.get("session_id"):
+            try:      # the reminders may have been summarized away, so each stops once more (kit hooks spec §3.2)
+                hook_rules.forget(str(hook_input["session_id"]))
+            except (KitError, OSError) as e:
+                notes.append(f"ERROR research-kit: the reminders' marks weren't cleared: {e}")
         limits = load_limits()
         try:
             path, source = in_effect("rules")
