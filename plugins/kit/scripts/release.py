@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_inputs  # noqa: E402
+import code_format  # noqa: E402
 import frozen  # noqa: E402
 import inputs  # noqa: E402
 import kit_params  # noqa: E402
@@ -720,14 +722,35 @@ def locked_python(project: Path) -> list[str]:
 
 # --- 7: the parameter reader --------------------------------------------------------------------------------------
 
+# The sha256 of the readers the kit copied before its copies took the project's layout, with \n line ends. The reader
+# that followed changes only their layout and comments, so a project holding one of these is current.
+SHIPPED_READERS = {"analysis/params.R": "5f9b3538acb725dc3c862f18d4fc754c18824061eb3f3870219681a9ddd9472f",
+                   "analysis/params.py": "286f873721c0346e06ef66ffed4764225d32b8dd4bbc912b4b93aefc479a786e"}
+
+
 def reader(ctx: Ctx, out: Audit) -> None:
+    """A kit reader that is neither the kit's copy, laid out by the project's settings as add-params writes it, nor
+    one the kit shipped before that."""
     for rel, tmpl in (("analysis/params.R", "params.R"), ("analysis/params.py", "params.py")):
         path = ctx.project / rel
         if not path.is_file():
             continue
         text = path.read_bytes().replace(b"\r\n", b"\n")
-        if b"research-kit" in b"\n".join(text.split(b"\n")[:5]) and \
-                text != (PLUGIN_ROOT / "templates" / "params" / tmpl).read_bytes():
+        if b"research-kit" not in b"\n".join(text.split(b"\n")[:5]) \
+                or hashlib.sha256(text).hexdigest() == SHIPPED_READERS[rel]:
+            continue
+        lang = code_format.language(rel)
+        if code_format.has_settings(ctx.project, lang) and (p := code_format.problem(lang)) is not None:
+            out.lines[READER].append(f"{rel}: not compared with the kit's copy, which takes the project's layout: "
+                                     f"{p}; {code_format.SETUP}")
+            continue
+        try:
+            kit = code_format.as_copied(ctx.project, rel, (PLUGIN_ROOT / "templates" / "params" / tmpl)
+                                        .read_text(encoding="utf-8"))
+        except KitError as e:
+            out.lines[READER].append(f"{rel}: not compared with the kit's copy: {e}")
+            continue
+        if text != kit.encode("utf-8"):
             out.lines[READER].append(f"{rel} is an older kit copy (a package has no .claude/ to find the project "
                                      "by): run scaffold.py add-params to refresh it")
 

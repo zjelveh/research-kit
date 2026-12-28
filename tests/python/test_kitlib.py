@@ -1,3 +1,4 @@
+import re
 import json
 from pathlib import Path
 
@@ -269,3 +270,36 @@ def test_report_files_match_the_globs_and_skip_provenance_files(tmp_path):
     assert got == ["docs/a.md", "docs/b.md", "notes/brief.md", "notes/x/y/brief.md"]
     q = minimal_project(tmp_path / "none")
     assert report_files(q, load_config(q)) == []
+
+
+# --- code rules spec §5: the code heading ---------------------------------------------------------------------------
+def test_code_key_is_optional_and_holds_three_lists(tmp_path):
+    assert "code" not in load_config(minimal_project(tmp_path / "a"))
+    cfg = load_config(minimal_project(tmp_path / "b", CONFIG + "code:\n  short_forms: [scm, loo, 2sls]\n"
+                                      "  fixed_names: [model_comparison, shap.result, _private]\n"
+                                      "  settings_words: [semester]\n"))
+    assert cfg["code"] == {"short_forms": ["scm", "loo", "2sls"], "fixed_names": ["model_comparison", "shap.result",
+                                                                                   "_private"],
+                           "settings_words": ["semester"]}
+    assert load_config(minimal_project(tmp_path / "c", CONFIG + "code: {short_forms: []}\n"))["code"] == {
+        "short_forms": []}
+
+
+@pytest.mark.parametrize("bad, msg", [
+    ("code: [scm]\n", "'code' must be a mapping"),
+    ("code:\n", "'code' must be a mapping"),
+    ("code: {shortforms: [scm]}\n", "unknown key 'shortforms'"),
+    ("code: {short_forms: scm}\n", "'code.short_forms' must be a list of non-empty strings"),
+    ("code: {short_forms: ['']}\n", "'code.short_forms' must be a list of non-empty strings"),
+    ("code: {short_forms: [3]}\n", "'code.short_forms' must be a list of non-empty strings"),
+    ("code: {short_forms: [SCM]}\n", "'code.short_forms': 'SCM' is not lowercase letters and digits"),
+    ("code: {settings_words: [half-year]}\n", "'code.settings_words': 'half-year' is not lowercase letters and digits"),
+    ("code: {settings_words: ['2']}\n", "'code.settings_words': '2' is not lowercase letters and digits with a letter"),
+    ("code: {short_forms: ['10']}\n", "'code.short_forms': '10' is not lowercase letters and digits with a letter"),
+    ("code: {fixed_names: [2sls]}\n", "'code.fixed_names': '2sls' is not an R or Python name"),
+    ("code: {fixed_names: ['shap result']}\n", "'code.fixed_names': 'shap result' is not an R or Python name"),
+    ("code: {fixed_names: [.2x]}\n", "'code.fixed_names': '.2x' is not an R or Python name"),
+])
+def test_a_bad_code_value_is_a_config_error_naming_the_key(tmp_path, bad, msg):
+    with pytest.raises(KitError, match=re.escape(msg)):
+        load_config(minimal_project(tmp_path, CONFIG + bad))

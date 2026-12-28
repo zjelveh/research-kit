@@ -17,6 +17,7 @@ The kit grew out of writing several empirical papers with Claude Code at once. T
 | **Code got copied.** Asked a small question, Claude would write a new script that reloaded the data and rebuilt the sample, and the copies drifted apart. | The paper's code lives in one library, and scripts only call it. |
 | **Settings drifted.** The same setting had different values in different scripts, such as 400 bootstrap draws in one and 2,000 in another. | Each setting is set once, in a parameter file. |
 | **Tables disagreed with each other.** Hyphens stood in for minus signs, and stars had no legend or different thresholds. | A commit check catches these. |
+| **Code was hard to read later.** Comments logged dates and approvals, functions had no description, and names ended in `_v2`. | A commit check refuses these in new code. |
 | **Sessions lost their place.** Notes grew without limit, and each project's setup was copied by hand. | One plugin serves every project, and each session starts from a short summary of where things stand. |
 | **Overleaf and git fell out of step.** A web edit silently undid a fix. | The paper is a git copy of the Overleaf project, and each session starts by checking it. |
 | **Replication waited until the end.** Nothing recorded which version of each data file the paper used, or checked that the code still rebuilt the paper's tables. | The kit records each data file's checksum, and it builds and reruns the replication package for you. |

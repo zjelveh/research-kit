@@ -9,7 +9,7 @@ description: Use when the user wants to start a new research paper project with 
 
 ## 1. Set up and scaffold
 
-1. **The kit's environment:** run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" setup`. It returns at once when the environment exists. The first time, it needs uv on the PATH and creates a small Python environment. If it reports uv missing, show the user its message and stop.
+1. **The kit's environment:** run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" setup`. It returns at once when the environment has every package the kit needs. Otherwise it installs what is missing, which needs uv on the PATH and the network. If it exits 2, show the user its message and stop.
 2. Ask the user which languages the paper uses (R, Python or both) and whether it has a package in either; there are no defaults.
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" scaffold.py new $0 --lang r --lang python --package r

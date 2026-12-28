@@ -116,6 +116,13 @@ def test_r_one_expression_bodies_continue_after_an_operator_and_stop_at_a_semico
     assert "filter" in found[0].tokens and "head" in found[0].tokens and "k" not in found[0].tokens
 
 
+def test_r_one_expression_bodies_continue_past_comment_and_blank_lines_after_an_operator():
+    b = one("a.R", "f <- function(d) d %>%\n  # keep the treated\n\n  filter(treated)\ng <- 1\n")
+    assert b.end == 4 and b.tokens[-4:] == ["filter", "(", "treated", ")"]
+    b = one("a.R", "f <- function(d) d\n# a note\n  filter(treated)\n")
+    assert b.end == 1
+
+
 def test_deeply_nested_python_is_skipped_not_a_crash():
     branches = "".join(f"    elif x == {i}:\n        y = {i}\n" for i in range(1500))
     text = "def deep(x):\n    if x == 0:\n        y = 0\n" + branches + "    return y\n\ndef ok(x):\n    return x\n"

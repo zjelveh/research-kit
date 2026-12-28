@@ -182,6 +182,30 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - In R, a one-element list parameter can't be told from a single string, so `param_path()` accepts `['a.csv']` in R and refuses it in Python.
 - The readers find their files from their own place. In R that is the innermost `source()` that loaded `params.R`, or else the project folder above the working directory.
 
+## Code rules (`code_rules.py`)
+
+### Not caught (`/kit:review` covers them)
+
+- **People's names in comments.**
+- **A unit of time set in a variable first** (`unit <- "month"`, then `floor_date(d, unit)`), passed to the project's own function, or passed to a function the kit doesn't list, such as pandas' `rolling("30D")`.
+- **Commented-out R code written unusually.** The check finds R code in comments by pattern, without parsing it, so `# x = mean(y)` passes.
+- **Deep nesting in R without braces.** The check counts braces.
+
+### Refused although legitimate (end the line with `# allowed: <reason>`, or reword it)
+
+- **History words in their research sense:** "previously treated", "no longer at risk", "FDA-approved", "Phase 3 trials", "referee report".
+- **A date in the data written as 2019-07-01.** Write it with its month name (July 1, 2019).
+- **A dated file name in a comment,** such as another quick question's script.
+- **A model equation in a Python comment** (`# y = a + b * x`), which reads as code. So does R prose that starts like code (`# if (and only if) …`, `# library(x) is loaded in …`).
+- **A name that ends like a version suffix but isn't one,** such as `mean_tmp` for a temperature. If the name is also used outside the code, add it to `fixed_names`.
+- **A function moved to another file.** The rules on comments, settings words and nesting check its old lines as new ones.
+
+## Layout check (`code_format.py`)
+
+- Air doesn't break a long string, so a line can be longer than 120 characters.
+- An editor with its own Air (Positron includes one) may have another version, which can lay out some lines differently. The commit check uses the kit's version, so run `kit format`.
+- The check reads `air.toml` and `ruff.toml` as they are on disk. A file's old version is also judged by the new settings, so a commit that changes the settings can let through a file that was formatted under the old ones and no longer is.
+
 ## Code map (`code_map.py`)
 
 - Caller counts, parameter users and paper-output writers are found by text, not by running code. A name built at run time is missed. A paper output's writer is a file that quotes its name or stem, or reads a parameter whose value ends in it. With a run-all only the files the pipeline runs and explore files count, so a check outside the pipeline that lists the tables isn't a writer, but a pipeline step that only checks that a result exists is; with no run-all, every code file but tests and archived ones counts.

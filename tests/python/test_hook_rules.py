@@ -114,7 +114,7 @@ def broken_search(monkeypatch):
     """Rule 5's check raises."""
     def broken(a):
         raise RuntimeError("an invented failure")
-    rules = [r if r.key("x") != "search" else hook_rules.Rule(r.name, r.tools, r.stops, broken, r.reason, r.key)
+    rules = [r if r.name != "web search" else hook_rules.Rule(r.name, r.tools, r.stops, broken, r.reason, r.key)
              for r in hook_rules.RULES]
     monkeypatch.setattr(hook_rules, "RULES", rules)
 
@@ -224,7 +224,7 @@ def test_two_processes_marking_at_once_keep_both_marks(tmp_path):
 
 def test_a_long_answer_is_cut_to_what_claude_code_takes(p, monkeypatch):
     monkeypatch.setattr(hook_rules, "SEARCH", "x" * 20000)
-    rules = [r if r.key("x") != "search" else hook_rules.Rule(r.name, r.tools, r.stops, r.check,
+    rules = [r if r.name != "web search" else hook_rules.Rule(r.name, r.tools, r.stops, r.check,
                                                                lambda found: hook_rules.SEARCH, r.key)
              for r in hook_rules.RULES]
     monkeypatch.setattr(hook_rules, "RULES", rules)
@@ -501,6 +501,105 @@ def test_rule3_a_write_or_edit_of_an_existing_file_passes(p):
     write(p / "analysis" / "clean.py", "x = 1\n")
     assert decide(write_file(p, "analysis/clean.py", "x = 2\n")) is None
     assert decide(edit(p, "x = 1", "x = 2", rel="analysis/clean.py")) is None
+
+
+# -- rule 9: the code rules (code rules spec §7.1) ---------------------------------------------------------------------
+
+TOWNS_R = "# Reads the towns.\ntowns <- read_towns()\n"
+
+
+@pytest.fixture
+def towns(p):
+    write(p / "analysis" / "clean.R", TOWNS_R)
+    write(p / "analysis" / "clean.py", "# Reads the towns.\ntowns = read_towns()\n")
+    return p
+
+
+def code_reason(*lines):
+    import code_rules
+    found = "\n".join(f"- line {n}: {code_rules.label(kind)}: {text}" for n, kind, text in lines)
+    return hook_rules.CODE_RULES.format(found=found)
+
+
+HISTORY = "\"Previously\" belongs in the commit message, not in a comment"
+COMMENTED = "delete it, since git keeps the old version, or write it as a sentence"
+
+
+def test_rule9_each_code_rule_stops_once_per_session(towns):
+    d = edit(towns, "towns <- read_towns()", "towns <- read_towns()\n# Previously the mean.", rel="analysis/clean.R")
+    assert decide(d) == ("deny", code_reason((3, "history", HISTORY)))
+    assert decide(d) is None
+    later = edit(towns, "towns <- read_towns()", "towns <- read_towns()\n# Previously the median.\n# print(towns)",
+                 rel="analysis/clean.R")
+    assert decide(later) == ("deny", code_reason((4, "commented", COMMENTED)))       # only the rule not shown yet
+    assert decide(later) is None
+    assert json.loads(marks_file().read_text()) == ["code:commented", "code:history"]
+    assert decide({**d, "agent_id": "agent-2"})[0] == "deny"
+
+
+def test_rule9_a_multiedit_counts_its_edits_together(towns):
+    d = data(towns, "MultiEdit", {"file_path": str(towns / "analysis" / "clean.R"), "edits": [
+        {"old_string": "# Reads the towns.", "new_string": "# Reads the towns (approved)."},
+        {"old_string": "towns <- read_towns()", "new_string": "towns_new <- read_towns()"}]})
+    kind, reason = decide(d)
+    assert kind == "deny" and "- line 1: comment history: \"approved\"" in reason
+    assert "- line 2: version suffix: towns_new:" in reason
+
+
+def test_rule9_the_reason_names_the_lines_and_ends_with_the_escapes(towns):
+    d = edit(towns, "towns = read_towns()", 'towns = read_towns()\nq = towns.dt.to_period("Q")\ndata_final = 1',
+             rel="analysis/clean.py")
+    kind, reason = decide(d)
+    assert kind == "deny" and "- line 3: settings word: 'Q' sets a unit of time" in reason
+    assert "- line 4: version suffix: data_final:" in reason
+    assert reason.endswith("If it is a real exception, end the line with `# allowed: <reason>` (`# literal: "
+                           "<reason>` for a settings word) and make the change again.")
+
+
+def test_rule9_a_new_files_write_joins_the_new_code_file_reminder(p):
+    d = write_file(p, "analysis/clean.py", "import os\n")
+    import code_rules
+    assert decide(d) == ("deny", hook_rules.CODE + "\n" + code_reason((1, "description", code_rules.SCRIPT_FIX)))
+
+
+def test_rule9_an_edit_that_leaves_the_file_unparsable_passes(towns):
+    d = edit(towns, "towns = read_towns()", "towns = read_towns(\n# Previously the mean.", rel="analysis/clean.py")
+    assert decide(d) is None
+
+
+@pytest.mark.parametrize("new", ["towns <- read_towns()\nfit <- function(d) {\n  # Previously the mean.",
+                                 'towns <- read_towns()\nlabel <- "the towns\n# Previously the mean.',
+                                 "towns <- read_towns()\nx <- c(1, 2))\n# Previously the mean.",
+                                 "towns <- read_towns()\ny <- f(`odd name\n# Previously the mean."])
+def test_rule9_an_r_edit_with_open_brackets_or_an_unclosed_string_passes(towns, new):
+    assert decide(edit(towns, "towns <- read_towns()", new, rel="analysis/clean.R")) is None
+
+
+@pytest.mark.parametrize("rel", ["tests/test_clean.py", "archive/old.R", "paper/code/listing.py", "notes/sketch.py",
+                                 "renv/local.R", ".venv/lib/site.py", "analysis/plan.md"])
+def test_rule9_files_outside_the_checks_scope_pass(p, rel):
+    write(p / rel, "x = 1\n")
+    assert decide(edit(p, "x = 1", "x = 1\n# Previously 2026-11-30.", rel=rel)) is None
+
+
+def test_rule9_old_lines_escapes_and_the_projects_lists_pass(towns):
+    write(towns / "analysis" / "old.R", "# Reads.\n# Previously the mean.\nx <- 1\n")
+    assert decide(edit(towns, "x <- 1", "x <- 2", rel="analysis/old.R")) is None
+    assert decide(edit(towns, "towns <- read_towns()", "towns <- read_towns()\n# print(towns)  # allowed: to see it",
+                       rel="analysis/clean.R")) is None
+    cfg = towns / ".claude" / "research.yml"
+    cfg.write_text(cfg.read_text() + "code:\n  fixed_names: [score_final]\n")
+    assert decide(edit(towns, "towns <- read_towns()", "towns <- read_towns()\nscore_final <- 1",
+                       rel="analysis/clean.R")) is None
+
+
+def test_rule9_a_new_quick_question_with_its_header_is_not_stopped_by_the_code_rules(p):
+    head = "# Question: What share closed?\n# Design: compare the counties.\n# Date: 2026-12-20\n# Commit: 1a2b3c4\n"
+    assert decide(write_file(p, "analysis/explore/first.R", head + "x <- 1\n")) == ("deny", hook_rules.CODE)
+    for rel in ("analysis/explore/closed.R", "analysis/explore/closed.py"):
+        assert decide(write_file(p, rel, head + "x = 1\n")) is None
+    kind, reason = decide(write_file(p, "analysis/R/dates.R", "# Date: 2026-11-30 (approved)\nx <- 1\n"))
+    assert kind == "deny" and '- line 1: comment history: "2026-11-30"' in reason
 
 
 # -- rule 4: a citation without a stored copy --------------------------------------------------------------------------
@@ -811,7 +910,7 @@ def test_rule8_drawing_text_that_was_there_already_passes(code):
 # -- several rules on one action (§3.2) --------------------------------------------------------------------------------
 
 def test_several_rules_give_one_stop_with_every_reason_in_rule_order(code):
-    d = write_file(code, "analysis/make_figures.py", "import matplotlib.pyplot as plt\n")
+    d = write_file(code, "analysis/make_figures.py", "# Draws the figures.\nimport matplotlib.pyplot as plt\n")
     assert decide(d) == ("deny", hook_rules.CODE + "\n" + hook_rules.LAYOUT)
     assert decide(d) is None
     assert json.loads(marks_file().read_text()) == ["code", "layout"]

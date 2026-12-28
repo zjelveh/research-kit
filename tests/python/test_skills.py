@@ -464,3 +464,17 @@ def test_the_review_skill_and_the_guide_say_what_codex_checks():
     assert ("A `rule` finding whose quoted rule is neither in the file it names nor in a file that one imports with "
             "`@path` is disputed on that alone.") in skill
     assert "unless it is also a code bug or a wrong number" in skill
+
+
+def test_code_skill_has_comments_and_names_and_the_blocked_commit_paragraph_names_the_code_rules():
+    """Code rules spec §7.2."""
+    text = (SKILLS / "code" / "SKILL.md").read_text()
+    section = text[text.index("## 7. Comments and names"):text.index("## Pre-send checks")]
+    assert "${CLAUDE_PLUGIN_ROOT}/scripts/code_rules.yml" in section
+    for words in ("what it reads, what it writes, and which tables and figures it makes",
+                  "what goes in, what comes out, and the units", "say why", "commit message", "`is_released`",
+                  "`code:`", "fixed_names", "settings_words", "`# allowed: <reason>`", "`# literal: <reason>`"):
+        assert words in section, words
+    blocked = text[text.index("**When a commit is blocked**"):text.index("## Pre-send checks")]
+    assert "missing description" in blocked and "section 7" in blocked
+    assert not re.search("[–—]", section)

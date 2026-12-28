@@ -138,6 +138,115 @@ def test_setup_without_uv_says_how_to_get_it(tmp_path):
     assert r.returncode == 2 and "uv is not on the PATH" in r.stderr
 
 
+# -- the pinned packages in an existing environment, and kit format (code rules spec §4) ---------------------------------
+
+def env_without_formatters(tmp_path, extra=()):
+    """A real environment that imports yaml but has neither formatter, as one made before the pins; `extra` names
+    (package, version) records to add, for a package at another version."""
+    import yaml
+    venv = tmp_path / "old-venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    site = Path(subprocess.run([str(venv / "bin" / "python"), "-c", "import sysconfig; print(sysconfig.get_path("
+                                "'purelib'))"], check=True, capture_output=True, text=True).stdout.strip())
+    real = Path(yaml.__file__).parent
+    (site / "yaml").symlink_to(real)
+    for dist in real.parent.glob("[Pp][Yy][Yy][Aa][Mm][Ll]-*.dist-info"):
+        (site / dist.name).symlink_to(dist)
+    for name, version in extra:
+        write(site / f"{name.replace('-', '_')}-{version}.dist-info" / "METADATA",
+              f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    return venv
+
+
+def fake_uv(tmp_path, pip_exit=0, message=""):
+    """A uv that records its arguments; `uv pip install` prints the message and exits with pip_exit."""
+    fake = tmp_path / "bin" / "uv"
+    write(fake, "#!/bin/sh\n"
+                f'echo "$@" >> "{tmp_path}/uv.log"\n'
+                f'if [ "$1" = pip ]; then echo "{message}" >&2; exit {pip_exit}; fi\n')
+    fake.chmod(0o755)
+    return {"PATH": f"{fake.parent}:{os.environ['PATH']}"}
+
+
+def test_setup_installs_the_pins_an_existing_environment_lacks(tmp_path):
+    venv = env_without_formatters(tmp_path)
+    r = kit("setup", env={"KIT_VENV": str(venv), **fake_uv(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    log = (tmp_path / "uv.log").read_text().splitlines()
+    assert log == [f"pip install --quiet --python {venv}/bin/python -r {PLUGIN_ROOT / 'requirements.txt'}"]
+    assert "ruff==0.17.8" in r.stderr and "air-formatter==0.13.0" in r.stderr     # it says what it installs
+
+
+def test_setup_installs_a_pin_at_another_version(tmp_path):
+    venv = env_without_formatters(tmp_path, [("ruff", "0.1.0"), ("air-formatter", "0.13.0")])
+    r = kit("setup", env={"KIT_VENV": str(venv), **fake_uv(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    assert "pip install" in (tmp_path / "uv.log").read_text()
+    assert "ruff==0.17.8 (has 0.1.0)" in r.stderr and "air-formatter" not in r.stderr
+
+
+def test_setup_with_every_pin_in_place_needs_no_uv(tmp_path):
+    r = kit("setup", env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 0, r.stderr
+
+
+def test_setup_offline_with_a_pin_missing_fails_and_keeps_the_environment(tmp_path):
+    venv = env_without_formatters(tmp_path)
+    link = data_dir() / "plugin"
+    link.unlink(missing_ok=True)
+    r = kit("setup", env={"KIT_VENV": str(venv), **fake_uv(tmp_path, 2, "error: no network")})
+    assert r.returncode == 2
+    assert link.resolve() == PLUGIN_ROOT.resolve()                # the stable path is made all the same
+    assert "error: no network" in r.stderr                       # uv's own message
+    assert f"kit setup: installing ruff==0.17.8 air-formatter==0.13.0 into {venv} failed; it needs the network " \
+           "once" in r.stderr
+    assert (venv / "bin" / "python").exists()
+    assert "environment ready" not in r.stdout and f"research-kit: stable path {link} -> " in r.stdout
+
+
+def test_setup_without_uv_when_a_pin_is_missing_says_how_to_get_it(tmp_path):
+    venv = env_without_formatters(tmp_path)
+    link = data_dir() / "plugin"
+    link.unlink(missing_ok=True)
+    r = kit("setup", env={"KIT_VENV": str(venv), "PATH": "/usr/bin:/bin"})
+    assert r.returncode == 2
+    assert link.resolve() == PLUGIN_ROOT.resolve()
+    assert r.stderr.rstrip().endswith("install it (https://docs.astral.sh/uv/) and rerun")     # said last
+    assert "lacks ruff==0.17.8 air-formatter==0.13.0" in r.stderr and "uv is not on the PATH" in r.stderr
+    assert "environment ready" not in r.stdout
+
+
+def test_kit_format_lays_out_each_file_by_its_settings(tmp_path):
+    p = tmp_path / "proj"
+    write(p / "air.toml", "[format]\nline-width = 120\n")
+    write(p / "sub" / "ruff.toml", "line-length = 20\n")             # a nested file governs the files under it
+    write(p / "a.R", "x<-c(1,2)\n")
+    write(p / "sub" / "b.py", "x = [aaaaaa, bbbbbbb, ccccccc]\n")
+    r = kit("format", "a.R", "sub/b.py", cwd=p)
+    assert r.returncode == 0, r.stderr
+    assert (p / "a.R").read_text() == "x <- c(1, 2)\n"
+    assert (p / "sub" / "b.py").read_text() == "x = [\n    aaaaaa,\n    bbbbbbb,\n    ccccccc,\n]\n"
+
+
+def test_kit_format_refuses_other_files_a_missing_file_and_a_missing_formatter(tmp_path):
+    write(tmp_path / "notes.md", "# Notes\n")
+    write(tmp_path / "a.R", "x<-1\n")
+    r = kit("format", "notes.md", cwd=tmp_path)
+    assert r.returncode == 2 and "kit format: notes.md is not an R or Python file" in r.stderr
+    r = kit("format", "gone.py", cwd=tmp_path)
+    assert r.returncode == 2 and "kit format: no file gone.py" in r.stderr
+    r = kit("format", "a.R", cwd=tmp_path, env={"KIT_VENV": str(env_without_formatters(tmp_path))})
+    assert r.returncode == 2
+    assert "kit format: the kit's environment has no air (air-formatter 0.13.0); run kit setup" in r.stderr
+    assert (tmp_path / "a.R").read_text() == "x<-1\n"
+
+
+def test_kit_format_reports_a_file_that_does_not_parse(tmp_path):
+    write(tmp_path / "a.R", "x <- c(1,\n")
+    r = kit("format", "a.R", cwd=tmp_path)
+    assert r.returncode == 1 and "parse" in r.stderr
+
+
 def test_hooks_json_runs_the_launcher():
     import json
     hooks = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text())["hooks"]["SessionStart"][0]["hooks"]

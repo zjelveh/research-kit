@@ -6,6 +6,7 @@ import check_pointers
 import lint_numbers
 import numbers_build
 from build_fixture import bare_overleaf, write
+from kitlib import stable_kit
 from kit_env import needs_latexmk, needs_renv, needs_uv
 from scaffold import cmd_attach, cmd_new, cmd_new_talk
 
@@ -31,6 +32,7 @@ def test_numbers_from_both_languages_reach_the_slides(tmp_path, capsys):
         "import csv\nimport demo  # only in the uv environment\nrow = next(csv.DictReader(open(param('sims_summary'))))\n"
         "entries = [\n    dict(name='biasMain', value=float(row['bias']), format='%.3f',\n"
         "         src=param('sims_summary')),\n"))
+    subprocess.run([str(stable_kit()), "format", str(r_path), str(py_path)], check=True)   # as /kit:code says
     subprocess.run(["git", "-C", str(p), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(p), "commit", "-qm", "numbers"], check=True)
     assert numbers_build.main(["--project", str(p)]) == 0

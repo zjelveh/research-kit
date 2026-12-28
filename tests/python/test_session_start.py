@@ -532,3 +532,51 @@ def test_marks_that_cant_be_deleted_are_an_error_line(tmp_path, monkeypatch, cap
     assert session_start.main() == 0
     out = capsys.readouterr().out
     assert "project: demo" in out and "ERROR research-kit: the reminders' marks weren't cleared: an invented refusal" in out
+
+
+# -- the formatting check's status (code rules spec §4) ---------------------------------------------------------------
+
+def formatting_project(tmp_path, settings=()):
+    from build_fixture import CONFIG, git, minimal_project
+    p = minimal_project(tmp_path, CONFIG.replace("languages: [r]", "languages: [r, python]"))
+    for name, text in settings:
+        write(p / name, text)
+    git(p, "init", "-q", "-b", "main")
+    return p
+
+
+def formatting_lines(out):
+    return [line for line in out.splitlines() if line.startswith("formatting check")]
+
+
+def test_the_formatting_check_off_is_one_status_line(tmp_path):
+    p = formatting_project(tmp_path)
+    assert formatting_lines(build_context(p, {}, LIMITS, RULES)) == [
+        "formatting check off: scaffold.py add-format turns it on, when the user says so"]
+
+
+def test_the_formatting_check_off_for_one_language_names_it(tmp_path):
+    p = formatting_project(tmp_path, [("air.toml", "[format]\nline-width = 120\n")])
+    assert formatting_lines(build_context(p, {}, LIMITS, RULES)) == [
+        "formatting check off for Python: scaffold.py add-format turns it on, when the user says so"]
+
+
+def test_the_formatting_check_on_says_nothing(tmp_path):
+    p = formatting_project(tmp_path, [("air.toml", "[format]\n"), ("pyproject.toml", "[tool.ruff]\nline-length = 99\n")])
+    assert formatting_lines(build_context(p, {}, LIMITS, RULES)) == []
+
+
+def test_a_missing_formatter_is_a_status_line_naming_kit_setup(tmp_path, monkeypatch):
+    import code_format
+    p = formatting_project(tmp_path, [("air.toml", "[format]\n"), ("ruff.toml", "line-length = 120\n")])
+    monkeypatch.setattr(code_format, "executable", lambda lang: tmp_path / "none" if lang == "r" else
+                        Path(sys.prefix) / "bin" / "ruff")
+    assert formatting_lines(build_context(p, {}, LIMITS, RULES)) == [
+        "formatting check: the kit's environment has no air (air-formatter 0.13.0); run kit setup"]
+
+
+def test_a_formatting_status_error_is_a_status_line(tmp_path, monkeypatch):
+    import code_format
+    p = formatting_project(tmp_path, [("air.toml", "[format]\n")])
+    monkeypatch.setattr(code_format, "has_settings", lambda *a: (_ for _ in ()).throw(OSError("unreadable")))
+    assert "ERROR formatting: unreadable" in build_context(p, {}, LIMITS, RULES)

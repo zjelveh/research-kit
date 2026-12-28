@@ -16,6 +16,15 @@ top-level named constant, and param() is not used. A line that ends in `# litera
 A pipeline script defines no function (main and parse_args aside): the paper's code lives in the library.
 A new library function may not be a near copy of another library function (near_copy.py): one function with
 an argument does for both, unless its definition line ends in `# distinct: <reason>`.
+The code rules (code_rules.py, code rules spec §3) are checked on the same lines: history in comments, commented-out
+code, version suffixes and nesting, with `# allowed: <reason>` for a real exception; settings words, with
+`# literal: <reason>`; and a description for each new script and function. An escape covers the whole statement it
+ends (in R, never the lines inside the statement's { blocks, and after a definition's closing } only its own line).
+Formatting (code_format.py, code rules spec §4), in a project with the formatter's settings at its top folder: a new
+file must be what Air (R) or ruff (Python) makes of it, and so must a changed file that was formatted before (in a
+merge, in either parent; a moved file is read at its old path), and an R file Air can't parse is refused. A file not
+formatted before and formatted now counts only the lines that differ both from it and from the formatter's version of
+it, for every check here.
 Also checks the parameter files' format, and that every param("name") exists and that pipeline code uses no
 explore parameter. A moved file counts only its changed lines; in a merge, only lines new to both parents.
 In a project whose languages include R, archived R code (in an archive, _archive, legacy or retired folder)
@@ -34,11 +43,14 @@ import shlex
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_format  # noqa: E402
+import code_rules  # noqa: E402
 import frozen  # noqa: E402
 import inputs  # noqa: E402
 import kit_params  # noqa: E402
@@ -51,7 +63,6 @@ from code_scan import (ARCHIVE_DIRS, CODE_SUFFIXES, DATE, ENTRY_POINTS, FILE_EXT
 from kitlib import CONFIG_REL, KitError, find_project, git, load_config  # noqa: E402
 
 ALLOWED_NUMBERS = {0, 1, 2, 100}
-ESCAPE = re.compile(r"\bliteral:\s*\S")
 R_NUMBER = re.compile(r"(?<![\w.])(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)L?(?![\w.])")
 FORMAT = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[a-zA-Z]")
 # A diff that the user's git settings and attributes can't change: no external diff tool, colour, text
@@ -66,6 +77,8 @@ FINDING = re.compile(r"(.*?):\d+: ")
 RENVIGNORE = ".renvignore"
 RENV = "renv would record its packages in renv.lock"
 LEAVES = " leaves while "
+NOT_FORMATTED = ": not formatted: "
+UNCHECKED = ": formatting not checked: "
 
 
 def kind_of_string(s: str) -> str | None:
@@ -199,20 +212,25 @@ def param_calls(rel: str, text: str) -> list[tuple[int, str]]:
 
 
 def lint_text(rel: str, text: str, cls: str, lines: set[int] | None, pipe: dict, expl: dict,
-              hints: dict, old_defs: set[str] = frozenset(), listed_run_all: bool = False) -> list[str]:
+              hints: dict, old_defs: set[str] = frozenset(), listed_run_all: bool = False,
+              before: list[str] | tuple = (), moved: code_rules.Gone = code_rules.Gone(),
+              lists: code_rules.Lists | None = None) -> list[str]:
     """Findings, as `file:line: message`, for the given lines of one code file (all when lines is None).
     A function the file already defined before (old_defs) may be edited. listed_run_all: research.yml's
-    run_all: names this file."""
+    run_all: names this file. before: the file's earlier texts, none for a new file; moved: the functions that left
+    other files in the change; lists: the code rules' lists for the project (None: the kit's)."""
     if cls in ("test", "archive"):
         return []
     package = rel.startswith("pkg/")
     raw = lines_of(text)
     found = python_literals(text, package) if rel.endswith(".py") else r_literals(text, package)
-    if found is None:
+    src = code_rules.read(rel, text, quick=cls == "explore") if found is not None else None
+    if src is None:
         return [f"{rel}:1: Python that does not parse; fix it before committing"]
+    literal = src.escaped("typed")
     out = []
     for n, kind, value in sorted(found, key=lambda x: x[0]):
-        if (lines is None or n in lines) and n <= len(raw) and not ESCAPE.search(split_comment(raw[n - 1])[1]):
+        if (lines is None or n in lines) and n <= len(raw) and n not in literal:
             shown = repr(value) if isinstance(value, str) else \
                 str(int(value)) if float(value).is_integer() and abs(value) < 1e15 else f"{value:g}"
             hint = f" (it is param('{hints[value]}'))" if value in hints else ""
@@ -233,7 +251,7 @@ def lint_text(rel: str, text: str, cls: str, lines: set[int] | None, pipe: dict,
         out += [f"{rel}:{n}: defines {name}() in a pipeline script: the paper's code goes in the library, and the "
                 "script calls it" for n, name in top_level_definitions(rel, text)
                 if (lines is None or n in lines) and name not in ENTRY_POINTS and name not in old_defs]
-    return out
+    return out + [f.show(rel) for f in code_rules.findings(src, lines, before, moved, lists)]
 
 
 def near_copies(texts: dict[str, str], new: dict[str, set[int] | None], old: dict[str, set[str]],
@@ -366,27 +384,127 @@ def added_lines(project: Path, against: list[str], only: set[str] | None = None)
     return {f: lines for f, (lines, _) in changes(project, against, only).items()}
 
 
-def old_definitions(project: Path, revs: list[str], path: str) -> set[str]:
-    """Names a file's earlier versions already define, so that editing an old function's def line passes."""
-    names = set()
+def old_texts(project: Path, revs: list[str], path: str) -> list[str]:
+    """A file's text at each of these commits that has it."""
+    out = []
     for rev in revs:
         proc = subprocess.run(["git", "-C", str(project), "show", f"{rev}:{path}"], capture_output=True)
         if proc.returncode == 0:
-            text = proc.stdout.decode("utf-8", "replace")
-            names |= {n for _, n in top_level_definitions(path, text)} | {b.name for b in near_copy.bodies(path, text)}
-    return names
+            out.append(proc.stdout.decode("utf-8", "replace"))
+    return out
 
 
-def staged_lines(project: Path) -> dict[str, tuple[set[int], set[str]]]:
-    """The lines the staged commit adds, and the names the file defined before, by file. In a merge, only the
-    lines new to both parents count, and a name either parent defined is old."""
+def definitions(path: str, texts: list[str]) -> set[str]:
+    """The function names these texts of a file define."""
+    return {n for text in texts for _, n in top_level_definitions(path, text)} | \
+        {b.name for text in texts for b in near_copy.bodies(path, text)}
+
+
+def old_definitions(project: Path, revs: list[str], path: str) -> set[str]:
+    """Names a file's earlier versions already define, so that editing an old function's def line passes."""
+    return definitions(path, old_texts(project, revs, path))
+
+
+@dataclass
+class Staged:
+    """A code file the staged commit changes."""
+    lines: set[int]                 # the lines it adds; in a merge, those new to both parents
+    old: set[str]                   # the function names it defined before, in either parent
+    before: list[str]               # its texts in the parents that have it
+    parents: list | None            # (its path there, its text there or None, the lines added against it) for each
+                                    # parent; None in a merge that leaves it as one parent has it
+
+
+def staged_lines(project: Path) -> dict[str, Staged]:
+    """The code files the staged commit changes. In a merge, only the lines new to both parents count, and a name
+    either parent defined is old."""
     found = changes(project, ["--cached"])
     parents = ["HEAD"]
+    theirs = None
     if _git_text(project, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip():
         theirs = changes(project, ["--cached", "MERGE_HEAD"], set(found))
-        found = {f: (lines & theirs.get(f, (set(), f))[0], old) for f, (lines, old) in found.items()}
         parents.append("MERGE_HEAD")
-    return {f: (lines, old_definitions(project, parents, old)) for f, (lines, old) in found.items()}
+    out = {}
+    for f, (lines, old) in found.items():
+        texts = old_texts(project, parents, old)
+        sides = [("HEAD", old, lines)] + ([("MERGE_HEAD", *reversed(theirs[f]))] if theirs and f in theirs else [])
+        each = None if theirs is not None and f not in theirs else [
+            (path, next(iter(old_texts(project, [rev], path)), None), added) for rev, path, added in sides]
+        if theirs is not None:
+            lines = lines & theirs.get(f, (set(), f))[0]
+        out[f] = Staged(lines, definitions(old, texts), texts, each)
+    return out
+
+
+class Formatting:
+    """The formatting check for one run (code rules spec §4): the switch and the formatter's problem by language."""
+
+    def __init__(self, project: Path, staged: bool):
+        self.project, self.staged = project, staged
+        self.on = {lang: code_format.has_settings(project, lang) for lang in code_format.TOOLS}
+        self.problems: dict[str, str | None] = {}
+        self.reported: set[str] = set()
+
+    def wants(self, rel: str) -> bool:
+        lang = code_format.language(rel)
+        return lang is not None and self.on[lang]
+
+    def problem(self, lang: str) -> str | None:
+        if lang not in self.problems:
+            self.problems[lang] = code_format.problem(lang)
+        return self.problems[lang]
+
+    def check(self, rel: str, text: str, parents: list) -> tuple[list[str], list[set[int]] | None]:
+        """(findings, and the lines added against each parent when a formatting-only change narrows them) for a file
+        whose text is `text` and whose earlier versions are `parents`, as Staged.parents gives them ([] for a new
+        file)."""
+        lang = code_format.language(rel)
+        if (p := self.problem(lang)) is not None:
+            if lang in self.reported:
+                return [], None
+            self.reported.add(lang)
+            return [f"{rel}:1{UNCHECKED}{p}; {code_format.SETUP}"], None
+        now = code_format.is_formatted(self.project, rel, text)
+        then = [None if old is None else code_format.is_formatted(self.project, path, old) for path, old, _ in parents]
+        out, q = [], shlex.quote(rel)
+        if (all(old is None for _, old, _ in parents) or True in then) and now is False:
+            out.append(f"{rel}:1{NOT_FORMATTED}run kit format {q}" + (", then stage the file again"
+                                                                     if self.staged else ""))
+        if now is None and lang == "r":             # nothing else reads R's syntax, whatever the file was before
+            out.append(f"{rel}:1{NOT_FORMATTED}Air can't parse it; fix the R, then run kit format {q}")
+        if now is not True or False not in then:
+            return out, None
+        # a parent not formatted: the lines added against it that differ from its formatted version too
+        return out, [code_rules.added_lines(code_format.formatted(self.project, path, old), text) & added
+                     if ok is False else added for (path, old, added), ok in zip(parents, then)]
+
+
+def moved_functions(project: Path, cfg: dict, against: list[str], rev: str) -> code_rules.Gone:
+    """The functions that left their files in the change `git diff <against>` shows: in each code file it changes,
+    moves or deletes, those its text at `rev` defines under a name its new text doesn't. The new text is the index's
+    with --cached, else the working tree's."""
+    status = _git_text(project, *DIFF, "--name-status", "-z", "--diff-filter=DMR", *against, "--", *CODE_PATHS)
+    fields, pairs, i = status.split("\0"), [], 0
+    while i < len(fields) and fields[i]:
+        kind = fields[i][0]
+        paths = fields[i + 1:i + 3] if kind in "RC" else fields[i + 1:i + 2]
+        i += 1 + len(paths)
+        if in_scope(paths[0], cfg):
+            pairs.append((paths[0], None if kind == "D" else paths[-1]))
+    if not pairs:
+        return code_rules.Gone()
+    index = "--cached" in against
+    texts = _blobs(project, [f"{rev}:{old}" for old, _ in pairs] + [f":{new}" for _, new in pairs if new and index])
+    changed = []
+    for old, new in pairs:
+        if new is None:
+            after = ""
+        elif index:
+            after = texts.get(f":{new}", "")
+        else:
+            after = (project / new).read_text(encoding="utf-8", errors="replace") if (project / new).is_file() else ""
+        changed.append((old, texts.get(f"{rev}:{old}", ""), after))
+    return code_rules.gone(changed)
 
 
 def archive_folder(rel: str) -> str | None:
@@ -474,17 +592,28 @@ def precommit(project: Path) -> list[str]:
     hints = _hints(pipe, expl)
     out = list(problems)
     staged = staged_lines(project)
-    for f, (lines, old) in sorted(staged.items()):
+    lists = code_rules.lists(cfg)
+    moved = moved_functions(project, cfg, ["--cached"], "HEAD")
+    fmt = Formatting(project, staged=True)
+    for f, s in sorted(staged.items()):
         cls = classify(f, library)
-        if lines and in_scope(f, cfg) and cls not in ("test", "archive"):
-            out += lint_text(f, _git_text(project, "show", f":{f}"), cls, lines, pipe, expl, hints, old,
-                             f in cfg.get("run_all", []))
-    new = {f: lines for f, (lines, _) in staged.items()
-           if lines and in_scope(f, cfg) and classify(f, library) == "library"}
+        if not in_scope(f, cfg) or cls in ("test", "archive"):
+            continue
+        lines, text = s.lines, None
+        if s.parents is not None and fmt.wants(f):
+            text = _git_text(project, "show", f":{f}")
+            found, narrowed = fmt.check(f, text, s.parents)
+            out += found
+            lines = set.intersection(*narrowed) if narrowed else lines
+        if lines:
+            out += lint_text(f, text if text is not None else _git_text(project, "show", f":{f}"), cls, lines, pipe,
+                             expl, hints, s.old, f in cfg.get("run_all", []), s.before, moved, lists)
+    new = {f: s.lines for f, s in staged.items()
+           if s.lines and in_scope(f, cfg) and classify(f, library) == "library"}
     if new:
         head = _git_text(project, "rev-parse", "-q", "--verify", "HEAD^{commit}", check=False).strip()
         out += near_copies(library_texts(project, cfg, library, ""), new,
-                           {f: old for f, (_, old) in staged.items()},
+                           {f: s.old for f, s in staged.items()},
                            library_texts(project, cfg, library_then(project, "HEAD", library), "HEAD")
                            if head else None)
     params = {n: v for n, (v, *_) in {**pipe, **expl}.items() if isinstance(v, str)}
@@ -643,6 +772,9 @@ def changed(project: Path, files: list[str], base: str | None = "HEAD") -> list[
         if base != "HEAD":
             raise KitError(f"--base {base} is not a commit or tree in {project}")
         base = None                                   # no commit yet: everything is new
+    lists = code_rules.lists(cfg)
+    moved = moved_functions(project, cfg, [base], base) if base is not None else code_rules.Gone()
+    fmt = Formatting(project, staged=False)
     for f in files:
         p = (Path(f) if Path(f).is_absolute() else root / f).resolve()
         if not p.is_file() or root not in p.parents:
@@ -652,13 +784,21 @@ def changed(project: Path, files: list[str], base: str | None = "HEAD") -> list[
             continue
         tracked = git(project, "ls-files", "-z", "--", f":(literal){rel}").strip("\0")
         # a file new since base shows as wholly added; one unchanged since base isn't in the diff at all
-        lines, old = None, set()
+        lines, old, before, parents = None, set(), [], []
         if base is not None and tracked:
-            lines, before = changes(project, [base], {rel}).get(rel, (set(), rel))
-            old = old_definitions(project, [base], before)
-        out += lint_text(rel, p.read_text(encoding="utf-8", errors="replace"), classify(rel, library), lines,
-                         pipe, expl, hints, old, rel in cfg.get("run_all", []))
-        if classify(rel, library) == "library" and lines != set():
+            diff = changes(project, [base], {rel})
+            lines, then = diff.get(rel, (set(), rel))
+            before = old_texts(project, [base], then)
+            old = definitions(then, before)
+            parents = [(then, next(iter(before), None), lines)] if rel in diff else None
+        text, cls = p.read_text(encoding="utf-8", errors="replace"), classify(rel, library)
+        if parents is not None and cls not in ("test", "archive") and fmt.wants(rel):
+            found, narrowed = fmt.check(rel, text, parents)
+            out += found
+            lines = set.intersection(*narrowed) if narrowed else lines
+        out += lint_text(rel, text, cls, lines, pipe, expl, hints, old, rel in cfg.get("run_all", []), before, moved,
+                         lists)
+        if cls == "library" and lines != set():
             new[rel], olds[rel] = lines, old
     if new:
         out += near_copies(library_texts(project, cfg, library, None), new, olds,
@@ -667,15 +807,22 @@ def changed(project: Path, files: list[str], base: str | None = "HEAD") -> list[
     return out
 
 
+def code_rule(finding: str) -> re.Match | None:
+    """The code rule a finding line names (its group 1), or None."""
+    names = "|".join(re.escape(code_rules.label(k)) for k in code_rules.KINDS)
+    return re.match(rf"(?:.*?):\d+: ({names}): ", finding)
+
+
 def backlog(project: Path) -> str:
     cfg = load_config(project)
     library = library_folders(project, cfg)
     pipe, expl, problems = kit_params.load(project)
     per_file, kinds = Counter(), Counter()
+    lists = code_rules.lists(cfg)
     found = [line for rel in code_files(project, cfg, library)[0]
              for line in lint_text(rel, (project / rel).read_text(encoding="utf-8", errors="replace"),
                                    classify(rel, library), None, pipe, expl, {}, frozenset(),
-                                   rel in cfg.get("run_all", []))]
+                                   rel in cfg.get("run_all", []), (), code_rules.Gone(), lists)]
     texts = library_texts(project, cfg, library, None)
     found += near_copies(texts, {rel: None for rel in texts}, {})
     listed = git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
@@ -683,15 +830,48 @@ def backlog(project: Path) -> str:
             if (project / a / RENVIGNORE).is_file() else None
             for a in r_archive_folders([f for f in listed if (project / f).is_file()], cfg)}
     found += renvignore_findings(renv)
+    unformatted, notes = backlog_formatting(project, cfg, library)
+    found += unformatted
     for line in found:
         per_file[FINDING.match(line).group(1)] += 1
         kinds[line.split(": typed ", 1)[1].split(" ")[0] if ": typed " in line else
+              rule.group(1) if (rule := code_rule(line)) else
+              "not formatted" if NOT_FORMATTED in line else
               "function" if " in a pipeline script:" in line else
               "near copy" if NEAR in line else
               "renvignore" if RENV in line else "parameter use"] += 1
     head = (f"code gate backlog: {sum(per_file.values())} findings in "
             f"{len(per_file)} files ({', '.join(f'{k} {n}' for k, n in kinds.most_common()) or 'none'})")
+    head += "".join(f"; {n}" for n in notes)
     return "\n".join([head, *problems, *(f"{n:6d}  {f}" for f, n in per_file.most_common())])
+
+
+def backlog_formatting(project: Path, cfg: dict, library: list[str]) -> tuple[list[str], list[str]]:
+    """A finding for each file in scope that isn't formatted, in the languages where the check is on and the formatter
+    can run; and a note for the project's languages whose files weren't counted, with what turns the count on."""
+    langs = list(cfg["languages"])
+    off = [lang for lang in langs if not code_format.has_settings(project, lang)]
+    missing = [lang for lang in code_format.TOOLS if code_format.has_settings(project, lang)
+               and code_format.problem(lang) is not None]
+    out = []
+    for rel in code_files(project, cfg, library)[0]:
+        lang = code_format.language(rel)
+        if lang is None or lang in off or lang in missing or not code_format.has_settings(project, lang) \
+                or classify(rel, library) in ("test", "archive"):
+            continue
+        text = (project / rel).read_text(encoding="utf-8", errors="replace")
+        ok = code_format.is_formatted(project, rel, text)
+        if ok is False:
+            out.append(f"{rel}:1{NOT_FORMATTED}run kit format {shlex.quote(rel)}")
+        elif ok is None and lang == "r":
+            out.append(f"{rel}:1{NOT_FORMATTED}Air can't parse it; fix the R, then run kit format {shlex.quote(rel)}")
+    notes = []
+    if missing := [lang for lang in langs if lang in missing]:
+        notes.append(f"formatting not counted{code_format.for_languages(missing, langs)}: {code_format.SETUP}")
+    if off:
+        notes.append(f"formatting not counted{code_format.for_languages(off, langs)}: "
+                     f"{code_format.TURN_ON.format(what='the check')}")
+    return out, notes
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -742,6 +922,16 @@ def main(argv: list[str] | None = None) -> int:
             remedy += (" A script that makes a file the pipeline still reads can't leave until the pipeline makes it "
                        "or the file is declared frozen (with the user's approval: its inputs or its run can't be "
                        "repeated); if neither fits, stop and ask.")
+        if any(code_rule(f) for f in found):
+            remedy += (" For a code rule (comment history, commented-out code, version suffix, settings word, missing "
+                       "description, nesting), change the line as its finding says (/kit:code, \"Comments and "
+                       "names\"). A real exception ends the line with `# allowed: <reason>`, or `# literal: <reason>` "
+                       "for a settings word.")
+        if any(NOT_FORMATTED in f for f in found):
+            remedy += (" For a file that is not formatted, run kit format <file>, which lays it out by the project's "
+                       "settings, then stage the file again.")
+        if any(UNCHECKED in f for f in found):
+            remedy += " Where formatting is not checked, run kit setup: it installs the formatters the kit pins."
         if any(RENV in f for f in found):
             remedy += (" Give each archive folder its .renvignore, then run renv::snapshot() in R so renv.lock drops "
                        "the packages only archived code used, and commit renv.lock with it (a commit of named paths "

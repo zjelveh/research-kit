@@ -423,3 +423,17 @@ def test_a_finding_of_category_rule_passes_and_prints():
     assert "### F1 (medium, rule): `analysis/explore/q.R:1`" in render_report(data, meta)
     unknown = {**data, "findings": [{**rule, "category": "rules"}]}
     assert validate(unknown) == ["finding 1: category 'rules'"]
+
+
+def test_the_report_and_the_output_list_the_exceptions_the_change_adds(tmp_path, monkeypatch, capsys):
+    """Code rules spec §7.3: every # allowed: and # literal: reason the change adds, for the user to see."""
+    install_fake_codex(tmp_path, monkeypatch)
+    p = code_project(tmp_path)
+    write(p / "analysis" / "a.R", "x <- 4  # literal: the seed of record\n")
+    git(p, "commit", "-q", "-am", "an escape")
+    assert run(p) == 0
+    out = capsys.readouterr().out
+    assert "codex_review: the change adds 1 exception (# allowed: or # literal:):\n" \
+           "  analysis/a.R:1: # literal: the seed of record\n" in out
+    report = (only_folder(p) / "report.md").read_text()
+    assert "## Exceptions the change adds\n\n- `analysis/a.R:1`: `# literal: the seed of record`\n" in report

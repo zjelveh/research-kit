@@ -6,6 +6,7 @@ project's copy in analysis/numbers/, it writes this script's block of the paper'
 parameter) itself, formatted as the builder formats it, so a replicator rebuilds the numbers without the kit.
 Standard library only, so the project's Python environment needs nothing extra.
 """
+
 from __future__ import annotations
 
 import csv
@@ -29,7 +30,7 @@ SCRIPT = "analysis/numbers/make_numbers.py"  # literal: this language's numbers 
 ORDER = ("analysis/numbers/make_numbers.R", "analysis/numbers/make_numbers.py")  # literal: the blocks, in order
 MACRO_RE = re.compile(r"\\newcommand\{\\([A-Za-z]+)\}")
 MACRO_LINE = re.compile(r"\\newcommand\{\\[A-Za-z]+\}\{.*\}% src=.*")
-_EMITTED = []                       # a run on its own emits once, as one under the builder must
+_EMITTED = []  # a run on its own emits once, as one under the builder must
 # Every character str.splitlines() splits on: none may be in a value or src, since numbers.tex is one macro a line.
 LINE_BREAKS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
 
@@ -39,6 +40,7 @@ class NumbersEmitError(Exception):
 
 
 def _formatted(k: int, e) -> tuple[str, str, str]:
+    """(name, formatted value, src) of entry number k; a NumbersEmitError says what is wrong with the entry."""
     if not isinstance(e, dict):
         raise NumbersEmitError(f"entry {k} must be a dict with keys {', '.join(FIELDS)}")
     missing = [f for f in FIELDS if f not in e]
@@ -57,7 +59,9 @@ def _formatted(k: int, e) -> tuple[str, str, str]:
         raise NumbersEmitError(f"value for {name!r} must be a single finite number or a string, got {v!r}")
     convs = [c for c in CONV_RE.findall(fmt) if c != "%"]
     if len(convs) != 1:
-        raise NumbersEmitError(f"format {fmt!r} for {name!r} must contain exactly one conversion such as %.2f, %d or %s")
+        raise NumbersEmitError(
+            f"format {fmt!r} for {name!r} must contain exactly one conversion such as %.2f, %d or %s"
+        )
     if convs[0] in "diu" and not isinstance(v, (str, numbers.Integral)) and not float(v).is_integer():
         raise NumbersEmitError(f"format {fmt!r} for {name!r} needs a whole number, got {v!r}; round it or use %.0f")
     try:
@@ -84,6 +88,7 @@ def signed(value: str) -> tuple[str, str]:
 
 
 def balanced(value: str) -> bool:
+    """Whether a value's braces balance, escaped braces aside."""
     depth = 0
     for ch in re.sub(r"\\[{}]", "", value):
         depth += (ch == "{") - (ch == "}")
@@ -93,6 +98,7 @@ def balanced(value: str) -> bool:
 
 
 def macro_line(name: str, tex: str, src: str) -> str:
+    """One line of numbers.tex: the macro, its value as LaTeX, and the file the value comes from."""
     return f"\\newcommand{{\\{name}}}{{{tex}}}% src={src}"
 
 
@@ -101,17 +107,19 @@ def blocks(text: str) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     current = None
     lines = text.split("\n")[1:]
-    if lines and lines[-1] == "":                 # the final newline; a file without one keeps its last line
+    if lines and lines[-1] == "":  # the final newline; a file without one keeps its last line
         lines.pop()
     for n, line in enumerate(lines, start=2):
-        if line.startswith(BLOCK) and line[len(BLOCK):] in ORDER and line[len(BLOCK):] not in out:
-            current = line[len(BLOCK):]
+        if line.startswith(BLOCK) and line[len(BLOCK) :] in ORDER and line[len(BLOCK) :] not in out:
+            current = line[len(BLOCK) :]
             out[current] = []
         elif current is not None and MACRO_LINE.fullmatch(line):
             out[current].append(line)
         else:
-            raise NumbersEmitError(f"numbers.tex line {n} is not this layout's: {line!r}; rebuild it with the kit's "
-                                   "numbers_build.py, or delete it and run every make_numbers script")
+            raise NumbersEmitError(
+                f"numbers.tex line {n} is not this layout's: {line!r}; rebuild it with the kit's "
+                "numbers_build.py, or delete it and run every make_numbers script"
+            )
     return out
 
 
@@ -122,6 +130,8 @@ def layout(found: dict[str, list[str]]) -> str:
 
 
 def emit_numbers(entries) -> None:
+    """Hands the paper's numbers to numbers_build.py, or without the kit writes this script's block of numbers.tex.
+    Each entry is a dict with name, value, format and src."""
     out = os.environ.get("KIT_NUMBERS_OUT", "")
     if not isinstance(entries, (list, tuple)):
         raise NumbersEmitError("entries must be a list of dicts")
@@ -144,9 +154,12 @@ def emit_numbers(entries) -> None:
 
 
 def _project_param_path(here: Path):
+    """The project's param_path(), from analysis/params.py, the folder above `here`."""
     if not (here.parent / "params.py").is_file():
-        raise NumbersEmitError("no analysis/params.py: numbers.tex is the numbers_tex parameter it reads (research-kit's "
-                               "scaffold.py add-params writes it)")
+        raise NumbersEmitError(
+            "no analysis/params.py: numbers.tex is the numbers_tex parameter it reads (research-kit's "
+            "scaffold.py add-params writes it)"
+        )
     spec = importlib.util.spec_from_file_location("_kit_project_params", here.parent / "params.py")
     params = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(params)
@@ -167,14 +180,18 @@ def _write_alone(rows: list[tuple[str, str, str]]) -> None:
     _EMITTED.append(True)
     here = Path(__file__).resolve().parent
     if here.name != "numbers" or here.parent.name != "analysis":
-        raise NumbersEmitError("run make_numbers through numbers_build.py, or copy this emitter into the project "
-                               "with research-kit's scaffold.py add-numbers so it also runs on its own")
+        raise NumbersEmitError(
+            "run make_numbers through numbers_build.py, or copy this emitter into the project "
+            "with research-kit's scaffold.py add-numbers so it also runs on its own"
+        )
     root = here.parent.parent
     try:
         path = Path(_project_param_path(here)("numbers_tex"))
     except KeyError:
-        raise NumbersEmitError("no parameter numbers_tex in analysis/params.yml: it names the paper's numbers.tex "
-                               "(research-kit's scaffold.py add-numbers adds it)") from None
+        raise NumbersEmitError(
+            "no parameter numbers_tex in analysis/params.yml: it names the paper's numbers.tex "
+            "(research-kit's scaffold.py add-numbers adds it)"
+        ) from None
     lines, seen = [], set()
     for name, value, src in rows:
         if not NAME_RE.fullmatch(name):
@@ -187,15 +204,18 @@ def _write_alone(rows: list[tuple[str, str, str]]) -> None:
             raise NumbersEmitError(f"formatted value for \\{name} has unbalanced braces: {value}")
         where = (root / src).resolve()
         if Path(src).is_absolute() or root.resolve() not in where.parents or not where.is_file():
-            raise NumbersEmitError(f"source {src!r} for \\{name} is not a file inside the project, as a path from "
-                                   "its root")
+            raise NumbersEmitError(
+                f"source {src!r} for \\{name} is not a file inside the project, as a path from its root"
+            )
         lines.append(macro_line(name, signed(value)[1], src))
     found: dict[str, list[str]] = {}
     if path.exists():
         text = path.read_text(encoding="utf-8")
         if not text.startswith(HEADER + "\n"):
-            raise NumbersEmitError(f"{path} was written by an older research-kit: rebuild it once with the kit's "
-                                   "numbers_build.py, or delete it and run every make_numbers script")
+            raise NumbersEmitError(
+                f"{path} was written by an older research-kit: rebuild it once with the kit's "
+                "numbers_build.py, or delete it and run every make_numbers script"
+            )
         found = blocks(text)
     for script, other in found.items():
         clash = sorted(seen & set(MACRO_RE.findall("\n".join(other)))) if script != SCRIPT else []
@@ -214,5 +234,7 @@ def _write_alone(rows: list[tuple[str, str, str]]) -> None:
         raise
     print(f"numbers.tex: {len(lines)} macros from {SCRIPT}")
     if (root / ".claude" / "research.yml").is_file():  # literal: the kit's project marker
-        print("note: in a research-kit project, numbers_build.py also checks that each source is committed and "
-              "keeps the claims ledger; use it there")
+        print(
+            "note: in a research-kit project, numbers_build.py also checks that each source is committed and "
+            "keeps the claims ledger; use it there"
+        )

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_format  # noqa: E402
 import hook_rules  # noqa: E402
 import lint_numbers  # noqa: E402
 import codex_review  # noqa: E402
@@ -220,6 +221,10 @@ def build_context(cwd: Path, hook_input: dict, limits: dict, rules: str | None, 
             status.append(LIT_MISSING)
     except STEP_ERRORS as e:
         status.append(f"ERROR lit: {e}")
+    try:
+        status += code_format.status(project, list(cfg["languages"]))
+    except STEP_ERRORS as e:
+        status.append(f"ERROR formatting: {e}")
     paper = project / cfg["paper_dir"]
     with git_deadline(limits["git_budget_seconds"]) as budget:
         if hook_input.get("session_id"):

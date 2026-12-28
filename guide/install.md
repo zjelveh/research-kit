@@ -17,7 +17,7 @@ This page lists what the kit and lit need, how to set up lit, how to change a pr
 
 Without an OpenAlex key, OpenAlex gives a small daily budget shared by everyone on your network. The lookup stops when the budget runs out.
 
-The kit is tested on Linux. Windows is not supported.
+The kit is tested on Linux, where it needs glibc 2.28 or later. Windows is not supported.
 
 ## Install
 
@@ -32,7 +32,7 @@ The three install commands are on the [front page](../README.md#install-and-quic
 
 In Claude Code, run `/kit:new-project <name>`.
 
-1. The first time, it runs `kit setup`, which creates a small Python environment in `~/.local/share/research-kit`. This step needs uv.
+1. The first time, it runs `kit setup`, which creates a small Python environment, with the two code formatters, in `~/.local/share/research-kit`. This step needs uv.
 2. It asks which languages the paper uses and which folder the project goes in. To skip the folder question, set `projects_root` (see [Where new projects go](customizing.md#where-new-projects-go)).
 3. It creates the project and walks you through attaching the Overleaf clone.
 
@@ -62,6 +62,7 @@ Run these in the project, with `kit` as in [Running the commands](customizing.md
 | `kit scaffold.py install-hooks` | Reinstalls the commit hooks after the project folder moves, or when session start says a repo's merge hook is missing or out of date. It keeps the code gate off in a project without the kit's `analysis/params.yml`. |
 | `kit scaffold.py add-params` | Adds the parameter files and the code gate to an older project (see [Projects made before these files](code-and-parameters.md#projects-made-before-these-files)) |
 | `kit scaffold.py add-loader analysis/R` | Writes the loader for an R library folder (see [The library](code-and-parameters.md#the-library)) |
+| `kit scaffold.py add-format` | Turns on the [layout check](code-and-parameters.md#layout): writes and commits `air.toml` for R and `ruff.toml` for Python |
 
 ## Updating
 
@@ -73,6 +74,7 @@ claude plugin update lit@research-kit
 
 After an update:
 
+- An update that adds a package to the kit's environment, as 0.22.0 adds the formatters, needs `kit setup` once. It needs uv and the network.
 - A project made before the parameter files gets them, and the code gate, with `kit scaffold.py add-params`. Running it again refreshes the kit's readers. See [Code and parameters](code-and-parameters.md).
 - A paper attached before 0.5.0 needs nothing for the table check. Its first paper commit sets the table baseline from the last commit's count.
 

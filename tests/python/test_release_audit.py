@@ -306,6 +306,43 @@ def test_an_older_reader_is_named(tmp_path):
     assert found and found[0].startswith("analysis/params.py is an older kit copy") and "add-params" in found[0]
 
 
+SHIPPED = PLUGIN_ROOT.parent.parent / "tests" / "fixtures" / "shipped_readers"     # the readers kit 0.21 copied
+
+
+def test_a_reader_the_kit_shipped_before_its_copies_took_the_projects_layout_is_current(tmp_path):
+    code = {"analysis/params.py": (SHIPPED / "params.py").read_text(), "analysis/params.R": (SHIPPED / "params.R")
+            .read_text().replace("\n", "\r\n")}
+    assert lines(audit(project(tmp_path / "a", code=code))[0], release.READER) == []
+    code = {"analysis/params.py": (SHIPPED / "params.py").read_text() + "# an older version\n"}
+    found = lines(audit(project(tmp_path / "b", code=code))[0], release.READER)
+    assert found and found[0].startswith("analysis/params.py is an older kit copy")
+
+
+def test_a_reader_laid_out_by_the_projects_own_settings_is_current(tmp_path):
+    import code_format
+    if code_format.problem("python") or code_format.problem("r"):
+        pytest.skip("the kit's environment lacks a formatter")
+    p = project(tmp_path, code={".air.toml": "[format]\nindent-width = 4\n", "ruff.toml": "indent-width = 2\n"},
+                commit=False)
+    for rel in ("analysis/params.py", "analysis/params.R"):
+        kit = (PLUGIN_ROOT / "templates" / "params" / rel.split("/")[1]).read_text()
+        write(p / rel, code_format.as_copied(p, rel, kit))
+        assert (p / rel).read_text() != kit
+    init_repo(p)
+    init_repo(p / "paper")
+    assert lines(audit(p)[0], release.READER) == []
+
+
+def test_a_missing_formatter_is_named_instead_of_an_older_reader(tmp_path, monkeypatch):
+    import code_format
+    p = project(tmp_path, code={"ruff.toml": "indent-width = 2\n", "analysis/params.py":
+                                (PLUGIN_ROOT / "templates" / "params" / "params.py").read_text().replace("    ", "  ")})
+    monkeypatch.setattr(code_format, "executable", lambda lang: tmp_path / "none")
+    found = lines(audit(p)[0], release.READER)
+    assert len(found) == 1 and "older kit copy" not in found[0]
+    assert found[0].startswith("analysis/params.py: not compared with the kit's copy") and "run kit setup" in found[0]
+
+
 # --- 8. leaks -------------------------------------------------------------------------------------------------------
 def test_credentials_are_named_by_place_never_by_value_and_cant_be_cleared(tmp_path, capsys):
     notebook = json.dumps({"cells": [{"source": ["import bls\n", f'bls.set_api_key("{FAKE_KEY}")\n']}]}, indent=1)

@@ -76,10 +76,11 @@ In a kit project, the first time in a session that Claude is about to take one o
 | Typing a number into the paper | Takes the number from the numbers file (`/kit:numbers`) |
 | Citing a source with no copy in the library | Stores the source, or records why it can't (`/kit:lit`) |
 | Creating a code file | Runs `/kit:code` |
+| Writing code that breaks a [code rule](code-and-parameters.md#code-rules-for-new-code) | Changes the line, or gives the reason for an exception |
 | Changing a table's or a figure's code | Starts in `/kit:tables` or `/kit:figures`, where you choose the design |
 | Searching the web | Uses `/lit:search`, if the search is for sources |
 
-Claude then takes that step, and the action goes through when it tries again. Citations stop Claude once for each source without a copy. After the conversation is compacted or cleared, each stop can happen once more, because the summary may have dropped what Claude was told.
+Claude then takes that step, and the action goes through when it tries again. Citations stop Claude once for each source without a copy, and code rules once for each rule. After the conversation is compacted or cleared, each stop can happen once more, because the summary may have dropped what Claude was told.
 
 When Claude downloads a PDF or a web page with `curl` or `wget`, the kit tells it to store the file.
 

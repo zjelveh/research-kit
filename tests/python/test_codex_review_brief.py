@@ -156,3 +156,48 @@ def test_outside_a_kit_project_the_project_claude_file_stays_in_the_context(tmp_
     text = brief(p)
     context = text.split("Project context, to read where it bears on the change:\n", 1)[1].split("\n\n", 1)[0]
     assert context == f"- `{p.resolve() / 'CLAUDE.md'}`"
+
+
+# -- code rules spec §7.3: names and comments, and the exceptions a change adds ---------------------------------------
+
+def test_the_brief_asks_for_names_and_comments_against_the_review_only_rules(tmp_path):
+    import code_rules
+    p = code_project(tmp_path)
+    body = section(brief(p), "Names and comments")
+    assert f"`{PLUGIN_ROOT / 'scripts' / 'code_rules.yml'}`" in body and "category `rule`" in body
+    for text in code_rules.review_rules():
+        assert f"- {text}\n" in body
+    assert "Short forms a name may use: `se`, `sd`, `ci`," in body and "`k` (the kit's). The project adds none." in body
+    cfg = p / ".claude" / "research.yml"
+    cfg.write_text(cfg.read_text() + "code:\n  short_forms: [scm, loo]\n")
+    assert "`k` (the kit's), and `scm`, `loo` (the project's)." in section(brief(p), "Names and comments")
+
+
+def test_outside_a_kit_project_the_names_and_comments_rules_dont_apply(tmp_path):
+    p = code_project(tmp_path)
+    (p / ".claude" / "research.yml").unlink()
+    body = section(brief(p), "Names and comments")
+    assert "- none: this repo isn't a research-kit project" in body and "`se`" not in body
+
+
+def test_a_python_file_that_does_not_parse_is_named_in_the_exceptions(tmp_path):
+    p = code_project(tmp_path)
+    write(p / "analysis" / "b.py", "y = (0  # allowed: kept\n")
+    git(p, "add", "-A")
+    git(p, "commit", "-q", "-m", "half made")
+    body = section(brief(p), "Names and comments")
+    assert "- `analysis/b.py`: Python that doesn't parse, so its exceptions aren't listed" in body
+    assert "kept" not in body
+
+
+def test_the_brief_lists_each_exception_the_change_adds(tmp_path):
+    p = code_project(tmp_path)
+    assert "The change adds these exceptions" in brief(p) and section(brief(p), "Names and comments").rstrip().endswith(
+        "- none")
+    write(p / "analysis" / "a.R", 'x <- 4  # literal: the seed of record\ns <- "# allowed: in a string"\n')
+    write(p / "analysis" / "b.py", "# print(y)  # allowed: shows the call\ny = 0\n")
+    git(p, "add", "-A")
+    git(p, "commit", "-q", "-m", "escapes")
+    body = section(brief(p), "Names and comments")
+    assert "- `analysis/a.R:1`: `# literal: the seed of record`" in body
+    assert "- `analysis/b.py:1`: `# allowed: shows the call`" in body and "in a string" not in body

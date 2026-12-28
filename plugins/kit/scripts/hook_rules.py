@@ -40,6 +40,9 @@ NUMBERS = ("This adds a typed number to the paper ({found}). Paper numbers come 
            "the commit check may refuse a typed one.")
 CODE = ("New code file: run /kit:code first (reuse the project's library, thin drivers, typed values in the parameters "
         "file, the near-copy check), then write it again.")
+CODE_RULES = ("This change breaks the kit's code rules (/kit:code, \"Comments and names\"):\n{found}\nIf it is a real "
+              "exception, end the line with `# allowed: <reason>` (`# literal: <reason>` for a settings word) and make "
+              "the change again.")
 COPY = ("No stored copy of {key}: store the source with /kit:lit (sources.py add), or record why it can't be stored "
         "(sources.py none), then make the change again.")
 DOWNLOAD = "You downloaded {path}. Store it now with /kit:lit (sources.py add), so the project keeps a copy."
@@ -559,6 +562,42 @@ def new_code(a: Action) -> list:
     return ["code"]
 
 
+def code_rules_broken(a: Action) -> list:
+    """Rule 9 (code rules spec §7.1): an edit of an R or Python file the commit check reads that adds a line one of the
+    six code rules refuses. The file after the edit is compared with the file before it, with the commit check's own
+    functions (code_rules.py, which reads no parameter file and no pipeline). An edit that leaves Python unparsable,
+    or R with a string that never closes or brackets that don't pair up, gives nothing: it is often half made."""
+    if a.rel is None or a.texts is None or a.path.suffix not in (".py", ".R", ".r") or set_aside(a.rel):
+        return []
+    from code_scan import in_scope
+    if not in_scope(a.rel, a.config):
+        return []
+    import code_rules
+    before, after = a.texts
+    src = code_rules.read(a.rel, after, quick=quick_question(a))
+    if src is None or not (src.python or code_rules.r_complete(src)):
+        return []
+    return code_rules.findings(src, code_rules.added_lines(before, after), [before] if a.path.is_file() else [],
+                               code_rules.Gone(), code_rules.lists(a.config))
+
+
+def quick_question(a: Action) -> bool:
+    """Whether the changed file is a quick question's script (the code map's explore class), whose header lines rules
+    1 and 2 leave alone. When a library folder is missing, the library counts as empty, so the edit isn't refused."""
+    from code_scan import classify, library_folders
+    from kitlib import KitError
+    try:
+        library = library_folders(a.project, a.config)
+    except KitError:
+        library = []
+    return classify(a.rel, library) == "explore"
+
+
+def code_rules_reason(found: list) -> str:
+    import code_rules
+    return CODE_RULES.format(found="\n".join(f"- line {f.line}: {code_rules.label(f.kind)}: {f.text}" for f in found))
+
+
 def bib_keys(text: str) -> set[str]:
     """The entry keys of a .bib text, as check_bib reads them."""
     from check_bib import ENTRY_RE, NON_ENTRIES
@@ -872,6 +911,7 @@ RULES = [
     Rule("paper prose", FILE_TOOLS, True, prose, lambda found: PROSE, lambda f: "prose"),
     Rule("typed numbers", FILE_TOOLS, True, typed_numbers, numbers_reason, lambda f: "numbers"),
     Rule("new code file", frozenset({"Write"}), True, new_code, lambda found: CODE, lambda f: "code"),
+    Rule("code rules", FILE_TOOLS, True, code_rules_broken, code_rules_reason, lambda f: f"code:{f.kind}"),
     Rule("citation", FILE_TOOLS, True, citations, lambda found: COPY.format(key=", ".join(found)),
          lambda f: f"cite:{f}"),
     Rule("web search", frozenset({"WebSearch", "Skill"}), True, search, lambda found: SEARCH, lambda f: "search"),

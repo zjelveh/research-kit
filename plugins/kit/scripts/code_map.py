@@ -442,7 +442,8 @@ def report(m: dict, mode: str = "map", only: set[str] | None = None, typed: list
         out += [f"{f}: {', '.join(names)}" for f, names in sorted(m["outside"].items())]
     keep = (lambda fs: True) if only is None else (lambda fs: bool(only & set(fs)))  # noqa: E731
     if typed is not None:
-        out += ["", "## Code check (lint_code.py: typed numbers, dates and paths; functions in pipeline scripts)"]
+        out += ["", "## Code check (lint_code.py: typed numbers, dates and paths; functions in pipeline scripts; the code "
+                    "rules)"]
         out += typed or ["none"]
     out += ["", "## Repeats"]
     out += [f"{name} defined in {', '.join(fs)}" for name, fs in m["name_repeats"] if keep(fs)]

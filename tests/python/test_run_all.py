@@ -20,7 +20,7 @@ def test_new_writes_the_run_all_in_the_first_language(tmp_path):
     text = (p / "analysis" / "run_all.R").read_text()
     assert text.startswith("# research-kit: the run-all script")
     assert f'run("{MAKE_R}")' in text and MAKE_PY not in text
-    assert 'if (file.exists("analysis/check_inputs.R")) run("analysis/check_inputs.R")' in text
+    assert 'if (file.exists("analysis/check_inputs.R")) {\n  run("analysis/check_inputs.R")\n}' in text
     tracked = subprocess.run(["git", "-C", str(p), "ls-files", "analysis/run_all.R"], capture_output=True, text=True)
     assert tracked.stdout.strip() == "analysis/run_all.R"
     assert not (p / "analysis" / "run_all.py").exists()

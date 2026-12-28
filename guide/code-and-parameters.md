@@ -9,7 +9,7 @@ Use `/kit:code` when you write or change analysis code, or when a commit is bloc
 - Before writing code, Claude reads the project's code map: the library's functions and the parameters.
 - Definitions go in the project's library. Every number, date and path goes in the parameter files.
 - A quick question gets a short, dated script in `analysis/explore/` that calls the library. Claude doesn't write a fresh copy of the loading and sample logic.
-- A pre-commit check, the [code gate](#the-code-gate), blocks typed values and functions in pipeline scripts.
+- A pre-commit check, the [code gate](#the-code-gate), blocks typed values, functions in pipeline scripts, and code that breaks the [code rules](#code-rules-for-new-code).
 
 ## The library
 
@@ -113,6 +113,38 @@ The code repo's pre-commit hook flags these, on the lines a commit adds or chang
 
 - Tests, archived code (`archive/`, `_archive/`, `legacy/` and `retired/` folders, and the top-level `docs/` and `notes/` folders), `renv/`, `.venv/`, hidden folders and the paper clone are exempt from the other checks.
 - `kit lint_code.py --project . --all` counts a project's existing findings by file.
+
+### Code rules for new code
+
+The same commit hook checks six rules on new and changed lines:
+
+| Rule | What it refuses | What may stay |
+|---|---|---|
+| Comment history | A date such as 2026-12-19, an approval, a review round, a numbered plan step or "previously" in a comment | A year in a citation, a date after "accessed", a date with its month name (January 1, 2016), a decision number such as `D-125` |
+| Commented-out code | A comment that is code | |
+| Version suffix | A new name that ends in `_v2`, `_new`, `_old`, `_tmp`, `_final`, `_fixed` or `_bak` | A question such as `is_new` |
+| Settings word | A unit of time that sets a calculation, such as `to_period("Q")` in Python or `floor_date(d, "month")` in R, and text such as `"60 days"` | The same text as a label |
+| Missing description | A new script with no opening comment lines, or a new function with no comment above it and no docstring | `main()` |
+| Nesting | A line more than five levels deep | |
+
+- History goes in the commit message, and a unit of time goes in the parameter file.
+- A real exception ends its line with `# allowed: <reason>`, or `# literal: <reason>` for a settings word. `/kit:review` lists each new one with its reason.
+- `/kit:review` also checks what the hook can't, such as whether a comment says why the code is as it is, and whether a function's name is a verb.
+- A project adds its own lists in `.claude/research.yml`:
+
+```yaml
+code:
+  short_forms: [gdp, hh]         # abbreviations a name may use
+  fixed_names: [score_final]     # names used outside the code, such as a saved file's columns
+  settings_words: [semester]     # more units of time
+```
+
+### Layout
+
+`kit format <file>` lays out R files with [Air](https://posit-dev.github.io/air/) and Python files with [ruff](https://docs.astral.sh/ruff/), at 120 characters a line.
+
+- The layout check is on in a project that has `air.toml` or `ruff.toml`. New projects have them. In an older project, `kit scaffold.py add-format` writes and commits them, and formats no file.
+- Where the check is on, a commit is refused when a new file, or a file that was formatted before, isn't in the formatter's layout. Old files that were never formatted aren't checked.
 
 ## Data the paper starts from
 

@@ -5,17 +5,25 @@ The project owns this file: a new driver goes into STEPS, in order. Attach the p
 (scaffold.py attach-paper): the numbers scripts write into paper/, and attach-paper won't use a paper/ that exists.
 Run from the project root, in the project's environment: uv run --locked python analysis/run_all.py
 """
+
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-ENV = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "R_PROFILE_USER")}   # as numbers_build does
+ENV = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "R_PROFILE_USER")}  # as numbers_build does
 
 
 def run(script: str) -> None:
-    cmd = [sys.executable, script] if script.endswith(".py") else \
-        ["bash", script] if script.endswith(".sh") else ["Rscript", script]
+    """Runs one script, Python, R or shell, given as a path from the project root, in a process of its own. A failure
+    stops the whole run."""
+    cmd = (
+        [sys.executable, script]
+        if script.endswith(".py")
+        else ["bash", script]
+        if script.endswith(".sh")
+        else ["Rscript", script]
+    )
     print(f"run_all: {script}", file=sys.stderr, flush=True)
     status = subprocess.run(cmd, env=ENV).returncode
     if status != 0:

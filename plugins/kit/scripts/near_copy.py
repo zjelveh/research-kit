@@ -31,6 +31,7 @@ class Body:
     line: int
     tokens: list[str] = field(repr=False)
     distinct: str = ""                    # the reason after `# distinct:` on the definition line, if any
+    end: int = 0                          # the definition's last line
 
 
 def at_level(ratio: float, size: int, levels=BLOCK) -> bool:
@@ -112,7 +113,8 @@ def _py_body(rel: str, fn, qual: str, lines: list[str]) -> Body | None:
             v.visit(s)
     except RecursionError:                # nested too deeply to walk (hundreds of elif branches): not compared
         return None
-    return Body(qual, rel, fn.lineno, v.out, _distinct(lines[fn.lineno - 1] if fn.lineno <= len(lines) else ""))
+    return Body(qual, rel, fn.lineno, v.out, _distinct(lines[fn.lineno - 1] if fn.lineno <= len(lines) else ""),
+                fn.end_lineno or fn.lineno)
 
 
 def python_bodies(rel: str, text: str) -> list[Body]:
@@ -155,8 +157,9 @@ R_CONTINUES = {"|>", "+", "-", "*", "/", "^", "&", "|", "&&", "||", "<-", "<<-",
                ">", "<=", ">=", "~", ",", "!", "$", "@", ":", "::", ":::"}
 
 
-def _r_tokens(text: str) -> list[tuple[str, str, int]]:
-    """(kind, text, line) for each token, comments and spaces left out; kind is nl, str, num, id or op."""
+def _r_tokens(text: str, comments: bool = False) -> list[tuple[str, str, int]]:
+    """(kind, text, line) for each token, spaces left out, and comments too unless asked for; kind is nl, str, num, id,
+    op or comment."""
     out, i, line = [], 0, 1
     while i < len(text):
         m = R_TOKEN.match(text, i)
@@ -166,7 +169,7 @@ def _r_tokens(text: str) -> list[tuple[str, str, int]]:
             i += 1
             continue
         kind = {"raw": "str", "name": "id"}.get(m.lastgroup, m.lastgroup)
-        if kind not in ("ws", "comment"):
+        if kind != "ws" and (comments or kind != "comment"):
             out.append((kind, m.group(), line))
         line += m.group().count("\n")
         i = m.end()
@@ -187,6 +190,15 @@ def _close(toks: list, i: int) -> int:
     return len(toks) - 1
 
 
+def _continues(toks: list, b: int, j: int) -> bool:
+    """Whether the expression that starts at b goes on past the line break at j: its last token before the break,
+    past blank and comment lines as R's parser reads them, is an operator that needs a right side."""
+    k = j - 1
+    while k >= b and toks[k][0] in ("nl", "comment"):
+        k -= 1
+    return k >= b and toks[k][0] == "op" and (toks[k][1] in R_CONTINUES or toks[k][1].startswith("%"))
+
+
 def _expression_end(toks: list, b: int) -> int:
     """The last token of the expression that starts at b: its line, and the lines after one that ends in an
     operator or inside brackets; a `;` at the top ends it."""
@@ -197,13 +209,13 @@ def _expression_end(toks: list, b: int) -> int:
             depth += 1
         elif kind == "op" and t in CLOSE:
             depth -= 1
-        elif depth <= 0 and ((kind == "op" and t == ";") or
-                             (kind == "nl" and not (j > b and toks[j - 1][0] == "op" and
-                                                    (toks[j - 1][1] in R_CONTINUES or
-                                                     toks[j - 1][1].startswith("%"))))):
+        elif depth <= 0 and ((kind == "op" and t == ";") or (kind == "nl" and not _continues(toks, b, j))):
             break
         j += 1
-    return j - 1
+    k = j - 1
+    while k > b and toks[k][0] in ("nl", "comment"):           # the blank lines of a statement left unfinished
+        k -= 1
+    return k
 
 
 def _r_locals(formals: list, body: list) -> set[str]:
@@ -282,9 +294,11 @@ def r_bodies(rel: str, text: str) -> list[Body]:
                 formals = [x for x in toks[j + 2:end_formals] if x[0] != "nl"]
                 body = [x for x in toks[b:end + 1] if x[0] != "nl"]
                 local = _r_locals(formals, body)
+                last = toks[min(end, len(toks) - 1)]
                 out.append(Body(t.strip("`"), rel, line,
                                 _r_sequence(formals, local) + ["|"] + _r_sequence(body, local),
-                                _distinct(lines[line - 1] if line <= len(lines) else "")))
+                                _distinct(lines[line - 1] if line <= len(lines) else ""),
+                                last[2] + last[1].count("\n")))
                 i = end + 1
                 continue
         i += 1

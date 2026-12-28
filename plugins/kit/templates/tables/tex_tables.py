@@ -13,6 +13,7 @@ plain text shared with figures (label_<key> in analysis/params.yml; texlabel_<ke
 
 Standard library only, so the paper's replication code needs nothing else to run it.
 """
+
 from __future__ import annotations
 
 import dataclasses
@@ -23,23 +24,51 @@ from pathlib import Path
 
 # The paper's table settings, entries of analysis/params.yml; the style's fields drop the table_ prefix.
 TABLE_SETTINGS = (
-    "table_star_thresholds", "table_star_markers", "table_decimals", "table_thousands", "table_se_brackets",
-    "table_interval_brackets", "table_interval_sep", "table_p_decimals", "table_p_floor", "table_p_leading_zero",
-    "table_missing", "table_size", "table_placement", "table_caption_period", "table_notes_lead",
-    "table_notes_size", "table_notes_width", "table_notes_skip", "table_tabcolsep", "table_arraystretch",
+    "table_star_thresholds",
+    "table_star_markers",
+    "table_decimals",
+    "table_thousands",
+    "table_se_brackets",
+    "table_interval_brackets",
+    "table_interval_sep",
+    "table_p_decimals",
+    "table_p_floor",
+    "table_p_leading_zero",
+    "table_missing",
+    "table_size",
+    "table_placement",
+    "table_caption_period",
+    "table_notes_lead",
+    "table_notes_size",
+    "table_notes_width",
+    "table_notes_skip",
+    "table_tabcolsep",
+    "table_arraystretch",
 )
-MARKERS = ("*", "**", "***", "\\dagger", "\\ddagger")   # the symbols the paper's table check reads
+MARKERS = ("*", "**", "***", "\\dagger", "\\ddagger")  # the symbols the paper's table check reads
 MAX_DECIMALS = 6  # literal: the widest a number, p-value or threshold is printed
 GROUP = 3  # literal: digits between thousands separators
 MINUS = "$-$"
-_WORDS = ("thousands", "interval_sep", "missing", "size", "placement", "notes_lead", "notes_size", "notes_width",
-          "notes_skip", "tabcolsep", "arraystretch")
+_WORDS = (
+    "thousands",
+    "interval_sep",
+    "missing",
+    "size",
+    "placement",
+    "notes_lead",
+    "notes_size",
+    "notes_width",
+    "notes_skip",
+    "tabcolsep",
+    "arraystretch",
+)
 _PAIRS = ("se_brackets", "interval_brackets")
 
 
 @dataclasses.dataclass(frozen=True)
 class TableStyle:
     """The paper's table style: one field per table_* setting, named without the prefix."""
+
     star_thresholds: tuple
     star_markers: tuple
     decimals: int
@@ -70,8 +99,7 @@ def table_style(param, **overrides):
     fields = {name.removeprefix("table_"): name for name in TABLE_SETTINGS}
     unknown = sorted(set(overrides) - set(fields))
     if unknown:
-        raise TypeError(f"table_style: no setting named {', '.join(unknown)}; the settings are "
-                        f"{', '.join(fields)}")
+        raise TypeError(f"table_style: no setting named {', '.join(unknown)}; the settings are {', '.join(fields)}")
     values = {}
     for field, name in fields.items():
         if field in overrides:
@@ -80,14 +108,19 @@ def table_style(param, **overrides):
         try:
             values[field] = param(name)
         except (KeyError, LookupError):
-            raise KeyError(f"no parameter {name} in analysis/params.yml: the table writer needs every table_* "
-                           "setting (research-kit's scaffold.py add-tables adds missing ones)") from None
+            raise KeyError(
+                f"no parameter {name} in analysis/params.yml: the table writer needs every table_* "
+                "setting (research-kit's scaffold.py add-tables adds missing ones)"
+            ) from None
     return _checked(values)
 
 
 def _checked(v):
+    """The style's fields, checked and in their final types; a wrong setting raises an error naming it."""
+
     def bad(field, why):
         raise ValueError(f"table_style: table_{field}: {why}")
+
     thresholds = [] if v["star_thresholds"] is None else list(_items(v["star_thresholds"]))
     markers = [] if v["star_markers"] is None else list(_items(v["star_markers"]))
     if len(thresholds) != len(markers):
@@ -129,10 +162,12 @@ def _checked(v):
 
 
 def _items(value):
+    """A setting that may be one value or a list, as a list."""
     return value if isinstance(value, (list, tuple)) else [value]
 
 
 def _decimals(d, what="decimals"):
+    """A count of decimals as a whole number from 0 to MAX_DECIMALS; `what` names it in an error."""
     if isinstance(d, bool) or not isinstance(d, (int, float)) or d != int(d) or not 0 <= d <= MAX_DECIMALS:
         raise ValueError(f"{what}: {d!r} is not a whole number from 0 to {MAX_DECIMALS}")
     return int(d)
@@ -152,6 +187,7 @@ def _missing(x):
 
 
 def _probability(p):
+    """A p-value as a float from 0 to 1; anything else raises an error."""
     v = _number(p, "p")
     if not 0 <= v <= 1:
         raise ValueError(f"p: {v!r} is not a p-value (between 0 and 1)")
@@ -159,6 +195,7 @@ def _probability(p):
 
 
 def _number(x, what="x"):
+    """x as a float; text, a sequence or an infinite value raises an error naming the argument `what`."""
     if isinstance(x, (str, bytes, bool)) or hasattr(x, "__len__"):
         raise TypeError(f"{what}: {x!r} is not one number (the table writer takes one value at a time)")
     v = float(x)
@@ -167,11 +204,13 @@ def _number(x, what="x"):
     return v
 
 
-def _fixed(v, d):
+def _fixed(v, d):  # allowed: fixed-point notation, not a version
+    """v in fixed-point notation with d decimals."""
     return "%.*f" % (d, v)
 
 
 def _zero(text):
+    """Whether a number as printed shows no digit but zero, so it takes no sign."""
     return not any(c in "123456789" for c in text)
 
 
@@ -185,13 +224,16 @@ def _exact(t):
 
 
 def _group(digits, sep):
+    """The digits of a whole number with sep between groups of three, counted from the right."""
     if not sep or len(digits) <= GROUP:
         return digits
     head = len(digits) % GROUP or GROUP
-    return sep.join([digits[:head]] + [digits[i:i + GROUP] for i in range(head, len(digits), GROUP)])
+    return sep.join([digits[:head]] + [digits[i : i + GROUP] for i in range(head, len(digits), GROUP)])
 
 
 def _signed(v, d, style, plus=False, prefix="", suffix=""):
+    """A number with d decimals as LaTeX: a real minus, a plus when asked, no sign when it prints as zero, and the
+    style's thousands separator."""
     body = _fixed(abs(v), d)
     sign = "" if _zero(body) else MINUS if v < 0 else "+" if plus else ""
     whole, dot, frac = body.partition(".")
@@ -199,6 +241,7 @@ def _signed(v, d, style, plus=False, prefix="", suffix=""):
 
 
 def _lead(text, style):
+    """A p-value's text without its leading zero when the style drops it."""
     return text[1:] if not style.p_leading_zero and text.startswith("0.") else text
 
 
@@ -250,6 +293,7 @@ def p_cell(p, style):
 
 
 def _crosses(v, d, style):
+    """Whether rounding v to d decimals moves it across a star threshold, which would misstate its stars."""
     shown = float(_fixed(v, d))
     return any((shown < t) != (v < t) for t in style.star_thresholds)
 
@@ -278,9 +322,21 @@ def interval_cell(lo, hi, style, decimals=None):
 
 # Plain text's characters that LaTeX reads as markup, and what prints them; one pass over the text, so a
 # replacement is never escaped again.
-_TEX_TEXT = {"\\": "\\textbackslash{}", "~": "\\textasciitilde{}", "^": "\\textasciicircum{}",
-             "<": "\\textless{}", ">": "\\textgreater{}", "|": "\\textbar{}", "&": "\\&", "%": "\\%", "$": "\\$",
-             "#": "\\#", "_": "\\_", "{": "\\{", "}": "\\}"}
+_TEX_TEXT = {
+    "\\": "\\textbackslash{}",
+    "~": "\\textasciitilde{}",
+    "^": "\\textasciicircum{}",
+    "<": "\\textless{}",
+    ">": "\\textgreater{}",
+    "|": "\\textbar{}",
+    "&": "\\&",
+    "%": "\\%",
+    "$": "\\$",
+    "#": "\\#",
+    "_": "\\_",
+    "{": "\\{",
+    "}": "\\}",
+}
 _KEY_CHARS = frozenset(string.ascii_lowercase + string.digits + "_")
 
 
@@ -297,8 +353,9 @@ def label_key(name):
     if not isinstance(name, str) or not name:
         raise TypeError(f"label_key: {name!r} is not a variable name")
     if not name.isascii():
-        raise ValueError(f"label_key: {name!r} has a character outside ASCII; read its label by the "
-                         "parameter's full name instead")
+        raise ValueError(
+            f"label_key: {name!r} has a character outside ASCII; read its label by the parameter's full name instead"
+        )
     return "".join(c if c in _KEY_CHARS else "_" for c in name.lower())
 
 
@@ -311,14 +368,16 @@ def table_label(name, param):
         value = param(which)
     except KeyError:
         which = None
-    if which is None:                       # outside the except block, so a missing label's error stands alone
+    if which is None:  # outside the except block, so a missing label's error stands alone
         which = "label_" + key
         value = param(which)
         if isinstance(value, str):
             return tex_text(value)
     if not isinstance(value, str):
-        raise TypeError(f"table_label: {which} is {value!r}, not one piece of text; write it as one quoted string "
-                        "in analysis/params.yml")
+        raise TypeError(
+            f"table_label: {which} is {value!r}, not one piece of text; write it as one quoted string "
+            "in analysis/params.yml"
+        )
     return value
 
 
@@ -351,8 +410,7 @@ def tex_table(colspec, rows, style, caption=None, label=None, notes=None, landsc
     if not all(isinstance(r, str) for r in rows):
         raise TypeError("tex_table: rows are strings")
     if caption is None and (label is not None or landscape):
-        raise ValueError("tex_table: a label or landscape needs a caption; without one the manuscript holds "
-                         "the float")
+        raise ValueError("tex_table: a label or landscape needs a caption; without one the manuscript holds the float")
     if caption is not None and style.caption_period and not caption.rstrip().endswith("."):
         raise ValueError(f"tex_table: the paper's captions end with a period: {caption!r}")
     body = ["\\begingroup"]
@@ -367,10 +425,12 @@ def tex_table(colspec, rows, style, caption=None, label=None, notes=None, landsc
     text = " ".join(t for t in ((notes or "").strip(), star_legend(style) if marked else "") if t)
     if text:
         size = "\\" + style.notes_size if style.notes_size else ""
-        body += ["\\par\\vspace{" + style.notes_skip + "}",
-                 "\\begin{minipage}{" + style.notes_width + "}" + size,
-                 " ".join(t for t in (style.notes_lead, text) if t),
-                 "\\end{minipage}"]
+        body += [
+            "\\par\\vspace{" + style.notes_skip + "}",
+            "\\begin{minipage}{" + style.notes_width + "}" + size,
+            " ".join(t for t in (style.notes_lead, text) if t),
+            "\\end{minipage}",
+        ]
     body.append("\\endgroup")
     if caption is None:
         return "\n".join(body) + "\n"
@@ -390,8 +450,11 @@ def write_tex(text, path, made_by=None):
     if not isinstance(text, str):
         raise TypeError("write_tex: text is one string, as tex_table() returns")
     who = _running_script() if made_by is None else made_by
-    first = "% Generated by " + who + "; edit the code that writes it, not this file." if who else \
-        "% Generated; edit the code that writes it, not this file."
+    first = (
+        "% Generated by " + who + "; edit the code that writes it, not this file."
+        if who
+        else "% Generated; edit the code that writes it, not this file."
+    )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -400,5 +463,6 @@ def write_tex(text, path, made_by=None):
 
 
 def _running_script():
+    """The file name of the script that is running, which a table's file names as its maker; empty when unknown."""
     arg = sys.argv[0] if sys.argv else ""
     return "" if arg in ("", "-c", "-") else Path(arg).name

@@ -3,7 +3,11 @@
 (`add-language`, which also sets up the missing environment of a language research.yml already lists; `add-package`),
 add the parameter files (`add-params`), an R loader (`add-loader`) or the table
 writer (`add-tables`, in tables_add.py), the numbers emitter (`add-numbers`, in numbers_add.py), start a talk (`new-talk`) and rewrite a project's git hooks
-(`install-hooks`). Specs: kit design §5.7, §5.8; languages and packages §3; code §6; table writer."""
+(`install-hooks`), and turn the formatting check on (`add-format`). Specs: kit design §5.7, §5.8; languages and
+packages §3; code §6; table writer; code rules §4.
+
+Where a project has turned the formatting check on for a language, every R or Python file these commands copy is laid
+out by the project's settings before their commit (code_format.as_copied), so the copy passes the check."""
 from __future__ import annotations
 
 import argparse
@@ -22,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib import (CONFIG_REL, LANGUAGES, PLUGIN_ROOT, KitError, find_project, git, load_config,  # noqa: E402
                     package_name_problem, paper_folders, personal_config, personal_dir, stable_kit)
 from code_scan import library_folders  # noqa: E402
+import code_format  # noqa: E402
 import lint_numbers  # noqa: E402
 import kit_params  # noqa: E402
 import lint_tables  # noqa: E402
@@ -45,8 +50,9 @@ def render(text: str, values: dict[str, str]) -> str:
     return text
 
 
-def copy_tree(src: Path, dst: Path, values: dict[str, str], keep: bool = False) -> None:
-    """Copy a template folder, filling in values; with keep, a file that exists is left as it is."""
+def copy_tree(src: Path, dst: Path, values: dict[str, str], keep: bool = False, project: Path | None = None) -> None:
+    """Copy a template folder, filling in values; with keep, a file that exists is left as it is. Given the project
+    the folder is in, its R and Python files are laid out by the project's settings where the check is on."""
     for path in sorted(src.rglob("*")):
         out = dst / render(str(path.relative_to(src)), values)
         if path.is_dir():
@@ -55,7 +61,34 @@ def copy_tree(src: Path, dst: Path, values: dict[str, str], keep: bool = False) 
         if keep and out.exists():
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(render(path.read_text(encoding="utf-8"), values), encoding="utf-8")
+        text = render(path.read_text(encoding="utf-8"), values)
+        if project is not None:
+            text = code_format.as_copied(project, out.relative_to(project).as_posix(), text)
+        out.write_text(text, encoding="utf-8")
+
+
+def copy_code(src: Path, project: Path, rel: str) -> None:
+    """Copy one of the kit's files into the project at rel, laid out by the project's settings where the formatting
+    check is on, and byte for byte elsewhere."""
+    (project / rel).write_bytes(code_format.as_copied(project, rel, src.read_bytes().decode("utf-8")).encode("utf-8"))
+
+
+def require_formatters(project: Path, langs) -> None:
+    """Refuse, before anything changes, when a copy in one of these languages needs a formatter the kit's environment
+    can't run: where the project has turned the check on for it."""
+    for lang in dict.fromkeys(langs):
+        if lang is not None and code_format.has_settings(project, lang):
+            code_format.need(lang)
+
+
+def write_settings(project: Path, lang: str) -> str | None:
+    """Write the formatter's settings for a language at the project's top folder, which turns the formatting check on
+    for it, unless the project has settings of its own (code rules spec §4); the path written, or None."""
+    if code_format.has_settings(project, lang):
+        return None
+    tool = code_format.TOOLS[lang]
+    (project / tool.written).write_text(tool.text, encoding="utf-8")
+    return tool.written
 
 
 def hooks_dir(repo: Path) -> Path:
@@ -134,7 +167,7 @@ def write_emitter(project: Path, lang: str) -> str | None:
     if (project / rel).exists():
         return None
     (project / rel).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(Path(__file__).resolve().parent / Path(rel).name, project / rel)
+    copy_code(Path(__file__).resolve().parent / Path(rel).name, project, rel)
     return rel
 
 
@@ -159,8 +192,10 @@ def write_reader(project: Path, lang: str) -> str | None:
                   "scaffold.py add-params")
         return None
     (project / rel).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(TEMPLATES / "params" / Path(rel).name, project / rel)
+    copy_code(TEMPLATES / "params" / Path(rel).name, project, rel)
     return rel
+
+
 UNSTAGED = {".venv"}  # created but ignored by git
 UV_ENV = {"UV_PYTHON_DOWNLOADS": "never", "UV_LINK_MODE": "copy"}
 R_PKG_RULE = ('- After changing `pkg/r/`, run `renv::install("./pkg/r")` and `renv::snapshot()` '
@@ -342,7 +377,7 @@ def write_run_all(target: Path, langs: list[str]) -> None:
     numbers = "\n".join(f'run("{SCRIPTS_OF[lang]}")' for lang in ("r", "python") if lang in langs)
     rel = RUN_ALL[langs[0]]
     text = render((TEMPLATES / "run_all" / Path(rel).name).read_text(encoding="utf-8"), {"NUMBERS": numbers})
-    (target / rel).write_text(text, encoding="utf-8")
+    (target / rel).write_text(code_format.as_copied(target, rel, text), encoding="utf-8")
 
 
 def cmd_new(name: str, root: Path, langs: list[str], packages: dict[str, str | None] | None = None) -> Path:
@@ -372,6 +407,8 @@ def cmd_new(name: str, root: Path, langs: list[str], packages: dict[str, str | N
         raise KitError(f"uv is not on the PATH; {INSTALL_HINTS['uv']} and rerun")
     if "r" in langs:
         require_renv(root)
+    for lang in langs:                    # the new project's formatting check is on from its first commit
+        code_format.need(lang)
     values = base_values(name) | {"LANGUAGES": flow_languages(langs), "PACKAGES": flow_packages(names)}
     try:
         target.mkdir()
@@ -381,13 +418,15 @@ def cmd_new(name: str, root: Path, langs: list[str], packages: dict[str, str | N
         copy_tree(TEMPLATES / "project", target, values)
         (target / "notes" / "lit" / "pdfs").mkdir()  # ignored by git, so not in the template tree
         for lang in langs:
-            copy_tree(TEMPLATES / "lang" / lang, target, values)
+            write_settings(target, lang)
+        for lang in langs:
+            copy_tree(TEMPLATES / "lang" / lang, target, values, project=target)
             write_reader(target, lang)
             write_emitter(target, lang)
         add_numbers_param(target)
         write_run_all(target, langs)
         for lang, pkg in names.items():
-            copy_tree(TEMPLATES / "pkg" / lang, target / "pkg" / lang, values | pkg_values(lang, pkg))
+            copy_tree(TEMPLATES / "pkg" / lang, target / "pkg" / lang, values | pkg_values(lang, pkg), project=target)
         if "r" in names:
             add_rule(target, R_PKG_RULE)
         git(target, "init", "-q", "-b", "main")
@@ -553,6 +592,11 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
         created.append(check)
     if (need_lang or repair) and not (project / READERS[lang]).exists():
         created.append(READERS[lang])
+    settings = code_format.TOOLS[lang].written if need_lang and not code_format.has_settings(project, lang) else None
+    if settings:                                   # a new language's formatting check is on from this commit
+        created.append(settings)
+    if settings or code_format.has_settings(project, lang):
+        code_format.need(lang)
     pkg = package_name(lang, project.name, override, "--name NAME") if package else None
     require_flow_config(project)
     if lang == "python":
@@ -568,24 +612,26 @@ def _add(project: Path, lang: str, override: str | None, package: bool) -> None:
     values = base_values(project.name)
     orig = git(project, "rev-parse", "HEAD").strip()
     try:
+        if settings:
+            write_settings(project, lang)
         if need_lang:
-            copy_tree(TEMPLATES / "lang" / lang, project, values)
+            copy_tree(TEMPLATES / "lang" / lang, project, values, project=project)
             write_reader(project, lang)
             write_emitter(project, lang)
             langs.append(lang)
             set_config_line(project, "languages", flow_languages(langs))
         if repair:
-            copy_tree(TEMPLATES / "lang" / lang, project, values, keep=True)
+            copy_tree(TEMPLATES / "lang" / lang, project, values, keep=True, project=project)
             if EMITTERS[lang] in created:
                 write_emitter(project, lang)
             if READERS[lang] in created:
                 write_reader(project, lang)
         if check in created:
-            shutil.copyfile(Path(__file__).resolve().parent / Path(check).name, project / check)
+            copy_code(Path(__file__).resolve().parent / Path(check).name, project, check)
         if (need_lang or repair) and add_numbers_param(project):
             own.append(str(kit_params.PIPELINE))
         if package:
-            copy_tree(TEMPLATES / "pkg" / lang, project / "pkg" / lang, values | pkg_values(lang, pkg))
+            copy_tree(TEMPLATES / "pkg" / lang, project / "pkg" / lang, values | pkg_values(lang, pkg), project=project)
             pkgs[lang] = pkg
             set_config_line(project, "packages", flow_packages(pkgs))
             if lang == "r":
@@ -675,21 +721,24 @@ def cmd_add_params(project: Path) -> list[str]:
         raise KitError(f"{', '.join(foreign)} already exist{'s' if len(foreign) == 1 else ''} and "
                        f"{'is' if len(foreign) == 1 else 'are'} not the kit's; rename or move "
                        f"{'it' if len(foreign) == 1 else 'them'}, then rerun add-params")
+    require_formatters(project, [code_format.language(rel) for rel in wanted])
+    content = {rel: code_format.as_copied(project, rel, src.read_bytes().decode("utf-8")).encode("utf-8")
+               for rel, src in wanted.items()}     # a reader as this kit writes it, laid out as the project's code
     created = [rel for rel in wanted if not (project / rel).exists()]
     stale = []                                     # kit readers from an older kit, refreshed unless being edited
     for rel in (r for r in wanted if r in READERS.values() and (project / r).exists()):
         if git(project, "status", "--porcelain", "--", rel).strip():
             print(f"add-params: {rel} has uncommitted changes, so it was left as it is")
-        elif (project / rel).read_bytes() != wanted[rel].read_bytes():
+        elif (project / rel).read_bytes() != content[rel]:
             stale.append(rel)
     refuse_ignored(project, created + stale)
     for rel in stale:
-        shutil.copyfile(wanted[rel], project / rel)
+        (project / rel).write_bytes(content[rel])
         print(f"add-params: updated the kit's reader {rel} to this kit version")
     created += stale
     for rel in created:
         (project / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(wanted[rel], project / rel)
+        (project / rel).write_bytes(content[rel])
     if str(kit_params.PIPELINE) in created and any((project / rel).exists() for rel in EMITTERS.values()) and \
             add_numbers_param(project):     # the project's emitter reads numbers_tex (numbers without the kit)
         print(f"add-params: added {NUMBERS_PARAM} to {kit_params.PIPELINE}, for the project's numbers emitter")
@@ -744,21 +793,62 @@ def cmd_add_loader(folder: str, project: Path) -> str | None:
                        + (f" (library folders: {', '.join(folders)})" if folders else " (it lists none)"))
     target = f"{rel}/{LOADER}"
     src = TEMPLATES / "lib" / LOADER
+    require_formatters(project, ["r"])
+    content = code_format.as_copied(project, target, src.read_bytes().decode("utf-8")).encode("utf-8")
     if (project / target).exists():
         if not kits_file(project / target):
             raise KitError(f"{target} already exists and is not the kit's; rename or move it, then rerun add-loader")
-        if (project / target).read_bytes() == src.read_bytes():
+        if (project / target).read_bytes() == content:
             print(f"add-loader: {target} is current")
             return None
         if git(project, "status", "--porcelain", "--", target).strip():
             raise KitError(f"{target} has uncommitted changes; commit or discard them, then rerun add-loader")
     refuse_ignored(project, [target])
-    shutil.copyfile(src, project / target)
+    (project / target).write_bytes(content)
     git(project, "add", "--", target)
     git(project, "commit", "-q", "-m", f"Add the R library loader {target} (research-kit)", "--", target)
     print(f"add-loader: committed {target} in {project} (not pushed). Scripts load the library with "
           f'source("analysis/params.R") and then source("{target}").')
     return target
+
+
+def cmd_add_format(project: Path) -> list[str]:
+    """Turn the formatting check on in an existing project (code rules spec §4): write the formatter's settings for
+    each of its languages that lacks them, and commit only those files. Nothing is formatted, and a project's own
+    settings are kept. The paths committed ([] when the check is on already)."""
+    project = find_project(Path(os.path.abspath(project)))
+    require_toplevel(project)
+    cfg = load_config(project)
+    langs = [lang for lang in cfg["languages"] if not code_format.has_settings(project, lang)]
+    if not langs:
+        names = " and ".join(code_format.TOOLS[lang].label for lang in cfg["languages"])
+        print(f"add-format: the formatting check is already on for {names}: the project has the formatters' settings")
+        return []
+    for lang in langs:
+        code_format.need(lang)
+    written = [code_format.TOOLS[lang].written for lang in langs]
+    refuse_existing(project, written, "add-format")
+    refuse_ignored(project, written)
+    orig = git(project, "rev-parse", "HEAD").strip()
+    try:
+        for lang in langs:
+            write_settings(project, lang)
+        git(project, "add", "--", *written)
+        git(project, "commit", "-q", "-m", "Turn the formatting check on: the formatters' settings (research-kit)",
+            "--", *written)
+    except BaseException as e:
+        landed = git(project, "rev-parse", "HEAD").strip() != orig
+        if not landed:
+            rollback(project, written, written)
+        if isinstance(e, (KitError, OSError)):
+            raise KitError(f"{e}; " + ("its commit already landed" if landed else "add-format committed nothing")) \
+                from None
+        raise
+    names = " and ".join(code_format.TOOLS[lang].label for lang in langs)
+    print(f"add-format: committed {', '.join(written)} in {project} (not pushed). The formatting check is on for "
+          f"{names}: a new file, or one formatted before, must be laid out as kit format lays it out. Nothing was "
+          "formatted, and old files stay as they are.")
+    return written
 
 
 def set_paper_branch(project: Path, branch: str) -> None:
@@ -1025,6 +1115,9 @@ def main(argv: list[str] | None = None) -> int:
     an = sub.add_parser("add-numbers", help="copy the numbers emitter into the project, so make_numbers also runs "
                                             "without the kit")
     an.add_argument("--project", type=Path, default=Path.cwd())
+    af = sub.add_parser("add-format", help="turn the formatting check on: write the formatters' settings the project "
+                                           "lacks, and commit them")
+    af.add_argument("--project", type=Path, default=Path.cwd())
     lo = sub.add_parser("add-loader")
     lo.add_argument("folder", help="an R library folder named in research.yml's library key")
     lo.add_argument("--project", type=Path, default=Path.cwd())
@@ -1045,6 +1138,8 @@ def main(argv: list[str] | None = None) -> int:
             cmd_add_params(a.project)
         elif a.cmd == "add-loader":
             cmd_add_loader(a.folder, a.project)
+        elif a.cmd == "add-format":
+            cmd_add_format(a.project)
         elif a.cmd == "add-tables":
             from tables_add import cmd_add_tables
             cmd_add_tables(a.lang, a.project, a.into, a.stars, a.no_stars)

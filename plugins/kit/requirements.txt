@@ -1,1 +1,3 @@
 PyYAML==6.0.2
+ruff==0.17.8
+air-formatter==0.13.0

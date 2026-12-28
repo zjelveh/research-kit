@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create .venv, the development environment for the tests (pytest and PyYAML).
+# Create .venv, the development environment for the tests (pytest, PyYAML and the formatters the kit pins).
 # The kit's runtime environment is separate: plugins/kit/bin/kit setup creates it.
 set -euo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -17,6 +17,7 @@ q_start: '2016-01-01'
 OLD_R = """x <- read.csv(param("analysis_data"))
 y <- x[x$cases > 30, ]
 """
+QUESTION = "# Question: How many cases?\n# Date: 2026-11-24\n# Commit: 1a2b3c4\n"
 
 
 @pytest.fixture
@@ -73,6 +74,11 @@ def test_a_literal_comment_allows_the_line(project, capsys):
     assert code == 1 and ":3:" not in out and "analysis/run.R:4: typed number 7" in out
 
 
+def test_a_literal_anywhere_in_the_comment_allows_a_typed_value(project, capsys):
+    stage(project, "analysis/run.R", OLD_R + "k <- 7  # seven, literal: the count of record\n")
+    assert gate(project, capsys) == (0, "")
+
+
 def test_a_value_that_is_a_parameter_is_named(project, capsys):
     stage(project, "analysis/run.py", 'df = load("data/clean/panel.csv")\nok = n >= 20\n')
     _, out = gate(project, capsys)
@@ -82,7 +88,7 @@ def test_a_value_that_is_a_parameter_is_named(project, capsys):
 
 def test_parameter_names_are_checked(project, capsys):
     stage(project, "analysis/run.R", OLD_R + 'n <- param("min_case")\ns <- param("q_start")\nd <- param_path("nope")\n')
-    stage(project, "analysis/explore/2026-11-24-q.R", 's <- param("q_start")\nm <- param("min_group_size")\n')
+    stage(project, "analysis/explore/2026-11-24-q.R", QUESTION + 's <- param("q_start")\nm <- param("min_group_size")\n')
     code, out = gate(project, capsys)
     assert code == 1 and "analysis/run.R:3: param('min_case') is in neither parameter file" in out
     assert "analysis/run.R:4: param('q_start') is an explore parameter" in out
@@ -130,7 +136,7 @@ def test_package_strings_and_param_are_flagged(project, capsys):
 
 
 def test_python_docstrings_are_not_checked(project, capsys):
-    stage(project, "analysis/R/run.py", '"""Reads data/raw/x.csv from 2016-01-01."""\n\ndef f():\n'
+    stage(project, "analysis/R/run.py", '"""Reads data/raw/x.csv from 2016-01."""\n\ndef f():\n'
                                       '    """Uses 0.05."""\n    return 0\n')
     assert gate(project, capsys) == (0, "")
 
@@ -156,8 +162,8 @@ def test_files_mode_checks_changed_lines_and_new_files(project, capsys):
 def test_all_counts_the_backlog_and_lists_files(project, capsys):
     assert lint_code.main(["--project", str(project), "--all"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("code gate backlog: 1 findings in 1 files (number 1)")
-    assert "     1  analysis/run.R" in out
+    assert out.startswith("code gate backlog: 4 findings in 2 files (missing description 3, number 1)")
+    assert "     2  analysis/run.R" in out and "     2  analysis/R/lib.R" in out
     assert lint_code.main(["--project", str(project), "--all", "analysis/run.R"]) == 0
     assert "analysis/run.R:2: typed number 30" in capsys.readouterr().out
 
@@ -195,7 +201,7 @@ def test_a_file_that_is_not_utf8_does_not_crash_the_gate(project, capsys):
 
 
 def test_a_byte_order_mark_is_fine(project, capsys):
-    stage(project, "analysis/bom.py", "\ufeffx = 0\n")
+    stage(project, "analysis/bom.py", "\ufeff# A start value.\nx = 0\n")
     stage(project, "analysis/params.yml", "\ufeff" + PARAMS)
     assert gate(project, capsys) == (0, "")
 
@@ -304,23 +310,23 @@ def test_files_mode_reports_parameter_problems_once(project, capsys):
 
 
 def test_a_pipeline_script_defines_no_functions(project, capsys):
-    stage(project, "analysis/run.R", OLD_R + "fmt <- function(x) format(x, nsmall = 2)\n.helper <- \\(x) x\n"
-                                              "y <- sapply(seq_len(n), function(i) i + 1)\n")
-    stage(project, "analysis/fit.py", "class Spec:\n    pass\n\n\ndef estimate(d):\n    return d\n\n\n"
-                                      "def main():\n    estimate(0)\n")
+    stage(project, "analysis/run.R", OLD_R + "# Two places.\nfmt <- function(x) format(x, nsmall = 2)\n# Itself.\n"
+                                              ".helper <- \\(x) x\ny <- sapply(seq_len(n), function(i) i + 1)\n")
+    stage(project, "analysis/fit.py", "# Fits the model.\n# The spec.\nclass Spec:\n    pass\n\n\n# Estimates.\n"
+                                      "def estimate(d):\n    return d\n\n\n# Runs it.\ndef main():\n    estimate(0)\n")
     assert lint_code.main(["--project", str(project), "--precommit"]) == 1
     out, err = capsys.readouterr()
-    assert "analysis/run.R:3: defines fmt() in a pipeline script" in out
-    assert "analysis/run.R:4: defines .helper() in a pipeline script" in out and "analysis/run.R:5:" not in out
-    assert "analysis/fit.py:1: defines Spec()" in out and "analysis/fit.py:5: defines estimate()" in out
+    assert "analysis/run.R:4: defines fmt() in a pipeline script" in out
+    assert "analysis/run.R:6: defines .helper() in a pipeline script" in out and "analysis/run.R:7:" not in out
+    assert "analysis/fit.py:3: defines Spec()" in out and "analysis/fit.py:8: defines estimate()" in out
     assert "main()" not in out and "Move each function into the library" in err
 
 
 def test_functions_are_fine_in_the_library_explore_tests_packages_and_the_readers(project, capsys):
-    stage(project, "analysis/R/fit.R", "estimate <- function(d) d\n")
-    stage(project, "analysis/explore/2026-11-25-q.R", "helper <- function(d) d\n")
+    stage(project, "analysis/R/fit.R", "# Estimates.\nestimate <- function(d) d\n")
+    stage(project, "analysis/explore/2026-11-25-q.R", QUESTION + "helper <- function(d) d\n")
     stage(project, "analysis/tests/test_fit.R", "check <- function() TRUE\n")
-    stage(project, "pkg/r/R/core.R", "core <- function(x) x\n")
+    stage(project, "pkg/r/R/core.R", "# Itself.\ncore <- function(x) x\n")
     reader = (Path(lint_code.__file__).parents[1] / "templates" / "params" / "params.py").read_text()
     stage(project, "analysis/params.py", reader)
     assert gate(project, capsys) == (0, "")
@@ -352,7 +358,8 @@ def test_an_old_functions_def_line_may_change_and_its_file_may_move(project, cap
 
 def test_named_lambdas_count_and_the_run_all_script_may_keep_a_helper(project, capsys):
     stage(project, "analysis/run.py", "fmt = lambda x: x\n")
-    stage(project, "analysis/run_all.R", 'run_step <- function(f) source(f)\nrun_step("analysis/sims/run.R")\n')
+    stage(project, "analysis/run_all.R", '# Runs the pipeline.\n# Runs one step.\nrun_step <- function(f) source(f)\n'
+                                         'run_step("analysis/sims/run.R")\n')
     code, out = gate(project, capsys)
     assert code == 1 and "analysis/run.py:1: defines fmt()" in out and "run_all" not in out
 
@@ -366,12 +373,14 @@ def test_without_a_library_the_remedy_says_to_name_one(tmp_path, capsys):
     assert "The project has no library yet" in capsys.readouterr().err
 
 
-POOL_R = """pool <- function(d, min_cases) {
+POOL_R = """# Keeps the charges with at least min_cases cases.
+pool <- function(d, min_cases) {
   keep <- table(d$charge)
   d[d$charge %in% names(keep[keep >= min_cases]), ]
 }
 """
-POOL_COPY_R = """pool_strict <- function(x, k) {
+POOL_COPY_R = """# Keeps the charges with at least k cases.
+pool_strict <- function(x, k) {
   n <- table(x$charge)
   x[x$charge %in% names(n[n >= k]), ]
 }
@@ -381,10 +390,11 @@ POOL_COPY_R = """pool_strict <- function(x, k) {
 def test_a_new_library_function_that_copies_another_is_blocked(project, capsys):
     stage(project, "analysis/R/lib.R", "load <- function() 1\n" + POOL_R)
     git(project, "commit", "-q", "-m", "pool")
-    stage(project, "analysis/R/pools.R", POOL_COPY_R + "rate <- function(d) mean(d$released, na.rm = TRUE)\n")
+    stage(project, "analysis/R/pools.R", POOL_COPY_R + "# The share released.\n"
+                                         "rate <- function(d) mean(d$released, na.rm = TRUE)\n")
     assert lint_code.main(["--project", str(project), "--precommit"]) == 1
     out, err = capsys.readouterr()
-    assert out.strip() == ("analysis/R/pools.R:1: pool_strict() is a near copy of pool() (analysis/R/lib.R:2), "
+    assert out.strip() == ("analysis/R/pools.R:2: pool_strict() is a near copy of pool() (analysis/R/lib.R:3), "
                            "100% alike")
     assert "with an argument for what differs" in err and "ask which definition is right" in err
     assert "# distinct: <reason>" in err
@@ -393,7 +403,7 @@ def test_a_new_library_function_that_copies_another_is_blocked(project, capsys):
 def test_functions_leaving_a_file_dropped_from_the_library_are_moves(project, capsys):
     """A commit that deletes a library file, drops it from research.yml and splits its functions into new library
     files: the old near copies inside it are moved, not new (0.4.1)."""
-    big = "big <- function(d) {\n" + "".join(f"  d$v{i} <- d$v{i} + 1\n" for i in range(40)) + "  d\n}\n"
+    big = "# Adds one to each column.\nbig <- function(d) {\n" + "".join(f"  d$v{i} <- d$v{i} + 1\n" for i in range(40)) + "  d\n}\n"
     cfg = project / ".claude" / "research.yml"
     cfg.write_text(cfg.read_text().replace("library: [analysis/R]", "library: [analysis/R, analysis/helpers.R]"))
     stage(project, "analysis/helpers.R", big + POOL_R + POOL_COPY_R)
@@ -417,8 +427,8 @@ def test_distinct_lets_a_real_difference_through(project, capsys):
 def test_old_library_functions_may_be_edited_and_two_new_copies_report_once(project, capsys):
     stage(project, "analysis/R/lib.R", "load <- function() 1\n" + POOL_R + POOL_COPY_R)
     code, out = gate(project, capsys)
-    assert code == 1 and out.strip() == ("analysis/R/lib.R:6: pool_strict() is a near copy of pool() "
-                                         "(analysis/R/lib.R:2), 100% alike")
+    assert code == 1 and out.strip() == ("analysis/R/lib.R:8: pool_strict() is a near copy of pool() "
+                                         "(analysis/R/lib.R:3), 100% alike")
     git(project, "commit", "-q", "--no-verify", "-m", "both, before the rule")
     stage(project, "analysis/R/lib.R", "load <- function() 1\n" + POOL_R + POOL_COPY_R.replace("x, k", "x, k, by"))
     assert gate(project, capsys) == (0, "")
@@ -431,25 +441,26 @@ def test_moving_a_copy_from_a_script_into_the_library_is_checked(project, capsys
     stage(project, "analysis/R/table_pool.R", POOL_COPY_R)
     stage(project, "analysis/run.R", OLD_R + POOL_COPY_R)
     code, out = gate(project, capsys)
-    assert "analysis/R/table_pool.R:1: pool_strict() is a near copy of pool()" in out
-    assert "analysis/run.R:3: defines pool_strict() in a pipeline script" in out
-    assert "analysis/run.R:3: pool_strict() is a near copy" not in out   # the gate compares library code only
+    assert "analysis/R/table_pool.R:2: pool_strict() is a near copy of pool()" in out
+    assert "analysis/run.R:4: defines pool_strict() in a pipeline script" in out
+    assert "analysis/run.R:4: pool_strict() is a near copy" not in out   # the gate compares library code only
 
 
 def test_python_library_copies_and_the_files_and_all_modes(project, capsys):
-    fn = ("def {name}(d, k):\n    keep = d.groupby('charge').size()\n    d = d[d.charge.isin(keep[keep >= k].index)]\n"
-          "    d['female'] = d.sex == 'F'\n    return d\n")
+    fn = ("# Keeps the charges with k cases.\ndef {name}(d, k):\n    keep = d.groupby('charge').size()\n"
+          "    d = d[d.charge.isin(keep[keep >= k].index)]\n    d['female'] = d.sex == 'F'\n    return d\n")
     stage(project, "analysis/R/pools.py", fn.format(name="load_pool"))
     git(project, "commit", "-q", "-m", "pool")
     write(project / "analysis" / "R" / "figure_pool.py", fn.format(name="load") + "\n\n" +
           fn.format(name="load_again").replace("== 'F'", ".str[0].str.upper() == 'F'"))
     assert lint_code.main(["--project", str(project), "--files", "analysis/R/figure_pool.py"]) == 1
     out = capsys.readouterr().out
-    assert "analysis/R/figure_pool.py:1: load() is a near copy of load_pool() (analysis/R/pools.py:1), 100% alike" in out
-    assert "analysis/R/figure_pool.py:8: load_again() is a near copy of load() (analysis/R/figure_pool.py:1), 90% alike" in out
+    assert "analysis/R/figure_pool.py:2: load() is a near copy of load_pool() (analysis/R/pools.py:2), 100% alike" in out
+    assert "analysis/R/figure_pool.py:10: load_again() is a near copy of load() (analysis/R/figure_pool.py:2), 90% alike" \
+        in out
     assert lint_code.main(["--project", str(project), "--all"]) == 0
     out = capsys.readouterr().out
-    assert "(near copy 2, number 1)" in out.splitlines()[0] and "     1  analysis/R/pools.py" in out
+    assert "near copy 2, number 1)" in out.splitlines()[0] and "     1  analysis/R/pools.py" in out
 
 
 def test_moving_or_renaming_a_library_function_is_not_new(project, capsys):
@@ -464,16 +475,17 @@ def test_moving_or_renaming_a_library_function_is_not_new(project, capsys):
 
 
 def test_python_methods_old_and_new(project, capsys):
-    fn = ("    def {name}(self, d, k):\n        keep = d.groupby('charge').size()\n"
+    fn = ("    # Keeps the charges with k cases.\n    def {name}(self, d, k):\n        keep = d.groupby('charge').size()\n"
           "        d = d[d.charge.isin(keep[keep >= k].index)]\n        return d\n")
-    stage(project, "analysis/R/pools.py", "class Pools:\n" + fn.format(name="load"))
+    stage(project, "analysis/R/pools.py", "# The pools.\nclass Pools:\n" + fn.format(name="load"))
     git(project, "commit", "-q", "-m", "a class")
-    stage(project, "analysis/R/pools.py", "class Pools:\n" + fn.format(name="load").replace("charge", "court"))
+    stage(project, "analysis/R/pools.py", "# The pools.\nclass Pools:\n" + fn.format(name="load").replace("charge", "court"))
     assert gate(project, capsys) == (0, "")                                # editing an old method
-    stage(project, "analysis/R/pools.py", "class Pools:\n" + fn.format(name="load") + "\n" + fn.format(name="again"))
+    stage(project, "analysis/R/pools.py", "# The pools.\nclass Pools:\n" + fn.format(name="load") + "\n" +
+          fn.format(name="again"))
     code, out = gate(project, capsys)
-    assert code == 1 and "analysis/R/pools.py:7: Pools.again() is a near copy of Pools.load()" in out
-    stage(project, "analysis/R/pools.py", "class Pools:\n" + fn.format(name="load") + "\n" +
+    assert code == 1 and "analysis/R/pools.py:10: Pools.again() is a near copy of Pools.load()" in out
+    stage(project, "analysis/R/pools.py", "# The pools.\nclass Pools:\n" + fn.format(name="load") + "\n" +
           fn.format(name="again").replace("k):", "k):  # distinct: counts by court in the appendix"))
     assert gate(project, capsys) == (0, "")
 
@@ -489,13 +501,13 @@ def test_files_mode_on_new_unchanged_ignored_and_oddly_named_library_files(proje
     git(project, "commit", "-q", "-m", "pool")
     write(project / "analysis" / "R" / "untracked.R", POOL_COPY_R)
     assert lint_code.main(["--project", str(project), "--files", "analysis/R/untracked.R"]) == 1
-    assert "untracked.R:1: pool_strict() is a near copy of pool()" in capsys.readouterr().out
+    assert "untracked.R:2: pool_strict() is a near copy of pool()" in capsys.readouterr().out
     assert lint_code.main(["--project", str(project), "--files", "analysis/R/lib.R"]) == 0    # unchanged
     capsys.readouterr()
     write(project / ".gitignore", "analysis/R/ignored.R\n")
     write(project / "analysis" / "R" / "ignored.R", POOL_COPY_R.replace("pool_strict", "pool_ignored"))
     assert lint_code.main(["--project", str(project), "--files", "analysis/R/ignored.R"]) == 1
-    assert "ignored.R:1: pool_ignored() is a near copy" in capsys.readouterr().out
+    assert "ignored.R:2: pool_ignored() is a near copy" in capsys.readouterr().out
     import os
     odd = os.fsdecode(b"analysis/R/r\xe9g.R")
     write(project / odd, "rate <- function(d) mean(d$released, na.rm = TRUE)\n")
@@ -613,7 +625,7 @@ def test_all_lists_archive_folders_without_a_renvignore(project, capsys):
     write(project / "analysis" / "legacy" / ".renvignore", "*\n")
     assert lint_code.main(["--project", str(project), "--all"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("code gate backlog: 2 findings in 2 files (number 1, renvignore 1)")
+    assert out.startswith("code gate backlog: 5 findings in 3 files (missing description 3, number 1, renvignore 1)")
     assert "     1  archive/.renvignore" in out
     assert lint_code.main(["--project", str(project), "--all", "archive/x.R"]) == 0
     assert "code gate: nothing found" in capsys.readouterr().out
@@ -654,7 +666,7 @@ def test_a_folder_name_with_a_space_is_quoted(project, capsys):
 
 def test_the_remedy_says_to_snapshot_and_the_count_includes_the_finding(project, capsys):
     stage(project, "archive/x.R", "library(zoo)\n")
-    stage(project, "analysis/run2.R", "n <- 30\n")
+    stage(project, "analysis/run2.R", "# The cutoff.\nn <- 30\n")
     code = lint_code.main(["--project", str(project), "--precommit"])
     captured = capsys.readouterr()
     assert code == 1
@@ -737,3 +749,152 @@ def test_table_settings_give_no_hints(project, capsys):
     _, out = gate(project, capsys)
     assert "analysis/run.py:1: typed number 3\n" in out + "\n" and "param('table_decimals')" not in out
     assert "typed number 20 (it is param('min_group_size'))" in out
+
+
+# -- the code rules (code rules spec §3) -------------------------------------------------------------------------------
+
+def test_the_code_rules_print_beside_the_typed_values(project, capsys):
+    stage(project, "analysis/run.R", OLD_R + "# Changed on 2026-11-30.\nz <- 2019\n# z <- mean(y)\n")
+    stage(project, "analysis/R/clean.py", "import os\n\n\ndef load_v2(path):\n    return path\n")
+    code = lint_code.main(["--project", str(project), "--precommit"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out.splitlines() == [
+        "analysis/R/clean.py:1: missing description: say in comment lines at the top what the script reads, what "
+        "it writes and which tables and figures it makes",
+        "analysis/R/clean.py:4: version suffix: load_v2: name it for what it is, and make a variant an argument or a "
+        "parameter",
+        "analysis/R/clean.py:4: missing description: load_v2(): add a comment directly above it, or a docstring, "
+        "giving what goes in, what comes out and the units",
+        "analysis/run.R:4: typed number 2019",
+        "analysis/run.R:3: comment history: \"2026-11-30\" belongs in the commit message, not in a comment",
+        "analysis/run.R:5: commented-out code: delete it, since git keeps the old version, or write it as a sentence"]
+    assert "code gate: 6 findings." in captured.err and "`# allowed: <reason>`" in captured.err
+    assert "/kit:code" in captured.err
+
+
+def test_a_quick_questions_header_passes_with_other_lines_between_and_only_there(project, capsys):
+    head = ("# Question: What share of cases closed by the end\n#   of the year?\n# Design: compare the counties.\n"
+            "# Date: 2026-12-20\n# Commit: 1a2b3c4\n")
+    stage(project, "analysis/explore/closed.R", head + "x <- 1\n")
+    stage(project, "analysis/explore/closed.py", head + "x = 1\n")
+    assert gate(project, capsys) == (0, "")
+    stage(project, "analysis/R/dates.R", "# Date: 2026-11-30 (approved)\nx <- 1\n")
+    code, out = gate(project, capsys)
+    assert code == 1 and out.splitlines() == [
+        'analysis/R/dates.R:1: comment history: "2026-11-30" belongs in the commit message, not in a comment']
+
+
+def test_the_code_rules_read_only_added_lines(project, capsys):
+    write(project / "analysis" / "old.R", "# Set 2026-11-30.\nfit_v2 <- function(x) x\n# print(x)\n")
+    git(project, "add", "analysis/old.R")
+    git(project, "commit", "-q", "-m", "old code, committed without the hook")
+    stage(project, "analysis/old.R", "# Set 2026-11-30.\nfit_v2 <- function(x) x + 1\n# print(x)\n")
+    assert gate(project, capsys) == (0, "")
+
+
+def test_review_cases_noqa_todo_and_citations_pass(project, capsys):
+    stage(project, "analysis/run.py", "# Reads the panel, after Hogan (2022).\nimport os  # noqa: F401\n\n"
+                                      "# TODO: weights\nimport re  # noqa: E402\n# Source: census\n")
+    assert gate(project, capsys) == (0, "")
+
+
+def test_review_cases_joins_grouper_and_timedelta_pass_and_settings_words_block(project, capsys):
+    stage(project, "analysis/join.R", OLD_R.replace("x <-", "# Joins the panel.\nx <-", 1)
+          + 'j <- dplyr::left_join(x, y, by = "month")\nq <- floor_date(d, "quarter")\n')
+    stage(project, "analysis/join.py", '# Joins the panel.\ng = d.groupby(pd.Grouper(key="year"))\n'
+                                       'td = pd.to_timedelta(d["days"], unit="D")\nq = d["date"].dt.to_period("Q")\n')
+    code, out = gate(project, capsys)
+    assert code == 1 and out.count("settings word") == 2
+    assert "analysis/join.R:5: settings word: 'quarter'" in out and "analysis/join.py:4: settings word: 'Q'" in out
+
+
+def test_an_escape_the_formatter_moved_still_counts(project, capsys):
+    stage(project, "analysis/run.R", OLD_R + "z <- f(\n  a,\n  2019\n) # literal: the first year of the extract\n")
+    stage(project, "analysis/R/fit.R", "# Fits the models.\n\nfit_v2 <- function(\n  data,\n  formula\n) {\n"
+                                       "  # allowed: the saved model's name\n  lm(formula, data)\n}\n")
+    stage(project, "analysis/R/fit.py", "# Fits.\n\n\ndef fit_v2(\n    data,\n    formula,\n):  # allowed: the "
+                                        "saved model's name\n    return data\n")
+    assert gate(project, capsys) == (0, "")
+
+
+def test_the_code_rules_in_a_merge_count_only_lines_new_to_both_parents(project, capsys):
+    git(project, "checkout", "-q", "-b", "old")
+    write(project / "analysis" / "old_branch.R", "# Set 2026-11-30.\nk <- 1\n")
+    git(project, "add", "analysis/old_branch.R")
+    git(project, "commit", "-q", "-m", "old work, from before the rules")
+    git(project, "checkout", "-q", "main")
+    write(project / "analysis" / "R" / "lib.R", "load <- function() 0\n")
+    git(project, "commit", "-q", "-am", "main moves on")
+    git(project, "merge", "-q", "--no-ff", "--no-commit", "old")
+    assert gate(project, capsys) == (0, "")
+    stage(project, "analysis/old_branch.R", "# Set 2026-11-30.\nk <- 1\n# Previously 0.\n")
+    code, out = gate(project, capsys)
+    assert code == 1 and "analysis/old_branch.R:3: comment history" in out and ":1:" not in out
+
+
+def test_a_moved_file_or_function_is_not_new(project, capsys):
+    write(project / "analysis" / "R" / "helpers.R", "load <- function() 1\nfit_v2 <- function(a_tmp) {\n  a_tmp\n}\n")
+    write(project / "analysis" / "old.R", "z <- 1\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "old code")
+    git(project, "mv", "analysis/old.R", "analysis/R/old.R")
+    assert gate(project, capsys) == (0, "")
+    stage(project, "analysis/R/helpers.R", "load <- function() 1\n")
+    stage(project, "analysis/R/models.R", "# The models.\nfit_v2 <- function(a_tmp) {\n  a_tmp\n}\n")
+    assert gate(project, capsys) == (0, "")
+
+
+@pytest.mark.parametrize("rel,text,old,new", [
+    ("analysis/R/fit.R", "# Fits.\nfit <- function(d) {\n  lm(y ~ x, d)\n}\n", "fit <-", "fit_v2 <-"),
+    ("analysis/R/fit.py", "# Fits.\n\n\ndef fit(d):\n    return d.mean()\n", "def fit(", "def fit_v2(")])
+def test_a_function_renamed_with_a_suffix_is_refused(project, capsys, rel, text, old, new):
+    write(project / rel, text)
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "fit")
+    stage(project, rel, text.replace(old, new))
+    code, out = gate(project, capsys)
+    assert code == 1 and "version suffix: fit_v2:" in out
+
+
+def test_a_function_moved_to_a_new_file_under_a_suffixed_name_is_refused(project, capsys):
+    write(project / "analysis" / "R" / "fit.R", "# Fits.\nfit <- function(d) {\n  lm(y ~ x, d)\n}\n")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "fit")
+    git(project, "rm", "-q", "analysis/R/fit.R")
+    stage(project, "analysis/R/models.R", "# The models.\nfit_final <- function(d) {\n  lm(y ~ x, d)\n}\n")
+    code, out = gate(project, capsys)
+    assert code == 1 and "analysis/R/models.R:2: version suffix: fit_final:" in out
+
+
+def test_files_mode_and_the_backlog_learn_the_new_kinds(project, capsys):
+    write(project / "analysis" / "new.py", "# Previously the mean.\nx = 1\n")
+    assert lint_code.main(["--project", str(project), "--files", "analysis/new.py"]) == 1
+    assert "analysis/new.py:1: comment history" in capsys.readouterr().out
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "committed without the hook")
+    assert lint_code.main(["--project", str(project), "--all"]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == ("code gate backlog: 5 findings in 3 files (missing description 3, comment "
+                                   "history 1, number 1); formatting not counted: scaffold.py add-format turns "
+                                   "the check on, when the user says so")
+
+
+def test_a_python_file_that_does_not_parse_gets_only_the_parse_finding(project, capsys):
+    stage(project, "analysis/run.py", "# Previously 2026-11-30.\nprint 'old'\n")
+    code, out = gate(project, capsys)
+    assert code == 1 and out.splitlines() == ["analysis/run.py:1: Python that does not parse; fix it before committing"]
+
+
+def test_the_projects_settings_words_count(tmp_path, capsys):
+    p = minimal_project(tmp_path, CONFIG + "library: [analysis/R]\ncode:\n  settings_words: [semester]\n"
+                                           "  fixed_names: [score_final]\n")
+    write(p / "analysis" / "R" / "lib.R", "load <- function() 1\n")
+    git(p, "init", "-q", "-b", "main")
+    git(p, "add", "-A")
+    git(p, "commit", "-q", "-m", "init")
+    stage(p, "analysis/run.R", '# Splits the year.\nc <- cut(d, "semester")\nscore_final <- 1\n')
+    code, out = gate(p, capsys)
+    assert code == 1 and out.splitlines() == [
+        "analysis/run.R:2: settings word: 'semester' sets a unit of time: put it in the parameter file and read it "
+        "with param()"]

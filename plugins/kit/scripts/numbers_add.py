@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_format  # noqa: E402
 import kit_params  # noqa: E402
 import scaffold  # noqa: E402
 from kitlib import KitError, find_project, git, load_config  # noqa: E402
@@ -23,13 +24,15 @@ EMITTERS = {"r": "analysis/numbers/numbers_emit.R", "python": "analysis/numbers/
 KIT = Path(__file__).resolve().parent
 PARAM = "numbers_tex"
 COMMENT = "# The paper's numbers.tex, which the make_numbers scripts write (research-kit)"
-MARK = "  # the project's copy of the kit's emitter (research-kit)"
-# The loading lines the kit wrote, and what they become (spec §7, step 4).
+# The comment after the new loading line, spaced as ruff and Air space a trailing comment.
+MARK = {"python": "  # the project's copy of the kit's emitter (research-kit)",
+        "r": " # the project's copy of the kit's emitter (research-kit)"}
+# The loading lines the kit wrote, and what they become (spec §7, step 4). Air writes R's stop() in braces.
 PY_ENV = re.compile(r'^_emit = os\.environ\.get\("KIT_NUMBERS_EMIT"\)[^\n]*\n'
                     r'if not _emit:[^\n]*\n'
                     r'[ \t]+raise SystemExit\([^\n]*KIT_NUMBERS_EMIT[^\n]*\)[^\n]*\n', re.M)
 R_ENV = re.compile(r'^emit <- Sys\.getenv\("KIT_NUMBERS_EMIT"\)[^\n]*\n'
-                   r'if \(!nzchar\(emit\)\) stop\([^\n]*\)[^\n]*\n'
+                   r'if \(!nzchar\(emit\)\) (?:stop\([^\n]*\)[^\n]*\n|\{[ \t]*\n(?:[ \t]+[^\n]*\n)+?\}[^\n]*\n)'
                    r'source\(emit\)[^\n]*\n', re.M)
 KIT_PATH = {lang: re.compile(r'(["\'])[^"\'\n]*/numbers_emit\.' + ext + r'\1')   # the kit's or its stable path
             for lang, ext in (("r", "R"), ("python", "py"))}
@@ -42,9 +45,9 @@ def rewrite(lang: str, text: str) -> str:
     nl = "\r\n" if "\r\n" in text else "\n"
     out = text.replace("\r\n", "\n")
     if lang == "python":
-        out = PY_ENV.sub(f'_emit = "{EMITTERS["python"]}"{MARK}\n', out)
+        out = PY_ENV.sub(f'_emit = "{EMITTERS["python"]}"{MARK["python"]}\n', out)
     else:
-        out = R_ENV.sub(f'source("{EMITTERS["r"]}"){MARK}\n', out)
+        out = R_ENV.sub(f'source("{EMITTERS["r"]}"){MARK["r"]}\n', out)
     out = KIT_PATH[lang].sub(lambda m: m.group(1) + EMITTERS[lang] + m.group(1), out)
     if out != text.replace("\r\n", "\n"):
         out = out.replace(DOC_OLD, DOC_NEW)
@@ -86,11 +89,14 @@ def cmd_add_numbers(project: Path) -> list[str]:
                            "make them name the same file, then rerun")
 
     new_emitters, kept = [], []
+    scaffold.require_formatters(project, langs)
+    content = {lang: code_format.as_copied(project, EMITTERS[lang], (KIT / Path(EMITTERS[lang]).name).read_bytes()
+                                           .decode("utf-8")).encode("utf-8") for lang in langs}
     for lang in langs:
         rel, path = EMITTERS[lang], project / EMITTERS[lang]
         if not path.exists():
             new_emitters.append(rel)
-        elif path.read_bytes() != (KIT / Path(rel).name).read_bytes():
+        elif path.read_bytes() != content[lang]:
             if not scaffold.kits_file(path):
                 raise KitError(f"{rel} exists and is not the kit's emitter; rename or move it, then rerun")
             kept.append(rel)
@@ -125,8 +131,9 @@ def cmd_add_numbers(project: Path) -> list[str]:
 
     orig = git(project, "rev-parse", "HEAD").strip()
     try:
-        for rel in new_emitters:
-            (project / rel).write_bytes((KIT / Path(rel).name).read_bytes())
+        for lang in langs:
+            if EMITTERS[lang] in new_emitters:
+                (project / EMITTERS[lang]).write_bytes(content[lang])
         if PARAM not in pipe:
             write_exact(params, param_text(params.read_bytes().decode("utf-8"), want))
         for rel, text in scripts.items():

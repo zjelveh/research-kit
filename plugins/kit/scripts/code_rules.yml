@@ -1,0 +1,92 @@
+# The kit's code rules for new code (code rules spec). The commit check (lint_code.py) and the reminder while Claude
+# writes code (hook_rules.py) refuse the rules checked at commit. Review (/kit:review) reads every rule, and Codex is
+# asked to check the change's names and comments against the rules left to review.
+#
+# Each rule has an id, the name a finding prints, the rule's text, where it comes from, and how it is checked: at
+# commit, or in review only. A project adds its own short forms, fixed names and settings words under `code:` in
+# .claude/research.yml.
+rules:
+  - id: history
+    name: comment history
+    text: A comment or docstring has no history. Dates, approvals, reviews, numbered plan steps and what changed go in
+      the commit message. A year in a citation, a date after "accessed", a date in the data written with its month name
+      (January 1, 2016) and a decision pointer such as D-125 may stay.
+    source: The style rules approved for an earlier replication package, and the dated comments measured in five kit
+      projects.
+    checked: commit
+  - id: commented
+    name: commented-out code
+    text: No commented-out code. Git keeps the old version.
+    source: The style rules approved for an earlier replication package.
+    checked: commit
+  - id: suffix
+    name: version suffix
+    text: A new name has no version suffix (_v2, _new, _old, _tmp, _final, _fixed, _bak). A variant is an argument or a
+      parameter, and git keeps the old version. A question such as is_new may stay.
+    source: The kit's rule of one definition per concept (/kit:code).
+    checked: commit
+  - id: settings
+    name: settings word
+    text: A unit of time that sets a calculation's unit (a day, week, month, quarter or year, or a pandas frequency
+      code) goes in the parameter file, like any other setting. So does a number with its unit written as text
+      ("60 days"), except in a label.
+    source: A table that used another unit of time than the paper, typed into code as a word that no check saw.
+    checked: commit
+  - id: description
+    name: missing description
+    text: A new script opens with comment lines, or a Python docstring. A new function has a comment directly above
+      it, or a docstring. A script's main() needs none.
+    source: The style rules approved for an earlier replication package.
+    checked: commit
+  - id: nesting
+    name: nesting
+    text: No line is more than five levels deep. The inner part becomes a function of its own.
+    source: Ye, Ran, Xu and Zhou (2026, arXiv 2605.13280), who find excessive complexity the most frequent readability
+      problem in code written by language models.
+    checked: commit
+  - id: describes
+    name: what a description says
+    text: A script's opening lines say what it reads, what it writes, and which tables and figures it makes. A
+      function's comment gives what goes in, what comes out, and the units, never what the code does line by line.
+    source: The style rules approved for an earlier replication package.
+    checked: review
+  - id: why
+    name: comments say why
+    text: Other comments say why the code is as it is, never what it does.
+    source: Ye, Ran, Xu and Zhou (2026, arXiv 2605.13280), who find redundant comments the second most frequent.
+    checked: review
+  - id: plain
+    name: plain comments
+    text: Comments are short, plain sentences, one idea each, with no chains of clauses joined by semicolons.
+    source: The comments measured in five kit projects, which copy the kit's long instruction sentences.
+    checked: review
+  - id: people
+    name: no names of people
+    text: A comment names no person. Who decided something goes in the commit message.
+    source: The style rules approved for an earlier replication package.
+    checked: review
+  - id: words
+    name: full words
+    text: Names use full words, or a short form from the kit's list or the project's.
+    source: The style rules approved for an earlier replication package.
+    checked: review
+  - id: kinds
+    name: verbs and questions
+    text: A function's name is a verb, and a true or false value's name is a question (is_released).
+    source: The style rules approved for an earlier replication package.
+    checked: review
+  - id: pairs
+    name: related names
+    text: Two related names say how they differ.
+    source: The style rules approved for an earlier replication package.
+    checked: review
+
+# Short forms any name may use.
+short_forms: ["se", "sd", "ci", "id", "n", "ols", "iv", "fe", "pre", "post", "x", "y", "i", "j", "k"]
+# Units of time that rule settings words refuses where they set a calculation's unit.
+settings_words: ["day", "week", "month", "quarter", "year"]
+# pandas' frequency codes, refused in Python where they set a calculation's unit, with a number before them or an
+# anchor after them (2W, W-SUN, Q-DEC).
+frequency_codes: ["D", "W", "M", "MS", "ME", "Q", "QS", "QE", "Y", "YS", "YE", "A", "AS"]
+# The endings a new name may not have, in any case; in R a dot works like the underscore.
+version_suffixes: ["_v<number>", "_new", "_old", "_tmp", "_final", "_fixed", "_bak"]

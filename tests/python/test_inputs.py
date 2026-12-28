@@ -337,6 +337,32 @@ def test_untouched_entries_keep_their_text_and_nothing_accepted_writes_nothing(p
     assert plain.split("\n\n", 1)[1] in text                       # the untouched entry, exactly as written
 
 
+def test_the_checks_take_the_projects_layout_where_the_check_is_on(project, capsys):
+    import code_format
+    if code_format.problem("python") or code_format.problem("r"):
+        pytest.skip("the kit's environment lacks a formatter")
+    write(project / "ruff.toml", "indent-width = 2\n")
+    write(project / ".air.toml", "[format]\nindent-width = 4\n")
+    add(project)
+    for rel in ("analysis/check_inputs.py", "analysis/check_inputs.R"):
+        text = (project / rel).read_text()
+        assert text != (PLUGIN_ROOT / "scripts" / rel.split("/")[1]).read_text()
+        assert code_format.is_formatted(project, rel, text) is True
+    capsys.readouterr()
+    add(project)
+    assert "kept" not in capsys.readouterr().out
+
+
+def test_a_missing_formatter_refuses_add_before_anything_is_written(project, monkeypatch):
+    import code_format
+    write(project / "ruff.toml", "indent-width = 2\n")
+    monkeypatch.setattr(code_format, "executable", lambda lang: project / "none")
+    with pytest.raises(KitError, match="run kit setup"):
+        add(project)
+    assert not (project / "analysis" / "inputs.yml").exists()
+    assert not (project / "analysis" / "check_inputs.py").exists()
+
+
 def test_an_edited_check_script_is_kept_and_only_gitignore_counts(project, capsys):
     add(project)
     (project / "analysis" / "check_inputs.py").write_text("# our own check (research-kit)\n")

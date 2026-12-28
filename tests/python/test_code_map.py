@@ -816,3 +816,25 @@ def test_without_a_run_all_every_file_quoting_a_result_counts(project):
     write(project / "bin" / "artifact_audit.py", 'DECLARED = {"f1.pdf": "analyst_f1.pdf"}\n')
     assert code_map.build(project)["pipeline"]["run"] is None
     assert code_map.build(project)["writers"]["figures/f1.pdf"] == ["analysis/run_b.R", "bin/artifact_audit.py"]
+
+
+def test_the_code_check_has_the_code_rules(project, capsys):
+    """Code rules spec §6: the --files check and the --all count learn the code rules' kinds."""
+    write(project / "analysis" / "run_a.R", RUN_A + "# Previously the mean.\n")
+    out = out_of(capsys, project, "--files", "analysis/run_a.R")
+    assert "## Code check (lint_code.py: typed numbers, dates and paths; functions in pipeline scripts; the code " \
+           "rules)" in out
+    assert "analysis/run_a.R:13: comment history: \"Previously\"" in section(out, "Code check")
+    backlog = section(out_of(capsys, project, "--all"), "Code check")
+    assert "comment history 1" in backlog and "missing description " in backlog
+
+
+def test_the_code_maps_count_has_the_formatting_kind(project, capsys):
+    """Code rules spec §6: with the formatter's settings, the --all count says how many files aren't formatted."""
+    write(project / "air.toml", "[format]\nline-width = 120\n")
+    write(project / "analysis" / "late.R", "# Reads the panel.\nx<-c(1,2)\n")
+    backlog = section(out_of(capsys, project, "--all"), "Code check")
+    assert "not formatted " in backlog and "formatting not counted" not in backlog
+    (project / "air.toml").unlink()
+    backlog = section(out_of(capsys, project, "--all"), "Code check")
+    assert "not formatted " not in backlog and "formatting not counted: scaffold.py add-format turns the check on, when the user says so" in backlog

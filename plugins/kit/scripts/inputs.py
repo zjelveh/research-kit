@@ -24,13 +24,13 @@ import ast
 import datetime as dt
 import posixpath
 import re
-import shutil
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_format  # noqa: E402
 import frozen  # noqa: E402
 import kit_params  # noqa: E402
 import pipeline  # noqa: E402
@@ -115,18 +115,27 @@ def pipeline_params(project: Path) -> dict:
     return pipe
 
 
+def require_formatters(project: Path, languages: list[str]) -> None:
+    """Refuse, before anything changes, when the check scripts' copies need a formatter the kit's environment can't
+    run: where the project has turned the formatting check on for their language (code rules spec §4)."""
+    for lang in languages:
+        if code_format.has_settings(project, lang):
+            code_format.need(lang)
+
+
 def copy_checks(project: Path, languages: list[str]) -> list[str]:
-    """The project's check scripts, copied from the kit where missing (a copy the project has is its own, never
-    overwritten); the paths written."""
+    """The project's check scripts, copied from the kit where missing and laid out by the project's settings where the
+    formatting check is on (a copy the project has is its own, never overwritten); the paths written."""
     out = []
     for lang in languages:
         rel, kit = CHECKS[lang], KIT / Path(CHECKS[lang]).name
+        text = code_format.as_copied(project, rel, kit.read_bytes().decode("utf-8")).encode("utf-8")
         if (project / rel).exists():
-            if (project / rel).read_bytes() != kit.read_bytes():
+            if (project / rel).read_bytes() != text:
                 print(f"inputs: kept {rel}: it differs from this kit's copy; to take this kit's, delete it and rerun "
                       "inputs.py add")
             continue
-        shutil.copyfile(kit, project / rel)
+        (project / rel).write_bytes(text)
         out.append(rel)
     return out
 
@@ -864,6 +873,7 @@ def add(project: Path, param: str, made_by: str, why: str, access: str,
     except (KeyError, TypeError) as e:
         raise KitError(e.args[0]) from None
     cfg = load_config(project)
+    require_formatters(project, cfg["languages"])
     check_made_by(project, cfg, param, made_by)
     written: list[str] = []
     entries, head = load(project)

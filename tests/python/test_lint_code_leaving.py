@@ -123,7 +123,8 @@ def test_a_malformed_frozen_file_is_a_finding_when_a_script_leaves(project, caps
 def test_a_listed_run_all_may_keep_a_step_runner(project, capsys):
     cfg = project / ".claude" / "research.yml"
     cfg.write_text(cfg.read_text() + "run_all: [cascade.py]\n")
-    write(project / "cascade.py", "def step(name):\n    return name\n")
+    write(project / "cascade.py", "# Runs the pipeline's steps.\n# Returns the step's name.\ndef step(name):\n"
+                                  "    return name\n")
     git(project, "add", ".claude/research.yml", "cascade.py")
     code = lint_code.main(["--project", str(project), "--precommit"])
     assert code == 0, capsys.readouterr()

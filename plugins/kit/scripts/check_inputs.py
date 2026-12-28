@@ -7,6 +7,7 @@ folder entry (one with `files:`, folder inputs spec) is checked file by file aga
 analysis/inputs/<param>.sha256. A replicator runs it after obtaining the files; the run-all script runs it first.
 Standard library only.
 """
+
 # research-kit check_inputs: folder entries
 from __future__ import annotations
 
@@ -18,14 +19,16 @@ import sys
 from pathlib import Path
 
 KEYS = ("param", "made_by", "why", "access", "sha256", "bytes", "accepted")
-OPTIONAL = ("files",)                    # a folder entry's patterns (folder inputs spec §1)
+OPTIONAL = ("files",)  # a folder entry's patterns (folder inputs spec §1)
 TEXT = ("made_by", "why", "access")
-MARKER = "# research-kit check_inputs: folder entries"   # a copy without this line can't read a folder entry
-LISTINGS = "inputs"                      # literal: the listings' folder, beside the manifest (analysis/inputs/)
+MARKER = "# research-kit check_inputs: folder entries"  # a copy without this line can't read a folder entry
+LISTINGS = "inputs"  # literal: the listings' folder, beside the manifest (analysis/inputs/)
 LISTING_LINE = re.compile(r"([0-9a-f]{64})  (.*)")
-HEADER = ("# The files the paper starts from that git doesn't hold (research-kit). Each path is the param's value in\n"
-          "# analysis/params.yml. Every run checks them first (analysis/check_inputs.*); kit inputs.py accept records "
-          "a new version.\n")
+HEADER = (
+    "# The files the paper starts from that git doesn't hold (research-kit). Each path is the param's value in\n"
+    "# analysis/params.yml. Every run checks them first (analysis/check_inputs.*); kit inputs.py accept records "
+    "a new version.\n"
+)
 LINE = re.compile(r"(?P<lead>- |  )(?P<key>[a-z][a-z0-9_]*):(?: (?P<value>.*))?")
 WHERE = "analysis/inputs.yml"  # literal: the manifest, as messages name it
 SHA = re.compile(r"[0-9a-f]{64}")
@@ -52,14 +55,14 @@ def scalar(text: str, where: str) -> str:
         while i < len(body):
             if body[i] == "\\":
                 if i + 1 >= len(body) or body[i + 1] not in '"\\':
-                    raise InputsError(f"{where}: an escape other than \\\" or \\\\: {text}")
+                    raise InputsError(f'{where}: an escape other than \\" or \\\\: {text}')
                 out.append(body[i + 1])
                 i += 2
             else:
                 out.append(body[i])
                 i += 1
         return "".join(out)
-    return re.split(r"\s#", t, maxsplit=1)[0].rstrip()   # a plain value ends where a comment starts, as in YAML
+    return re.split(r"\s#", t, maxsplit=1)[0].rstrip()  # a plain value ends where a comment starts, as in YAML
 
 
 def lines(text: str) -> list[str]:
@@ -92,8 +95,9 @@ def parse(text: str, where: str = WHERE) -> list[dict]:
             raise InputsError(f"{at}: {e['param']} is listed twice")
         seen.add(e["param"])
         if not SHA.fullmatch(e["sha256"]) or not COUNT.fullmatch(e["bytes"]) or not DATE.fullmatch(e["accepted"]):
-            raise InputsError(f"{at}: {e['param']} needs a 64-hex sha256, a whole bytes count and an accepted date "
-                              "(YYYY-MM-DD)")
+            raise InputsError(
+                f"{at}: {e['param']} needs a 64-hex sha256, a whole bytes count and an accepted date (YYYY-MM-DD)"
+            )
         e["bytes"] = int(e["bytes"])
         if "files" in e:
             try:
@@ -104,6 +108,7 @@ def parse(text: str, where: str = WHERE) -> list[dict]:
 
 
 # --- folder entries: the walk, the match and the listing (folder inputs spec §1) ----------------------------------
+
 
 def patterns(text: str) -> list[str]:
     """The patterns of a files: value, separated by " | ", each checked."""
@@ -120,8 +125,9 @@ def patterns(text: str) -> list[str]:
 
 
 def _segment(seg: str) -> str:
+    """One folder or file name of a pattern as a regex; a hidden name matches only a pattern that starts with a dot."""
     if seg == "**":
-        return r"(?:[^/.][^/]*/)*"                     # any number of folders, none hidden
+        return r"(?:[^/.][^/]*/)*"  # any number of folders, none hidden
     body = "".join("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch) for ch in seg)
     return ("" if seg.startswith(".") else r"(?!\.)") + body
 
@@ -158,6 +164,7 @@ def walk(folder: Path) -> tuple[list[str], list[str]]:
                 go(p, rel + "/")
             elif p.is_file():
                 files.append(rel)
+
     go(folder, "")
     return sorted(files), sorted(dangling)
 
@@ -181,6 +188,7 @@ def listing_sha256(text: str) -> str:
 
 
 def parse_listing(text: str, where: str) -> dict[str, str]:
+    """{path: sha256} from a folder's listing file; `where` names the file in an error."""
     out = {}
     for n, line in enumerate(lines(text), start=1):
         if not line:
@@ -193,6 +201,7 @@ def parse_listing(text: str, where: str) -> dict[str, str]:
 
 
 def sha256(path: Path) -> str:
+    """A file's SHA-256 digest, as hexadecimal."""
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(1 << 20), b""):  # literal: 1 MiB reads
@@ -207,7 +216,7 @@ def folder_problems(e: dict, folder: Path, listings: Path, hashes: bool = True) 
     if not folder.is_dir():
         return [f"{param}: missing ({folder})"]
     listing = listings / f"{param}.sha256"
-    shown = f"analysis/{LISTINGS}/{param}.sha256"           # literal: the listing, as messages name it
+    shown = f"analysis/{LISTINGS}/{param}.sha256"  # literal: the listing, as messages name it
     try:
         text = listing.read_text(encoding="utf-8")
     except OSError:
@@ -220,14 +229,22 @@ def folder_problems(e: dict, folder: Path, listings: Path, hashes: bool = True) 
         return [f"{param}: {err}"]
     files, dangling = matching(folder, patterns(e["files"]))
     out = [f"{param}: {rel} missing ({folder})" for rel in sorted(set(listed) - set(files))]
-    out += [f"{param}: {rel} is new: it matches {e['files']!r} but isn't in {shown} ({folder})"
-            for rel in files if rel not in listed]
+    out += [
+        f"{param}: {rel} is new: it matches {e['files']!r} but isn't in {shown} ({folder})"
+        for rel in files
+        if rel not in listed
+    ]
     if hashes:
-        out += [f"{param}: {rel}: its contents differ from the version accepted on {when} ({folder})"
-                for rel in files if rel in listed and sha256(folder / rel) != listed[rel]]
+        out += [
+            f"{param}: {rel}: its contents differ from the version accepted on {when} ({folder})"
+            for rel in files
+            if rel in listed and sha256(folder / rel) != listed[rel]
+        ]
     elif not out and sum((folder / rel).stat().st_size for rel in files) != e["bytes"]:
-        out.append(f"{param}: its files total {sum((folder / rel).stat().st_size for rel in files)} bytes, but "
-                   f"{e['bytes']} were accepted on {when} ({folder})")
+        out.append(
+            f"{param}: its files total {sum((folder / rel).stat().st_size for rel in files)} bytes, but "
+            f"{e['bytes']} were accepted on {when} ({folder})"
+        )
     return out
 
 
@@ -247,14 +264,16 @@ def problems(entries: list[dict], path_of, hashes: bool = True, listings: Path |
         if not path.is_file():
             out.append(f"{e['param']}: missing ({path})")
         elif path.stat().st_size != e["bytes"]:
-            out.append(f"{e['param']}: {path.stat().st_size} bytes, but {e['bytes']} were accepted on {e['accepted']} "
-                       f"({path})")
+            out.append(
+                f"{e['param']}: {path.stat().st_size} bytes, but {e['bytes']} were accepted on {e['accepted']} ({path})"
+            )
         elif hashes and sha256(path) != e["sha256"]:
             out.append(f"{e['param']}: its contents differ from the version accepted on {e['accepted']} ({path})")
     return out
 
 
 def main() -> int:
+    """Checks every input inputs.yml declares; 0 when all match, 1 with the problems, 2 when it can't read them."""
     here = Path(__file__).resolve().parent
     try:
         spec = importlib.util.spec_from_file_location("_kit_project_params", here / "params.py")
@@ -266,9 +285,11 @@ def main() -> int:
         return 2
     found = problems(entries, params.param_path, listings=here / LISTINGS)
     if found:
-        print("check_inputs: these inputs don't match analysis/inputs.yml; obtain the accepted versions, or accept the "
-              "new ones (research-kit's inputs.py accept) with the user's agreement:\n  " + "\n  ".join(found),
-              file=sys.stderr)
+        print(
+            "check_inputs: these inputs don't match analysis/inputs.yml; obtain the accepted versions, or accept the "
+            "new ones (research-kit's inputs.py accept) with the user's agreement:\n  " + "\n  ".join(found),
+            file=sys.stderr,
+        )
         return 1
     print(f"inputs: {len(entries)} match analysis/inputs.yml")
     return 0

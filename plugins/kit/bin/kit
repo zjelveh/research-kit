@@ -3,7 +3,9 @@
 #   kit <script>.py [args]             a script from the plugin's scripts/
 #   kit which|customize <item> [name]  the personal layer (spec §2); kit where: the personal folder
 #   kit python [args]                  the kit's Python itself
-#   kit setup                          create the Python environment if needed, and the stable path
+#   kit setup                          create the Python environment if needed, install the pinned packages it lacks,
+#                                      and make the stable path
+#   kit format <file>...               lay out R files with Air and Python files with ruff (code rules spec §4)
 #   kit session-start                  the SessionStart hook
 #   kit post-fetch                     the PostToolUse hook on WebFetch: stores the file it saved (source library spec §5)
 #   kit pre-tool                       the PreToolUse hook on edits, web searches and skills: the reminders (kit hooks spec §3)
@@ -38,6 +40,24 @@ kit_project() {  # is $1, or a folder above it, a kit project? Symlinks are reso
 
 drain() { [ -t 0 ] || cat >/dev/null; }   # the hook's JSON on stdin, unused on these paths
 
+missing_pins() {  # the pins of requirements.txt the environment lacks or has at another version, one per line
+    "$py" - "$plugin/requirements.txt" <<'EOF'
+import importlib.metadata as metadata
+import sys
+
+for line in open(sys.argv[1], encoding="utf-8"):
+    name, eq, want = line.split("#", 1)[0].strip().partition("==")
+    if not eq:
+        continue
+    try:
+        have = metadata.version(name.strip())
+    except metadata.PackageNotFoundError:
+        have = None
+    if have != want.strip():
+        print(f"{name.strip()}=={want.strip()}" + (f" (has {have})" if have else ""))
+EOF
+}
+
 need_env() {
     [ -z "$bad" ] || { echo "kit: $bad" >&2; exit 2; }
     env_ok && return 0
@@ -66,8 +86,29 @@ setup)
             echo "kit setup: creating $venv failed" >&2
             exit 2
         }
+    else
+        missing=$(missing_pins) || { echo "kit setup: cannot read the installed packages of $venv" >&2; exit 2; }
+        failed=
+        if [ -n "$missing" ]; then
+            list=$(printf '%s\n' "$missing" | sed 's/ (has .*//' | tr '\n' ' ' | sed 's/ $//')
+            if ! command -v uv >/dev/null 2>&1; then
+                failed="kit setup: $venv lacks $list; uv is not on the PATH; install it (https://docs.astral.sh/uv/) and rerun"
+            else
+                printf 'kit setup: installing into %s: %s\n' "$venv" "$(printf '%s\n' "$missing" | tr '\n' ' ' | sed 's/ $//')" >&2
+                uv pip install --quiet --python "$py" -r "$plugin/requirements.txt" ||
+                    failed="kit setup: installing $list into $venv failed; it needs the network once"
+            fi
+        fi
+        if [ -n "$failed" ]; then   # the environment still runs the kit, so the stable path is made all the same
+            "$py" "$plugin/scripts/stable_path.py" --incomplete
+            echo "$failed" >&2
+            exit 2
+        fi
     fi
     exec "$py" "$plugin/scripts/stable_path.py" ;;
+format)
+    need_env
+    exec "$py" "$plugin/scripts/code_format.py" "$@" ;;
 session-start)
     if ! kit_project "$PWD" && ! kit_project "${CLAUDE_PROJECT_DIR:-/}"; then
         drain
@@ -129,6 +170,6 @@ python)
     need_env
     exec "$py" "$plugin/scripts/$cmd" "$@" ;;
 *)
-    echo "usage: kit setup | session-start | post-fetch | pre-tool | post-bash | which|customize <item> [name] | where | python [args] | <script>.py [args]" >&2
+    echo "usage: kit setup | format <file>... | session-start | post-fetch | pre-tool | post-bash | which|customize <item> [name] | where | python [args] | <script>.py [args]" >&2
     exit 2 ;;
 esac

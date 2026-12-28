@@ -50,7 +50,7 @@ def test_r_package(tmp_path):
 @needs_uv
 def test_r_missing_dependency_refused_and_rolled_back(tmp_path):
     p = cmd_new("demo", tmp_path, ["python"])
-    write(p / "analysis" / "x.R", "library(notARealPkg123)\n")
+    write(p / "analysis" / "x.R", "# Loads a package no library has.\nlibrary(notARealPkg123)\n")
     subprocess.run(["git", "-C", str(p), "add", "analysis/x.R"], check=True)
     subprocess.run(["git", "-C", str(p), "commit", "-qm", "x"], check=True)
     head = out(p, "git", "rev-parse", "HEAD")
@@ -67,7 +67,7 @@ def test_project_library_only_dependency_accepted(tmp_path):
     write(src / "DESCRIPTION", "Package: onlyproj\nTitle: T\nVersion: 0.0.1\nAuthors@R: person(\"A\", email = \"a@b.c\", role = c(\"aut\", \"cre\"))\nDescription: T.\nLicense: GPL (>= 3)\nEncoding: UTF-8\n")
     write(src / "NAMESPACE", "")
     out(p, "Rscript", "-e", f"stopifnot(startsWith(.libPaths()[1], normalizePath(getwd()))); renv::install('{src}', prompt = FALSE); renv::snapshot(prompt = FALSE)")
-    write(p / "analysis" / "uses.R", "library(onlyproj)\n")
+    write(p / "analysis" / "uses.R", "# Loads a package only the project library has.\nlibrary(onlyproj)\n")
     subprocess.run(["git", "-C", str(p), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(p), "commit", "-qm", "uses onlyproj"], check=True)
     out(p, "Rscript", "-e", "renv::snapshot(prompt = FALSE)")
@@ -81,7 +81,7 @@ def test_project_library_only_dependency_accepted(tmp_path):
 @needs_uv
 def test_add_language_r_hydrates_user_library_dependency(tmp_path):
     p = cmd_new("demo", tmp_path, ["python"])
-    write(p / "analysis" / "x.R", "library(jsonlite)\n")
+    write(p / "analysis" / "x.R", "# Loads a package from the user library.\nlibrary(jsonlite)\n")
     subprocess.run(["git", "-C", str(p), "add", "analysis/x.R"], check=True)
     subprocess.run(["git", "-C", str(p), "commit", "-qm", "x"], check=True)
     head = out(p, "git", "rev-parse", "HEAD")

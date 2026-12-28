@@ -39,6 +39,20 @@ reads of the library's data, found by text:
 
 {{CODE_MAP}}
 
+## Names and comments
+
+The kit's code rules are in `{{CODE_RULES_FILE}}`. The commit check refuses some of them. These are left to you:
+{{REVIEW_RULES}}
+
+Check the change's new and changed names and comments against them. Report each line that breaks a rule as a finding
+of category `rule`. Quote the rule and cite the rules file.
+
+{{SHORT_FORMS}}
+
+The change adds these exceptions. `# allowed:` exempts a line from a code rule, and `# literal:` keeps a typed value or
+a settings word in the code. Report each reason that doesn't justify its exception, as for `# distinct:`:
+{{EXCEPTIONS}}
+
 ## Requirements to check
 
 The files whose rules govern this change:

@@ -82,7 +82,7 @@ def test_the_templates_loading_lines_become_the_projects_emitter(tmp_path, capsy
     assert '_emit = "analysis/numbers/numbers_emit.py"  # the project\'s copy of the kit\'s emitter' in py
     assert "KIT_NUMBERS_EMIT" not in py and "It also runs on its own from the project root" in py
     r = (p / "analysis/numbers/make_numbers.R").read_text()
-    assert r.startswith("# Computes") and 'source("analysis/numbers/numbers_emit.R")  # the project' in r
+    assert r.startswith("# Computes") and 'source("analysis/numbers/numbers_emit.R") # the project' in r
     assert "KIT_NUMBERS_EMIT" not in r and "It also runs on its own" in r
     assert (p / "analysis/numbers/numbers_emit.py").read_bytes() == (SCRIPTS / "numbers_emit.py").read_bytes()
     assert (p / "analysis/params.yml").read_text().endswith(
@@ -92,6 +92,26 @@ def test_the_templates_loading_lines_become_the_projects_emitter(tmp_path, capsy
     out = subprocess.run([sys.executable, "analysis/numbers/make_numbers.py"], cwd=p, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr                      # it now runs on its own
     assert "\\newcommand{\\pyValue}{0.5}" in (p / "paper/generated/numbers.tex").read_text()
+
+
+def test_formatted_scripts_are_moved_onto_the_emitter_and_stay_formatted(tmp_path, capsys):
+    import code_format
+    if code_format.problem("python") or code_format.problem("r"):
+        pytest.skip("the kit's environment lacks a formatter")
+    p = project(tmp_path, languages="[r, python]", r=R_ENV)
+    write(p / "air.toml", code_format.TOOLS["r"].text)
+    write(p / "ruff.toml", code_format.TOOLS["python"].text)
+    for rel in ("analysis/numbers/make_numbers.R", "analysis/numbers/make_numbers.py"):
+        write(p / rel, code_format.formatted(p, rel, (p / rel).read_text()))
+    assert "if (!nzchar(emit)) {\n" in (p / "analysis/numbers/make_numbers.R").read_text()     # Air's braces
+    sh(p, "add", "-A")
+    sh(p, "commit", "-qm", "formatted")
+    committed = numbers_add.cmd_add_numbers(p)
+    assert "analysis/numbers/make_numbers.R" in committed and "analysis/numbers/make_numbers.py" in committed
+    assert "change it by hand" not in capsys.readouterr().out
+    for rel in ("analysis/numbers/make_numbers.R", "analysis/numbers/make_numbers.py"):
+        text = (p / rel).read_text()
+        assert "KIT_NUMBERS_EMIT" not in text and code_format.is_formatted(p, rel, text) is True
 
 
 def test_a_typed_path_to_the_kits_emitter_is_rewritten(tmp_path):

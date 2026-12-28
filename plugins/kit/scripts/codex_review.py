@@ -27,8 +27,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib import (CONFIG_REL, PLUGIN_ROOT, GitTimeout, KitError, claude_config_dir, git, git_timeout,  # noqa: E402
-                    in_effect, read_env, time_left)
+                    in_effect, load_config, read_env, time_left)
 import code_map  # noqa: E402
+import code_rules  # noqa: E402
+import lint_code  # noqa: E402
 
 CODE_EXT = {".R", ".r", ".Rmd", ".qmd", ".py", ".sh", ".sql", ".stan", ".jl", ".do"}
 TEMPLATES = PLUGIN_ROOT / "templates" / "review"
@@ -380,8 +382,47 @@ def requirements(project: Path) -> str:
     return "\n".join(lines)
 
 
+UNREAD = "Python that doesn't parse, so its exceptions aren't listed"
+
+
+def exceptions(project: Path, start: str, reviewed: str) -> list[tuple[str, str]]:
+    """Every `# allowed:` and `# literal:` reason the change adds (code rules spec §7.3), as (file:line, the escape and
+    its reason), from the lines `git diff <start> <reviewed>` adds to R and Python files. Comments are read as the code
+    rules read them, so a # inside a string is no comment."""
+    out = []
+    for rel, (lines, _) in sorted(lint_code.changes(project, [start, reviewed]).items()):
+        src = code_rules.read(rel, lint_code._git_text(project, "show", f"{reviewed}:{rel}"))
+        if src is None:
+            out.append((rel, UNREAD))
+            continue
+        out += [(f"{rel}:{n}", f"# {kind}: {reason}") for n, kind, reason in code_rules.escape_reasons(src, lines)]
+    return out
+
+
+def exception_list(found: list) -> str:
+    """The exceptions as a Markdown list, for the brief and the report."""
+    return "\n".join(f"- `{where}`: `{what}`" if what.startswith("#") else f"- `{where}`: {what}"
+                     for where, what in found) or "- none"
+
+
+def names_and_comments(project: Path) -> tuple[str, str]:
+    """The code rules left to review, as a list, and the short forms a name may use, the kit's and the project's (code
+    rules spec §7.3). Outside a kit project neither applies."""
+    if not (project / CONFIG_REL).is_file():
+        return ("- none: this repo isn't a research-kit project, so these rules don't apply",
+                "No short forms apply, since this repo isn't a research-kit project.")
+    own = (load_config(project).get("code") or {}).get("short_forms", [])
+    kit = ", ".join(f"`{n}`" for n in code_rules.kit_rules()["short_forms"])
+    more = ", and " + ", ".join(f"`{n}`" for n in own) + " (the project's)." if own else ". The project adds none."
+    return "\n".join(f"- {text}" for text in code_rules.review_rules()), \
+        f"Short forms a name may use: {kit} (the kit's){more}"
+
+
 def fill_brief(project: Path, start: str, how: str, head: str, reviewed: str, dirty: bool,
-               files: list[str], plan: Path | None, author: str | None) -> str:
+               files: list[str], plan: Path | None, author: str | None,
+               found: list[tuple[str, str]] | None = None) -> str:
+    """The brief, filled in; found: the exceptions the change adds, when already read."""
+    rules, short = names_and_comments(project)
     values = {
         "PROJECT": str(project), "START": start, "START_HOW": how, "HEAD": head, "REVIEWED": reviewed,
         "STATE": "uncommitted work included, as a snapshot commit on top of HEAD" if dirty
@@ -392,6 +433,10 @@ def fill_brief(project: Path, start: str, how: str, head: str, reviewed: str, di
         "PLAN": f"`{plan}`" if plan else "none",
         "AUTHOR": author.strip() if author and author.strip() else "(none given)",
         "CODE_MAP": code_map.review_section(project, files, start),
+        "CODE_RULES_FILE": str(code_rules.RULES_FILE),
+        "REVIEW_RULES": rules,
+        "SHORT_FORMS": short,
+        "EXCEPTIONS": exception_list(exceptions(project, start, reviewed) if found is None else found),
     }
     text = BRIEF_TEMPLATE.read_text(encoding="utf-8")
     for key, value in values.items():
@@ -570,6 +615,7 @@ def render_report(data: dict, meta: dict) -> str:
                   f"**Suggested fix:** {f['suggested_fix']}", ""]
     if not data["findings"]:
         lines += ["None.", ""]
+    lines += ["## Exceptions the change adds", "", exception_list(meta.get("exceptions") or []), ""]
     lines += ["## Verified", ""] + [f"- {v}" for v in data["verified"]] + ["", "## Not checked", ""]
     lines += [f"- {v}" for v in data["not_checked"]]
     return "\n".join(lines) + "\n"
@@ -624,14 +670,18 @@ def review(project: Path, base: str | None, brief_file: Path | None, plan: Path 
     meta = {"reviewer": "codex", "folder": folder.name, "codex_version": None, "model": None,
             "effort": None, "base": start, "head": head, "reviewed": None, "dirty": None,
             "changed_files": files, "started": now_iso(), "finished": None, "duration_s": None,
-            "status": "error", "command": None, "stderr_tail": None, "notes": []}
+            "status": "error", "command": None, "stderr_tail": None, "notes": [], "exceptions": None}
     t0, tmp = time.monotonic(), None
     try:
         if author is not None:
             (folder / "author_brief.md").write_text(author, encoding="utf-8")
         meta["reviewed"], meta["dirty"] = snapshot(project, folder.name, exclude=out)
-        brief = fill_brief(project, start, how, head, meta["reviewed"], meta["dirty"], files, plan, author)
+        meta["exceptions"] = found = exceptions(project, start, meta["reviewed"])
+        brief = fill_brief(project, start, how, head, meta["reviewed"], meta["dirty"], files, plan, author, found)
         (folder / "brief.md").write_text(brief, encoding="utf-8")
+        if found:
+            print(f"codex_review: the change adds {len(found)} exception{'' if len(found) == 1 else 's'} (# allowed: "
+                  "or # literal:):\n" + "\n".join(f"  {where}: {what}" for where, what in found), flush=True)
         codex = codex_path()
         meta["codex_version"] = codex_version(codex)
         meta["model"], meta["effort"] = codex_model()

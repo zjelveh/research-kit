@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_format  # noqa: E402
 import kit_params  # noqa: E402
 import scaffold  # noqa: E402
 from code_scan import library_folders, r_file  # noqa: E402
@@ -217,11 +218,13 @@ def cmd_add_tables(lang: str, project: Path, into: str | None = None, stars: str
     target = f"{folder}/{WRITERS[lang]}"
     template = TEMPLATES / WRITERS[lang]
     path = project / target
+    scaffold.require_formatters(project, [lang])
+    content = code_format.as_copied(project, target, template.read_bytes().decode("utf-8")).encode("utf-8")
     if path.exists() or path.is_symlink():
         if not path.is_file() or not scaffold.kits_file(path):
             raise KitError(f"{target} already exists and is not the kit's writer; rename or move it, then rerun "
                            "add-tables")
-        status = "current" if path.read_bytes() == template.read_bytes() else "kept"
+        status = "current" if path.read_bytes() == content else "kept"
     else:
         status = "new"
 
@@ -295,7 +298,7 @@ def cmd_add_tables(lang: str, project: Path, into: str | None = None, stars: str
     try:
         if status == "new":
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(template.read_bytes())
+            path.write_bytes(content)
         if missing:
             text = params.read_bytes().decode("utf-8")
             nl = "\r\n" if "\r\n" in text else "\n"            # keep the file's own line endings
