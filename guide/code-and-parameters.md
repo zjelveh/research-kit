@@ -148,6 +148,22 @@ code:
 - The layout check is on in a project that has `air.toml` or `ruff.toml`. New projects have them. In an older project, `kit scaffold.py add-format` writes and commits them, and formats no file.
 - Where the check is on, a commit is refused when a new file, or a file that was formatted before, isn't in the formatter's layout. Old files that were never formatted aren't checked.
 
+### Cleaning up existing code
+
+When you ask for a cleanup, `/kit:code` changes the layout, comments, names, typed numbers and table code of the scripts the paper runs. The paper's results stay the same, and `kit cleanup.py` checks that:
+
+| Command | What it does |
+|---|---|
+| `list` | Counts what the code rules find in the code the paper runs, by step and by file |
+| `layout` | Formats that code in one commit, after checking that each file is still the same code |
+| `same` | Says whether the changed files are still the same code, apart from layout and comments |
+| `rerun <script>` | Runs the script with the old code and with the new, in two copies of the project. It compares every file the script writes, and lists the changed lines that didn't run. |
+
+- You see each batch of new names and parameters before the change, and each table before and after.
+- `rerun` ends with "passed", "not passed" or "for the user to see". The last means that no number in the files changed, but there is a difference to look at, such as a table's new layout.
+- The scripts that `rerun` runs can't change your files. They write only to the copies, and have no network unless you allow it.
+- `rerun` needs Linux and [bubblewrap](https://github.com/containers/bubblewrap). The other commands don't.
+
 ## Data the paper starts from
 
 Some files git can't hold: large, restricted or case-level data another pipeline makes. They are declared in `analysis/inputs.yml` with `kit inputs.py add`. Each entry records:

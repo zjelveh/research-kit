@@ -211,6 +211,17 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - An editor with its own Air (Positron includes one) may have another version, which can lay out some lines differently. The commit check uses the kit's version, so run `kit format`.
 - The check reads `air.toml` and `ruff.toml` as they are on disk. A file's old version is also judged by the new settings, so a commit that changes the settings can let through a file that was formatted under the old ones and no longer is.
 
+## Cleaning up code (`cleanup.py`)
+
+- `rerun` needs Linux and bubblewrap. Without them, `same` still checks changes to layout and comments.
+- `rerun` checks only the scripts you give it, with today's data and settings. It names the other scripts that use the change.
+- A changed line counts as run even when only part of it ran, such as one side of `ifelse()`.
+- For a line that didn't run, the check looks up each name in it. It can't follow a column or a list item that got a new name, a name put together from parts, or arguments given to `do.call()` in a list.
+- A new value counts as used once one line that uses it has run. The check doesn't see it when that line only passes the value on to code that didn't run.
+- Results that differ from run to run, such as matplotlib's SVG files, don't pass even with the old code. Leave them out with `--ignore`.
+- The copies have links to files over 5 MB, and scripts can't write to those files unless you name them with `--copy`.
+- Changed shell, Makefile, Quarto and notebook files are named, but not checked.
+
 ## Code map (`code_map.py`)
 
 - Caller counts, parameter users and paper-output writers are found by text, not by running code. A name built at run time is missed. A paper output's writer is a file that quotes its name or stem, or reads a parameter whose value ends in it. With a run-all only the files the pipeline runs and explore files count, so a check outside the pipeline that lists the tables isn't a writer, but a pipeline step that only checks that a result exists is; with no run-all, every code file but tests and archived ones counts.

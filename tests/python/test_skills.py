@@ -99,10 +99,12 @@ def test_code_skill_reads_the_map_first_and_states_the_hard_rule():
     assert text.index("**(hard rule)**") < text.index("## 1. Map first")
     assert text.index("code_map.py --project") < text.index("## 2.")
     assert "analysis/explore/YYYY-MM-DD-<topic>" in text and "check-ignore" in text and "# literal: <reason>" in text
-    assert "--files" in text and "--all" in text and "scaffold.py add-params" in text
+    assert "--files" in text and "follow section 8" in text and "scaffold.py add-params" in text
     for heading in ("## 1. Map first", "## 2. Where the code goes", "## 3. Parameters", "## 4. The library",
-                    "## 5. Methods and settings", "## 6. Before showing the code"):
+                    "## 5. Methods and settings", "## 6. Before showing the code", "## 8. Cleaning up existing code"):
         assert heading in text
+    for command in ("cleanup.py list", "cleanup.py layout", "cleanup.py same", "cleanup.py rerun"):
+        assert command in text
 
 
 def test_checkpoint_reports_the_code_map_and_the_readme_lists_code():

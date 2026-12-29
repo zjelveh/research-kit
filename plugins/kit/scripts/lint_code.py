@@ -822,40 +822,51 @@ def code_rule(finding: str) -> re.Match | None:
     return re.match(rf"(?:.*?):\d+: ({names}): ", finding)
 
 
-def backlog(project: Path) -> str:
+def all_findings(project: Path, only: set[str] | None = None) -> tuple[list[str], list[str], list[str]]:
+    """Every finding in the project's code, or in the files `only` names; the parameter files' problems; and the notes
+    on formatting."""
     cfg = load_config(project)
     library = library_folders(project, cfg)
     pipe, expl, problems = kit_params.load(project)
-    per_file, kinds = Counter(), Counter()
     lists = code_rules.lists(cfg)
-    found = [line for rel in code_files(project, cfg, library)[0]
+    found = [line for rel in code_files(project, cfg, library)[0] if only is None or rel in only
              for line in lint_text(rel, (project / rel).read_text(encoding="utf-8", errors="replace"),
                                    classify(rel, library), None, pipe, expl, {}, frozenset(),
                                    rel in cfg.get("run_all", []), (), code_rules.Gone(), lists)]
     texts = library_texts(project, cfg, library, None)
-    found += near_copies(texts, {rel: None for rel in texts}, {})
-    listed = git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
-    renv = {a: (project / a / RENVIGNORE).read_text(encoding="utf-8", errors="replace")
-            if (project / a / RENVIGNORE).is_file() else None
-            for a in r_archive_folders([f for f in listed if (project / f).is_file()], cfg)}
-    found += renvignore_findings(renv)
-    unformatted, notes = backlog_formatting(project, cfg, library)
-    found += unformatted
-    for line in found:
-        per_file[FINDING.match(line).group(1)] += 1
-        kinds[line.split(": typed ", 1)[1].split(" ")[0] if ": typed " in line else
-              rule.group(1) if (rule := code_rule(line)) else
-              "not formatted" if NOT_FORMATTED in line else
-              "function" if " in a pipeline script:" in line else
-              "near copy" if NEAR in line else
-              "renvignore" if RENV in line else "parameter use"] += 1
+    found += [line for line in near_copies(texts, {rel: None for rel in texts}, {})
+              if only is None or FINDING.match(line).group(1) in only]
+    if only is None:
+        listed = git_names(project, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+        renv = {a: (project / a / RENVIGNORE).read_text(encoding="utf-8", errors="replace")
+                if (project / a / RENVIGNORE).is_file() else None
+                for a in r_archive_folders([f for f in listed if (project / f).is_file()], cfg)}
+        found += renvignore_findings(renv)
+    unformatted, notes = backlog_formatting(project, cfg, library, only)
+    return found + unformatted, problems, notes
+
+
+def kind_of_finding(line: str) -> str:
+    return (line.split(": typed ", 1)[1].split(" ")[0] if ": typed " in line else
+            rule.group(1) if (rule := code_rule(line)) else
+            "not formatted" if NOT_FORMATTED in line else
+            "function" if " in a pipeline script:" in line else
+            "near copy" if NEAR in line else
+            "renvignore" if RENV in line else "parameter use")
+
+
+def backlog(project: Path) -> str:
+    found, problems, notes = all_findings(project)
+    per_file = Counter(FINDING.match(line).group(1) for line in found)
+    kinds = Counter(map(kind_of_finding, found))
     head = (f"code gate backlog: {sum(per_file.values())} findings in "
             f"{len(per_file)} files ({', '.join(f'{k} {n}' for k, n in kinds.most_common()) or 'none'})")
     head += "".join(f"; {n}" for n in notes)
     return "\n".join([head, *problems, *(f"{n:6d}  {f}" for f, n in per_file.most_common())])
 
 
-def backlog_formatting(project: Path, cfg: dict, library: list[str]) -> tuple[list[str], list[str]]:
+def backlog_formatting(project: Path, cfg: dict, library: list[str],
+                       only: set[str] | None = None) -> tuple[list[str], list[str]]:
     """A finding for each file in scope that isn't formatted, in the languages where the check is on and the formatter
     can run; and a note for the project's languages whose files weren't counted, with what turns the count on."""
     langs = list(cfg["languages"])
@@ -864,6 +875,8 @@ def backlog_formatting(project: Path, cfg: dict, library: list[str]) -> tuple[li
                and code_format.problem(lang) is not None]
     out = []
     for rel in code_files(project, cfg, library)[0]:
+        if only is not None and rel not in only:
+            continue
         lang = code_format.language(rel)
         if lang is None or lang in off or lang in missing or not code_format.has_settings(project, lang) \
                 or classify(rel, library) in ("test", "archive"):

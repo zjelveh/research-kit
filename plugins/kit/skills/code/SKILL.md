@@ -32,7 +32,7 @@ It lists the library's functions, with how many files call each one, the paramet
 - **Inputs to check:** a declared input that is missing or whose size changed, a pipeline file that writes one, and a maker that isn't a rerunnable build (section 2, retiring a script): `made_by` names explore, scratch or archived code, or a step of the paper's pipeline; an explore script writes the input; the maker, or a script it runs, reads a file the paper's pipeline makes or one only explore code makes, or calls the paper's library. The release audit lists the maker lines too, with the same text. Report each; where a maker moves (into the paper's pipeline, or into a build of its own) is the user's decision, and nothing clears these lines.
 - **The run-all rules** (a section of the map; the summary counts what's broken): each line names a rule the run-all breaks (the input check missing or late, a numbers script not run, a step after one, or a numbers script that can't run without the kit). Fix it in the run-all as the run-all bullet in section 2 says; adding a step or moving the input check is a change to what the pipeline runs, so tell the user. `met` means none is broken.
 - **No `analysis/params.yml`** (a project made before the parameter files): run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" scaffold.py add-params`. It writes the parameter files and readers the project lacks, ignores `analysis/explore/out/`, commits those files, and turns the code check on in the project's hook. It refuses, and changes nothing, when a file of the same name is the project's own. Run it again when `param_path()` is missing: a reader from an older kit version is refreshed.
-- **The user asks for a clean-up of the project's code:** run the map with `--all`, and `"${CLAUDE_PLUGIN_ROOT}/bin/kit" lint_code.py --project "${CLAUDE_PROJECT_DIR}" --all` for the code gate's findings by file, and work from those lists.
+- **The user asks for a clean-up of the project's code:** follow section 8.
 
 ## 2. Where the code goes
 
@@ -156,6 +156,21 @@ The kit's code rules are in `${CLAUDE_PLUGIN_ROOT}/scripts/code_rules.yml`. The 
 - **The project's lists** go under `code:` in `.claude/research.yml`: `short_forms` (its own abbreviations), `fixed_names` (names used outside the code, such as a saved file's columns or a YAML key, which are never renamed) and `settings_words` (more units). Add an entry when the work needs one. The review sees each new entry in the commit.
 - **Exceptions.** A real exception ends the line with `# allowed: <reason>`, or `# literal: <reason>` for a settings word. The reason says why the rule doesn't fit. Review lists every new one for the user.
 
+## 8. Cleaning up existing code
+
+A cleanup changes the layout, comments, names, typed numbers and table code of the scripts the paper runs. The paper's results stay the same, and `"${CLAUDE_PLUGIN_ROOT}/bin/kit" cleanup.py` checks that. Each command below takes `--project "${CLAUDE_PROJECT_DIR}"`.
+
+1. **List.** `cleanup.py list` counts what the code rules find, by step. Give the user the counts and the files with uncommitted changes, which you skip. Stop if an analysis is being redesigned or rerun, because the checks compare with today's results.
+2. **Layout.** If the formatting check is off, ask the user before turning it on (`scaffold.py add-format`). `cleanup.py layout` then formats the files in one commit, after checking that each is still the same code.
+3. **Comments.** Rewrite them by section 7. Dates, approvals and reviews go in the commit message. Commit without asking once `cleanup.py same` passes.
+4. **Names and typed numbers,** in batches. Show the user each batch before you change it: every old name with its new one, and every number with its parameter's name and comment. If two versions of a function give different results, show both results.
+   - Before a rename, search for the name outside the code: columns of saved files, objects in `.rds` files, YAML keys, the manuscript's macros, and strings (`get()`, `do.call()`, `d[["x"]]`). A name used there stays as it is and goes in `fixed_names`.
+   - After the change, run `cleanup.py rerun <script>...`. It runs the scripts with the old code and the new in two copies of the project, compares the results, and lists the changed lines that didn't run. Without a script, it names the scripts that use the change. Tell the user which of them you didn't run.
+5. **Tables,** one at a time, by `/kit:tables`. After `rerun`, show the user the table before and after, with its caption and notes. The new table replaces the old one after the user's yes.
+6. **Changed lines that didn't run.** Add a script that runs them to the `rerun` command. If the project has none, write a short one in `state/checks/` that calls the function on invented data and prints the result. If you can't, put the old line back and tell the user.
+7. **Mistakes.** If you find a mistake in the results, report it to the user and fix it in its own commit, outside the cleanup.
+8. **Commits.** Commit each batch before you start the next, with the check's last line in the message.
+
 ## Pre-send checks
 - [ ] The map was read before writing, and every library function and parameter that fits is used?
 - [ ] (hard rule) No typed number, date or path on a changed line, unless it ends in `# literal: <reason>`?
@@ -180,3 +195,4 @@ The kit's code rules are in `${CLAUDE_PLUGIN_ROOT}/scripts/code_rules.yml`. The 
 - A changed definition has a user that needs the old one.
 - The project has nowhere for tests.
 - The map or the check exits 2.
+- A cleanup's check doesn't pass, or its last line says the user has to see the results.
