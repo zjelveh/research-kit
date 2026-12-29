@@ -136,6 +136,16 @@ class Action:
         return relative(self.path, self.project) if self.path and self.project else None
 
     @cached_property
+    def library(self) -> list[str] | None:
+        """The project's library folders, or None when one is missing: no rule refuses an edit for that."""
+        from code_scan import library_folders
+        from kitlib import KitError
+        try:
+            return library_folders(self.project, self.config)
+        except KitError:
+            return None
+
+    @cached_property
     def paper(self) -> Path:
         return (self.project / self.config["paper_dir"]).resolve()
 
@@ -564,9 +574,11 @@ def new_code(a: Action) -> list:
 
 def code_rules_broken(a: Action) -> list:
     """Rule 9 (code rules spec §7.1): an edit of an R or Python file the commit check reads that adds a line one of the
-    six code rules refuses. The file after the edit is compared with the file before it, with the commit check's own
+    seven code rules refuses. The file after the edit is compared with the file before it, with the commit check's own
     functions (code_rules.py, which reads no parameter file and no pipeline). An edit that leaves Python unparsable,
-    or R with a string that never closes or brackets that don't pair up, gives nothing: it is often half made."""
+    or R with a string that never closes or brackets that don't pair up, gives nothing: it is often half made. A
+    function the edit renames is the old one, as in the commit check. Only this file is read, so a function moved here
+    from another file counts as new."""
     if a.rel is None or a.texts is None or a.path.suffix not in (".py", ".R", ".r") or set_aside(a.rel):
         return []
     from code_scan import in_scope
@@ -578,19 +590,23 @@ def code_rules_broken(a: Action) -> list:
     if src is None or not (src.python or code_rules.r_complete(src)):
         return []
     return code_rules.findings(src, code_rules.added_lines(before, after), [before] if a.path.is_file() else [],
-                               code_rules.Gone(), code_rules.lists(a.config))
+                               code_rules.gone([(a.rel, before, after)]), code_rules.lists(a.config),
+                               writes_plain_tables(a))
+
+
+def writes_plain_tables(a: Action) -> bool:
+    """Whether the library has the kit's plain_tables file for the changed file's language, the commit check's own test
+    for the rule on table LaTeX. When a library folder is missing, the rule is off."""
+    from code_format import language
+    from code_scan import plain_table_languages
+    return a.library is not None and language(a.rel) in plain_table_languages(a.project, a.config, a.library)
 
 
 def quick_question(a: Action) -> bool:
     """Whether the changed file is a quick question's script (the code map's explore class), whose header lines rules
     1 and 2 leave alone. When a library folder is missing, the library counts as empty, so the edit isn't refused."""
-    from code_scan import classify, library_folders
-    from kitlib import KitError
-    try:
-        library = library_folders(a.project, a.config)
-    except KitError:
-        library = []
-    return classify(a.rel, library) == "explore"
+    from code_scan import classify
+    return classify(a.rel, a.library or []) == "explore"
 
 
 def code_rules_reason(found: list) -> str:
@@ -877,7 +893,8 @@ def downloads(a: Action) -> list:
 # match, and so does Figures/); the text of code or LaTeX that draws one; and the files whose text is code or LaTeX,
 # since a note or a log that names ggplot( draws nothing.
 LAYOUT_PATH = re.compile(r"(^|/|_|-)(tables?|figures?|figs?|plots?)(/|_|-|\.)", re.IGNORECASE)
-DRAWING = ("matplotlib", "plt.", "ggplot(", "\\begin{tabular}", "\\begin{longtable}", "tex_table(")
+DRAWING = ("matplotlib", "plt.", "ggplot(", "\\begin{tabular}", "\\begin{longtable}", "tex_table(",
+           "plain_table(")                      # write_plain_table( too
 DRAWING_IN = frozenset({".py", ".R", ".r", ".tex", ".qmd", ".Rmd"})
 
 

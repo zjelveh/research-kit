@@ -10,7 +10,7 @@ import lint_code
 import release
 from build_fixture import git, write
 from kitlib import KitError
-from test_release_audit import MAKE_TABLE, PARAMS, PY_CONFIG, lines
+from test_release_audit import MAKE_TABLE, PARAMS, PLAIN_PARAMS, PLAIN_TABLE, PY_CONFIG, lines, plain_project
 from test_release_audit import project as release_project
 
 FIX = ("a declared input is made by a build that one command reruns, outside explore, scratch and archive folders, or "
@@ -211,6 +211,20 @@ def test_a_declared_input_named_in_a_dict_is_not_a_finding(tmp_path, capsys):
         fh.write("# The y extract\ny_file: 'data/y.csv'\n")
     declare(p, "y_file", "the agency's extract", "data/y.csv")
     assert found(p, capsys) == ([], [])
+
+
+@pytest.mark.parametrize("reads", ["paper/tables/main.tex", "analysis/table_numbers/main.csv"])
+def test_a_maker_that_reads_what_write_plain_table_writes(tmp_path, capsys, reads):
+    params = PLAIN_PARAMS + "# The x extract, made outside the paper\nx_file: 'data/x.csv'\n"
+    maker = f'from params import param_path\nd = open("{reads}").read()\nd.to_csv(param_path("x_file"))\n'
+    p = plain_project(tmp_path, params=params, code={"x/build/make_x.py": maker, "data/.gitignore": "*.csv\n",
+                                                     "analysis/make_table.py": PLAIN_TABLE + 'param_path("x_file")\n'})
+    write(p / "data" / "x.csv", "x\n1\n")
+    declare(p, "x_file", "x/build/make_x.py", "data/x.csv")
+    data, mapped = found(p, capsys)
+    assert data == mapped == [
+        f"x/build/make_x.py:2 (makes x_file): reads {reads} (analysis/make_table.py:12), which the paper's pipeline "
+        "makes: an input can't be made from the paper's own outputs; build this input in the paper's pipeline"]
 
 
 def test_a_project_with_no_run_all_gets_no_reads_check(tmp_path, capsys):

@@ -163,7 +163,7 @@ def output_writers(project: Path, cfg: dict, lits: dict[str, list[tuple[int, str
     parameter those files read. included: pipeline.paper_included's results (None: no paper folder); lits and
     users hold no tests or archived files; counted: the files that may count (with a run-all, the files the
     pipeline runs and explore files), None: all. Each by its path in the paper folder, or from the project root
-    outside it."""
+    outside it. Not the commands file, which every script that calls write_plain_table() writes."""
     if included is None:
         return None
     if counted is not None:
@@ -175,7 +175,7 @@ def output_writers(project: Path, cfg: dict, lits: dict[str, list[tuple[int, str
              not is_label(name)]
     out = {}
     for x in included.files:
-        if x.rel is None:                         # outside the project and the paper folder
+        if x.rel is None or x.commands:           # outside the project and the paper folder
             continue
         p = x.path
         who = {f for f, t in tails.items() if p.name in t or p.stem in t}
@@ -197,6 +197,7 @@ def build(project: Path, near: str | None = None) -> dict:
     funcs, outside, unparsed = [], {}, []
     calls, lits, sigs, defs = defaultdict(set), {}, {}, defaultdict(set)
     users, reads, passed, loader_files = defaultdict(set), [], [], set()
+    kit_words = set()                             # the kit's plain_tables files, whose quoted words name no result
     bodies = []                                   # (class, function) for the near-copy lists
     for f in files:
         cls = classes[f]
@@ -229,6 +230,8 @@ def build(project: Path, near: str | None = None) -> dict:
                 defs[x.name].add(f)
         code_lines = [split_comment(line)[0] for line in lines]
         lits[f] = [(n, s) for n, c in enumerate(code_lines, 1) for s in literals(c)]
+        if pipeline.kits_plain_tables(f, text):
+            kit_words.add(f)
         by_line = defaultdict(set)
         for n, name in lint_code.param_calls(f, text):
             by_line[n].add(name)
@@ -273,7 +276,8 @@ def build(project: Path, near: str | None = None) -> dict:
             "name_repeats": name_repeats, "blocks": blocks,
             "bodies": bodies, "core": core, "near": None if groups is None else sorted(groups, key=lambda g: (
                 not any(classes[b.file] == "library" for b in g), -len(g), min((b.file, b.line) for b in g))),
-            "writers": output_writers(project, cfg, lits, params, users, included, counted), "reads": reads,
+            "writers": output_writers(project, cfg, {f: x for f, x in lits.items() if f not in kit_words}, params,
+                                      users, included, counted), "reads": reads,
             "unparsed": unparsed, "pipeline": pl}
 
 
@@ -481,7 +485,8 @@ def pipeline_section(pl: dict) -> list[str]:
             out.append(f"{x.name}: {x.note}")
             continue
         said = [x.note] if x.note else []        # a header note first, then the files outside the pipeline
-        said += [f"named only outside the pipeline, by {at(x.writers)}"] if x.writers else \
+        verb = "called" if x.kind == "commands" else "named"
+        said += [f"{verb} only outside the pipeline, by {at(x.writers)}"] if x.writers else \
             [] if x.note else ["no script names it"]
         said += ["if it is part of the text, add it to lint.paper.globs in .claude/research.yml"] if x.prose else []
         out.append(f"{x.name}  used by the paper; " + "; ".join(said))

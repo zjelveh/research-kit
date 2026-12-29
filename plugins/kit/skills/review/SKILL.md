@@ -14,10 +14,11 @@ wrong number.
 
 ## 1. Write the author's brief
 
-Write a short file in your scratch folder with three parts:
+Write a short file in your scratch folder with these parts:
 - **Claims:** what the change is meant to do or show. Each numeric claim names its source file or table row.
 - **Weak spots:** where you expect your own mistakes.
 - **Outside the commits:** paths of scratch scripts and results that support a claim (they are reviewed too).
+- **Tables,** if the change touches any: each table whose code or file it changes. Codex checks whether the table's notes still describe it.
 
 ## 2. Run the review
 

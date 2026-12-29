@@ -57,7 +57,7 @@ Run these in the project, with `kit` as in [Running the commands](customizing.md
 |---|---|
 | `kit scaffold.py add-language r\|python` | Adds a language to the project. For a language the project already lists, it sets up the missing environment files. |
 | `kit scaffold.py add-package r\|python` | Gives the project its own R or Python package, under `pkg/` |
-| `kit scaffold.py add-tables r\|python` | Adds the [table writer](numbers-tables-figures.md#the-table-writer) |
+| `kit scaffold.py add-tables r\|python` | Adds the [table files](numbers-tables-figures.md#the-table-files) and their settings |
 | `kit scaffold.py add-numbers` | Lets a project made before kit 0.9 rebuild its numbers without the kit |
 | `kit scaffold.py install-hooks` | Reinstalls the commit hooks after the project folder moves, or when session start says a repo's merge hook is missing or out of date. It keeps the code gate off in a project without the kit's `analysis/params.yml`. |
 | `kit scaffold.py add-params` | Adds the parameter files and the code gate to an older project (see [Projects made before these files](code-and-parameters.md#projects-made-before-these-files)) |

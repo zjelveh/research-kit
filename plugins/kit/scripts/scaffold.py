@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Create a research-kit project (`new`), attach its Overleaf clone (`attach-paper`), add a language or package
 (`add-language`, which also sets up the missing environment of a language research.yml already lists; `add-package`),
-add the parameter files (`add-params`), an R loader (`add-loader`) or the table
-writer (`add-tables`, in tables_add.py), the numbers emitter (`add-numbers`, in numbers_add.py), start a talk (`new-talk`) and rewrite a project's git hooks
+add the parameter files (`add-params`), an R loader (`add-loader`), the two table files (`add-tables`, in tables_add.py)
+or the numbers emitter (`add-numbers`, in numbers_add.py), start a talk (`new-talk`), rewrite a project's git hooks
 (`install-hooks`), and turn the formatting check on (`add-format`). Specs: kit design §5.7, §5.8; languages and
 packages §3; code §6; table writer; code rules §4.
 
@@ -1105,9 +1105,10 @@ def main(argv: list[str] | None = None) -> int:
     ih.add_argument("--project", type=Path, default=Path.cwd())
     ap_ = sub.add_parser("add-params")
     ap_.add_argument("--project", type=Path, default=Path.cwd())
-    tb = sub.add_parser("add-tables", help="add the table writer to the library and its settings to params.yml")
+    tb = sub.add_parser("add-tables", help="add the two table files, the table writer and plain_tables, to the "
+                                          "library, and the settings they read to params.yml")
     tb.add_argument("lang", choices=LANGUAGES)
-    tb.add_argument("--into", help="the library folder to put it in, when several could hold it")
+    tb.add_argument("--into", help="the library folder to put them in, when several could have them")
     stars = tb.add_mutually_exclusive_group()
     stars.add_argument("--stars", help="the star rule as marker:threshold pairs, e.g. '*:0.1,**:0.05,***:0.01'")
     stars.add_argument("--no-stars", action="store_true", help="tables carry no significance stars")

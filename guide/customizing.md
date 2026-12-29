@@ -19,7 +19,7 @@ The rules and the writing voice the kit ships are defaults. The writing voice is
 | `slides-style` | The slide conventions on top of the kit's fixed slide rules | `kit customize slides-style` |
 | `figure-style` | The colour, label and size conventions for figures | `kit customize figure-style` |
 | `referee-checklist` | The questions the referee read asks of a draft, for empirical social science | `kit customize referee-checklist` |
-| `table-style` | The table settings `add-tables` gives a new paper (star rule, decimals, brackets, notes); read entry by entry, so your copy may keep only what it changes | `kit customize table-style` |
+| `table-style` | The table settings `add-tables` gives a new paper, such as the star rule, decimals, brackets and units on intervals; read entry by entry, so your copy may keep only what it changes | `kit customize table-style` |
 | `idiom <id>` | One idiom in the figures catalogue; a new id adds an idiom of your own | `kit customize idiom <id>` |
 | `venue <name>` | Rules for a target journal. The kit ships `undecided`; set a project's venue in its `.claude/research.yml` | `kit customize venue <name>` |
 

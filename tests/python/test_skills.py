@@ -199,10 +199,10 @@ def test_every_convention_by_field_names_its_source():
 
 def test_numbers_points_to_tables_for_the_writer():
     numbers = (SKILLS / "numbers" / "SKILL.md").read_text()
-    assert "/kit:tables" in numbers and "**Adding it:**" not in numbers
+    assert "/kit:tables" in numbers and "add-tables" not in numbers
     assert "table" not in frontmatter(SKILLS / "numbers" / "SKILL.md")[0]["description"].split("blocked")[0]
     tables = (TABLES / "SKILL.md").read_text()
-    assert "**Adding it:**" in tables and "scaffold.py add-tables" in tables and "tables.py render" in tables
+    assert "\n## Add the table files\n" in tables and "scaffold.py add-tables" in tables and "tables.py render" in tables
     readme = (KIT / "README.md").read_text()
     assert "| `/kit:tables` |" in readme and "/kit:code, /kit:tables," in (GUIDE / "how-it-works.md").read_text()
 

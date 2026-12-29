@@ -146,7 +146,7 @@ PATH_CALLS = {"param_path", "param", "Path", "PurePath", "PurePosixPath", "file.
 # Writers the pipeline reader doesn't list (its WRITE pattern covers the rest).
 MORE_WRITERS = {"write_parquet", "write_csv", "write_table", "write_feather", "write_fst", "fst::write_fst", "qsave",
                 "qs::qsave", "joblib.dump", "feather.write_feather", "pq.write_table", "os.replace", "os.rename",
-                "file.rename"}
+                "file.rename", pipeline.TABLE_CALL}
 # Calls whose first argument is a source: an input there is read, and only a later argument is written.
 MOVES = {"shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "shutil.move", "copyfile", "file.copy",
          "os.replace", "os.rename", "file.rename"}

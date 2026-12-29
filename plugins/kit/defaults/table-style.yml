@@ -24,6 +24,9 @@ table_interval_brackets: ['[', ']']
 # What separates an interval's two bounds
 table_interval_sep: ', '
 
+# Whether an interval's bounds have the unit of their estimate too: 20.4% (18.7%, 22.0%), or 20.4% (18.7, 22.0)
+table_interval_units: false
+
 # Decimals for a p-value (more where rounding would put it on the other side of a star threshold, or at zero)
 table_p_decimals: 3
 
@@ -62,3 +65,13 @@ table_tabcolsep: ''
 
 # Row spacing, a factor such as '1.2' ('' keeps LaTeX's)
 table_arraystretch: ''
+
+# The folder in the code repo for each table's plain numbers, tracked in git; '' writes none
+table_numbers_folder: 'analysis/table_numbers'
+
+# The size of the line under a number, such as its standard error, a size name without the backslash; '' for the
+# table's size
+table_below_size: ''
+
+# The space after a row that has a line under its numbers, a LaTeX length; '' for none
+table_row_gap: ''

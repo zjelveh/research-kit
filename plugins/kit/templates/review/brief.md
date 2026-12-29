@@ -85,6 +85,9 @@ How to use them:
   doesn't hold: one function with an argument should do for both.
 - In tables: a negative number printed with a hyphen, stars without a legend, or a legend whose thresholds
   differ from the paper's other tables.
+- For each table whose code or file the change touches: a note that no longer describes the table (its
+  sample, its dates, its unit, how its standard errors were computed). The notes are in the manuscript
+  around the table's `\input`, or in the table's own file. Compare them with the code.
 - Results files and numbers that do not follow from the code. Reproduce key numbers with your own code
   where you can.
 - Paths that matter but no test exercises.

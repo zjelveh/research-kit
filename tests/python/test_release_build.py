@@ -11,7 +11,9 @@ import release_build
 from build_fixture import write
 from kitlib import KitError, load_config
 from numbers_emit import HEADER as NUMBERS_HEADER
-from test_release_audit import FAKE_KEY, HOME, MAIN, PARAMS, PY_CONFIG, RUN_ALL, project
+from test_release_audit import (COMMANDS_TEX, FAKE_KEY, HOME, MAIN, MAKE_FIG, NUMBERS_CSV, NUMBERS_SETTING, PARAMS,
+                                PLAIN_MAIN, PLAIN_PARAMS, PLAIN_TABLE, PY_CONFIG, RUN_ALL, numbers_csv, plain_project,
+                                project)
 
 PARAMS_HOME = PARAMS + f"# The raw cases, on this machine (test)\nraw: '{HOME}/data/raw.csv'\n"
 FILLED = release_build.FILL.sub("Written by the authors.", release_build.TEMPLATE.read_text())
@@ -680,3 +682,50 @@ def test_emails_are_exempt_only_in_the_root_readme_and_package_files(tmp_path, c
         "analysis/README.md", "")
     p2 = ready(tmp_path / "b", readme=FILLED + "\nContact: jane.doe@agency.gov\n")
     assert build(p2, tmp_path / "pkg2") == 0, capsys.readouterr().out
+
+
+# --- tables written by write_plain_table() (plain tables spec section 4) ----------------------------------------------
+def plain_ready(tmp_path, code=None):
+    """plain_project() with a filled REPLICATION.md and the paper's numbers."""
+    return plain_project(tmp_path, code={"REPLICATION.md": FILLED, **(code or {})},
+                         paper={"generated/numbers.tex": NUMBERS})
+
+
+def test_the_package_has_the_commands_file_and_not_the_plain_numbers(tmp_path, capsys):
+    old = "analysis/table_numbers/old.csv"
+    p = plain_ready(tmp_path, code={old: numbers_csv()})
+    out = tmp_path / "pkg"
+    assert build(p, out) == 0, capsys.readouterr().out
+    printed, got = capsys.readouterr().out, files_in(out)
+    assert COMMANDS_TEX in got and "paper/tables/main.tex" in got
+    assert not [f for f in got if f.endswith(".csv") and f != "analysis/s.csv"]
+    assert "analysis/table_numbers/, the tables' plain numbers (1)" in printed
+    assert "plain numbers no pipeline file writes (1)" in printed
+    rec = json.loads((out / "release.json").read_text())
+    assert COMMANDS_TEX in rec["results"] and rec["made_tracked"] == []
+    text = (out / "README.md").read_text()
+    assert f"| `{COMMANDS_TEX}` |  | `analysis/make_table.py:12` |" in text
+    assert "| `paper/tables/main.tex` | `tab:main` | `analysis/make_table.py:12` |" in text
+    assert NUMBERS_CSV not in text and old not in text
+
+
+def test_the_readme_gives_the_line_where_a_script_writes_a_table_in_the_commands_files_folder(tmp_path, capsys):
+    first = PLAIN_TABLE.replace("write_plain_table(table, ", 'write_plain_table(table, "analysis/draft.tex", '
+                                "plain_table_style(param, param_path))\nwrite_plain_table(table, ")
+    p = plain_ready(tmp_path, code={"analysis/make_table.py": first})
+    assert build(p, tmp_path / "pkg") == 0, capsys.readouterr().out
+    assert f"| `{COMMANDS_TEX}` |  | `analysis/make_table.py:13` |" in (tmp_path / "pkg" / "README.md").read_text()
+
+
+def test_the_dataset_list_has_a_file_that_only_looks_like_a_loops_plain_numbers(tmp_path, capsys):
+    loop = PLAIN_TABLE.replace('write_plain_table(table, param_path("table_main"), ', 'for name in ("main",):\n'
+                               '    write_plain_table(table, f"paper/tables/table_{name}.tex", ')
+    weights = "analysis/output/table_weights.csv"
+    p = plain_project(
+        tmp_path, params=PLAIN_PARAMS.replace(NUMBERS_SETTING, "table_numbers_folder: 'analysis/output'\n"),
+        code={"REPLICATION.md": FILLED, "analysis/make_table.py": loop, weights: "town,weight\nA,1\n",
+              "analysis/make_fig.py": MAKE_FIG + f'w = open("{weights}").read()\n'},
+        paper={"generated/numbers.tex": NUMBERS, "main.tex": PLAIN_MAIN.replace("{tables/main}", "{tables/table_main}")})
+    assert build(p, tmp_path / "pkg") == 0, capsys.readouterr().out
+    text = (tmp_path / "pkg" / "README.md").read_text()
+    assert f"`{weights}`" in text and "table_main.csv" not in text

@@ -190,6 +190,8 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - **A unit of time set in a variable first** (`unit <- "month"`, then `floor_date(d, unit)`), passed to the project's own function, or passed to a function the kit doesn't list, such as pandas' `rolling("30D")`.
 - **Commented-out R code written unusually.** The check finds R code in comments by pattern, without parsing it, so `# x = mean(y)` passes.
 - **Deep nesting in R without braces.** The check counts braces.
+- **A replacement in a regular expression,** such as `gsub("ROWS", "\\\\midrule", text)`, where the backslashes are doubled.
+- **Table LaTeX put together from pieces,** such as `"\\" + "midrule"`, or a row whose `&` and `\\` are set in different statements.
 
 ### Refused although legitimate (end the line with `# allowed: <reason>`, or reword it)
 
@@ -199,6 +201,9 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - **A model equation in a Python comment** (`# y = a + b * x`), which reads as code. So does R prose that starts like code (`# if (and only if) …`, `# library(x) is loaded in …`).
 - **A name that ends like a version suffix but isn't one,** such as `mean_tmp` for a temperature. If the name is also used outside the code, add it to `fixed_names`.
 - **A function moved to another file.** The rules on comments, settings words and nesting check its old lines as new ones.
+- **An old table function renamed and edited in one commit.** The table LaTeX rule reads it as new. Rename it in one commit and edit it in the next.
+- **A table function that a merge moves to another file,** when only the branch being merged has it.
+- **A dictionary of regular expressions** with `&` in one and `\\` in another, which reads as a table row.
 
 ## Layout check (`code_format.py`)
 
@@ -273,23 +278,24 @@ The gate blocks a new library function that is 95% or more alike another library
 - **A commit of named paths** (`git commit <paths>`) leaves a baseline the hook set or lowered out of the real index; `/kit:numbers` says how to stage it. This was already true of the numbers check's `.lint_baseline`.
 - **Session start doesn't report table counts.** A table edited on Overleaf first shows up as a blocked local commit.
 
-## Table writer (`tex_tables.R`/`.py`, `tables_add.py`)
+## Table files (`tex_tables`, `plain_tables`, `tables_add.py`)
 
 - **No alignment on the decimal point.** Cells are plain text in `l`, `c` or `r` columns. siunitx `S` and dcolumn `D` columns set their own minus, and the table check skips their cells.
 - **R and Python give the same text** in the tests, on Linux. R prints with the C library's `printf`, Python with its own correctly rounded routine; a platform whose C library rounds differently could differ in the last digit.
-- **A negative interval bound within 5e-7 of zero** prints `$-$0.000000`, the most decimals the writer gives; the table check then warns about a negative zero (a warning, not counted).
-- **A float's legend is found by the markers the writer prints** (`$^{**}$`). A marker typed into a row in another form gets no legend from the writer; the table check still catches it.
-- **`add-tables` checks R name clashes by top-level assignments at the start of a line** in the R library folders. A name assigned another way (`assign()`, `->`, a backticked name, inside `local()`) isn't seen, and a named argument that starts a line inside a multi-line call is read as an assignment.
+- **A negative interval bound within 5e-7 of zero** prints `$-$0.000000`, the most decimals `tex_tables` gives; the table check then warns about a negative zero (a warning, not counted).
+- **A float's legend is found by the markers `tex_tables` prints** (`$^{**}$`). A marker typed into a row in another form gets no legend from it; the table check still catches it.
+- **`add-tables` checks R name clashes by the assignments at the start of a statement,** outside every bracket, in the R library folders. A name assigned with `assign()` or `->`, or inside `if` or `local()`, isn't seen.
 - **`add-tables` lays out a `NAMESPACE` as roxygen writes it** only when roxygen wrote it (its header line, one directive per line); any other `NAMESPACE` gets the new `export()` lines at its end.
-- **The code map counts a quoted parameter name as used** in a file that calls `param()` or `param_path()` with a non-literal argument, as the writer does; in such a file, a string that merely equals a parameter's name also counts.
-- **A writer added before 0.8** lacks `tex_text()`, `label_key()` and `table_label()`, and `add-tables` never overwrites the project's copy: copy the three functions from the kit's template into it.
+- **The code map counts a quoted parameter name as used** in a file that calls `param()` or `param_path()` with a non-literal argument, as the table files do; in such a file, a string that merely equals a parameter's name also counts.
+- **An older or edited `tex_tables` file stays as it is.** When it lacks a function that `plain_tables` calls, `add-tables` names the function and stops. An `interval_cell()` from before kit 0.23 passes that check. With it, a table that has a unit and `table_interval_units: true` stops with an error that says what to copy.
+- **Two tables with the same file name in different folders** write their numbers to one CSV, so the second replaces the first. Give one of them its own `numbers_folder`.
 
 ## Release audit (`release.py audit`)
 
 - **The manuscript is followed by text:** `\input`, `\include`, `\subfile` and `\includegraphics`, with plain path macros and `\graphicspath`; an include inside a macro with arguments (`\newcommand{\fig}[1]{\includegraphics{figures/#1}}`) is listed as one the kit can't follow, and an include in a branch that never compiles is followed anyway. Files in archive folders (`archive/`, `_archive/`, `legacy/`, `retired/`) are never main files, and their includes aren't followed.
-- **A result's writer is found by text:** the table writer's header, a pipeline file naming the file in a quoted string (its name or stem, not a script's name), or a pipeline file using the parameter that holds its path. Naming counts generously (a script that only mentions the file counts as its writer); the clean rerun will show what isn't remade.
+- **A result's writer is found by text:** the table's first line, a pipeline file naming the file in a quoted string (its name or stem, not a script's name), or a pipeline file using the parameter that holds its path. Naming counts generously (a script that only mentions the file counts as its writer); the clean rerun will show what isn't remade.
 - **Data:** a read is a read call or the use of a parameter whose value is a file on this machine; a read of a file not on this machine is skipped, taken to be made at run time (so a missing input isn't named until the rerun). A folder parameter isn't checked, only filename templates read through it, which a folder input (`--files`) declares.
-- **A writer's header names only the script's file name.** A table whose header names a script with a custom `made_by` that no pipeline file has gets no fallback to the other ways of finding a writer: it is a line.
+- **A table's first line names only the script's file name.** A table whose first line names a script with a custom `made_by` that no pipeline file has gets no fallback to the other ways of finding a writer: it is a line.
 - **A contents line is cleared by `release_ok:`**, keyed by the file's path, by a path that ends it (as a run-all names a step from its own folder), or by the name a reader writes (`../data/x.csv`), and a read by `# release-ok: <reason>` on the reader's line (the line stays, naming the next reader, while one isn't cleared). The build still leaves the file out, and lists a cleared run-all step as "(not in the package)"; the clean rerun shows whether the package needed it. Lines that still can't be cleared: credentials, the tree, the environment (but for `# release-ok:` on an import line), `release_exclude:` lines and results outside the project.
 - **The audit's leak scan reads the working tree, not the last commit:** an uncommitted edit that removes a leak clears the audit's line before the commit does (the tree line names the edit); the build scans the last commit's files themselves, so such a leak still refuses it.
 - **Speed:** the audit reads every file the package would hold; a project with large tracked data or logs takes tens of seconds.
@@ -298,11 +304,13 @@ The gate blocks a new library function that is 95% or more alike another library
 - **A credential in a shape not listed isn't found:** an unquoted value (`api_key: abc...` in YAML, `export API_TOKEN=abc...` in a shell), a value set through `os.environ[...] = "..."`, a value on the line after its name (a line continuation, R's `<-` on the line before), a value built by concatenation, and a password inside a URL (`postgres://user:secret@host`). A file the scan can't read (a binary file, an encrypted archive) may hold one; the note names those files.
 - **For a paper file kept from an earlier run, `release_ok:` clears only "no pipeline file writes it"**; its home paths and email addresses are still lines, cleared only by `% release-ok: <reason>` on their own line.
 - **Environment:** R packages from `library()`, `require()` and `pkg::`; Python modules from top-level imports, judged third-party when they are neither in the standard library nor a name among the project's files; `uv.lock` is only checked for locking something besides the project.
+- **Some ways of calling `write_plain_table()` aren't seen:** through a library class's method, a lambda or `partial()` in the library, or a module loaded by its path. The audit then says that no pipeline file writes `table_commands.tex`, and a note says the same of the table's plain numbers. Call it through an ordinary library function, or clear the line with `release_ok:`.
+- **A script that writes tables to two numbers folders:** the audit can't tell which folder each table's numbers go to, so a script that reads one of those CSVs gets a line. When the path is right, clear it with `# release-ok:`.
 
 ## Release build (`release.py build`)
 
 - **The README's labels are found by text:** the `\label` of the table or figure float around a result's include (or around its wrapper's include); a float built by a macro, or a label set elsewhere, leaves the column empty.
-- **A result's writer line** is the first line of the writer that names the file's stem or the parameter holding its path; a writer found only through the table writer's header is shown without a line.
+- **A result's writer line** is the first line of the writer that names the file's stem or the parameter holding its path; a writer found only through the table's first line is shown without a line.
 - **The package's software part** reads `renv.lock` and `uv.lock` as committed; an environment kept elsewhere (conda) isn't described, and the audit's environment line says so first.
 - **A link in the code repo** stays only when it points at a file or folder the package keeps; one pointing outside, or at a file left out, is left out and counted. A result that is a link in the paper clone is followed by the audit to its target.
 - **The package is scanned before it is written:** the build reads every file it will write (from git, the working copy, or its own texts), scans it, and writes only when the scan has passed; a stop (`SIGTERM`, `SIGHUP`, Ctrl-C) removes the folder it was writing, and a folder an earlier build left (`.<out>.building-*`) is removed, and named, at the next build; a line a draft lists for a file outside the project (its absolute path) is printed as the audit has it, a home folder written `~/`.

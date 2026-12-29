@@ -5,7 +5,10 @@ Counted, and gated with a ratchet by the paper repo's pre-commit hook (through l
   - hyphen for minus: a negative number in a table cell, in text mode, printed with a hyphen; or a macro in a
     generated file whose whole value is a negative number written with a hyphen;
   - stars without a legend: a star symbol in a table's cells that its legend doesn't define;
-  - legends that disagree: a table whose legend gives a symbol another threshold than most tables give it.
+  - legends that disagree: a table whose legend gives a symbol another threshold than most tables give it, or a table
+    whose file says it was made with another star rule (its % Stars: line) than its float's \\starlegend gives.
+A legend may be typed or be \\starlegend, read from its definition in the document or in the tables folder's
+table_commands.tex, where write_plain_table() writes it.
 Printed, not counted: negative zero, unresolved table inputs, and files the scanner can't parse (the last two also
 stop the baseline from being lowered). --report lists where the paper mixes two forms of one thing.
 
@@ -93,6 +96,14 @@ _CLAUSE_START = re.compile(r"\.\s|[;:&]|\\par(?![A-Za-z])|\\item(?![A-Za-z])|\\\
 _P = r"(?:\\textit\{p\}|\\emph\{p\}|\\mathit\{p\}|p)"
 _P_VALUE = re.compile(rf"{_P}[ \t]*\$?[ \t]*(?:<|=|>|\\leq?|\\geq?|\$<\$|\$=\$)[ \t]*\$?[ \t]*(0?)\.\d")
 _CAPTION = re.compile(r"\\caption(?:\[[^\]]*\])?\{")
+# The star legend as one command (plain tables spec §4). Its definition has braces inside braces, which _MACRO_DEF
+# can't read.
+_STARLEGEND = re.compile(r"\\starlegend(?![A-Za-z@])")
+_STARLEGEND_DEF = re.compile(r"\\(?:(?P<provide>providecommand)|(?:re)?newcommand|[gex]?def)\*?[ \t]*\{?[ \t]*"
+                             r"\\starlegend(?![A-Za-z@])[ \t]*\}?\s*(?=\{)")
+# The star rule a table was made with, a comment in its file: % Stars: * p<0.10, ** p<0.05, or % Stars: none
+_STARS_LINE = re.compile(r"^[ \t]*%[ \t]*Stars:(.*)$", re.M)
+COMMANDS_FILE = "table_commands.tex"
 _BIG = re.compile(r"(?<![\w.,{}\\])(\d{1,3}(?:(?:,|\{,\}|\\,)\d{3})+|\d{5,})(?![\d.]|\{,\}|,\d|\\,\d)")
 
 
@@ -576,11 +587,14 @@ def _escaped_lines(text: str, marker: str) -> set[int]:
 class Checker:
     """Collects findings over every document of one source, each once by file and position."""
 
-    def __init__(self, src: Source, generated: list[str], newtypes: dict[str, str] | None = None):
+    def __init__(self, src: Source, generated: list[str], newtypes: dict[str, str] | None = None,
+                 starlegend: dict[str, float] | None = None):
         self.src, self.generated, self.newtypes = src, generated, newtypes or {}
+        self.starlegend = starlegend                     # what \starlegend gives where the document doesn't define it
         self.result = Result()
         self.seen: set[tuple] = set()
-        self.units: dict[tuple[str, int], dict] = {}     # (file, line of \begin) -> legend, stars used, raw text
+        self.units: dict[tuple[str, int], dict] = {}     # (file, line of \begin) -> legend, stars used, raw text,
+                                                         # tables made with another star rule
         self.lines: dict[str, list[int]] = {}
         self.escaped: dict[str, set[int]] = {}
         self.unresolved: dict[tuple[str, int], tuple[str, int, str]] = {}   # (file, offset) -> (file, line, name)
@@ -697,6 +711,8 @@ class Checker:
     # legends
     def _units(self, doc: Doc, plain: str, tabs: list[Tabular]) -> None:
         containers = environments(plain, CONTAINERS)
+        stars = star_legend(plain, self.starlegend)
+        plain = stars.text
         for tb in tabs:
             around = [e for e in containers if e.begin <= tb.env.begin and tb.env.end <= e.end]
             if around:
@@ -709,16 +725,29 @@ class Checker:
             if u is None:
                 inside = [c for t2 in tabs if span[0] <= t2.env.begin and t2.env.end <= span[1] for c in t2.cells]
                 cell_spans = [(c.start, c.end) for c in inside]
-                parts = legend_parts(plain, span[0], span[1])
+                parts, given = legend_parts(plain, span[0], span[1]), stars.within(*span)
                 u = self.units[key] = {
                     "raw": doc.text[span[0]:span[1]], "used": set(),
-                    "legend": _legend_dict(parts), "spans": [(a, b) for _, _, a, b in parts],
+                    "legend": {**(given or {}), **_legend_dict(parts)}, "spans": [(a, b) for _, _, a, b in parts],
+                    "made_otherwise": self._made_otherwise(doc, span, given) if around and given is not None else [],
                     "marked": {next(g for g in m.groups() if g) for m in _MARKER.finditer(plain, span[0], span[1])
                                if not any(a <= m.start() < b for a, b in cell_spans)}}
             for c in tb.cells:
                 for m in _CELL_STAR.finditer(plain, c.start, c.end):
                     if not any(a <= m.start() < b for a, b in u["spans"]) and _star_counts(plain, m):
                         u["used"].add(next(g for g in m.groups() if g))
+
+    def _made_otherwise(self, doc: Doc, span: tuple[int, int], given: dict[str, float]) -> list[tuple[str, int, str]]:
+        """(file, offset, what disagrees) for each table in a float whose file says it was made with another star rule
+        than \\starlegend gives now. The line that says so is a comment, so it is read from the text as it is."""
+        out = []
+        for m in _STARS_LINE.finditer(doc.text, *span):
+            made = legend(m.group(1))
+            if made != given and (made or m.group(1).strip() == "none"):
+                out.append((*doc.origin(m.start()),
+                            f"legend disagrees with the table's stars: the table was made with {_rule(made) or 'no stars'}, and "
+                            f"\\starlegend gives {_rule(given) or 'no stars'}; rerun the table's script"))
+        return out
 
     def _inputs(self, doc: Doc, plain: str) -> None:
         """Note each unresolved input inside a table or naming a file in tables/ or generated/; finish() warns
@@ -762,6 +791,8 @@ class Checker:
             if other:
                 detail = ", ".join(f"{s} p<{_fmt(t)} (most tables: {_fmt(ref[s])})" for s, t in sorted(other.items()))
                 self.add(("disagree", f, line), f, line, "disagree", f"legend disagrees with the paper's: {detail}")
+            for table, offset, detail in u["made_otherwise"]:
+                self.add(("stars", table, offset), table, self.line(table, offset), "disagree", detail)
 
 
 def _star_counts(plain: str, m: re.Match) -> bool:
@@ -858,6 +889,34 @@ def legend(plain: str) -> dict[str, float]:
     return _legend_dict(legend_parts(plain))
 
 
+@dataclass
+class StarLegend:
+    """\\starlegend in one text: the legend its definition gives (None with no definition in the paper), and the text
+    with its definitions blanked, since a definition prints no legend where it is."""
+    entries: dict[str, float] | None
+    text: str
+
+    def within(self, lo: int, hi: int) -> dict[str, float] | None:
+        """The legend it gives between lo and hi, None when it isn't used there or has no definition."""
+        return self.entries if _STARLEGEND.search(self.text, lo, hi) else None
+
+
+def star_legend(plain: str, default: dict[str, float] | None = None) -> StarLegend:
+    """\\starlegend in comment-free text; default: the legend it gives when the text doesn't define it. The last
+    definition counts, but a \\providecommand only where no other came before it, as in LaTeX."""
+    entries, text = None, plain
+    for m in _STARLEGEND_DEF.finditer(plain):
+        end = _group_end(plain, m.end())
+        text = _blank(text, m.start(), end)
+        if entries is None or not m.group("provide"):
+            entries = legend(plain[m.end():end])
+    return StarLegend(default if entries is None else entries, text)
+
+
+def _rule(entries: dict[str, float]) -> str:
+    return ", ".join(f"{s} p<{_fmt(t)}" for s, t in sorted(entries.items()))
+
+
 def _fmt(t: float) -> str:
     return f"{t:g}".lstrip("0") if t < 1 else f"{t:g}"
 
@@ -896,7 +955,7 @@ def check(project: Path, cfg: dict, where: str = "worktree") -> Result:
     newtypes: dict[str, str] = {}                           # \newcolumntype from every root, for every table
     for doc in docs + alone:
         newtypes.update(new_column_types(without_skipped(without_comments(doc.text))))
-    checker = Checker(src, generated, newtypes)
+    checker = Checker(src, generated, newtypes, _paper_starlegend(src, docs, tables))
     for doc in docs:
         checker.cells(doc, units=True)
     for doc in alone:
@@ -906,6 +965,15 @@ def check(project: Path, cfg: dict, where: str = "worktree") -> Result:
     checker.finish()
     checker.result.findings.sort(key=lambda x: (x.file, x.line, x.kind, x.detail))
     return checker.result
+
+
+def _paper_starlegend(src: Source, docs: list[Doc], tables: str) -> dict[str, float] | None:
+    """The legend \\starlegend gives in a text that doesn't define it, such as a section read on its own or a talk:
+    from the tables folder's commands file, else from the first document that defines it."""
+    commands = posixpath.join(tables, COMMANDS_FILE)
+    texts = ([src.read(commands)] if src.exists(commands) else []) + [doc.text for doc in docs]
+    found = (star_legend(without_skipped(without_comments(text))).entries for text in texts if "\\starlegend" in text)
+    return next((entries for entries in found if entries is not None), None)
 
 
 def _documents(src: Source, globs: list[str]) -> list[Doc]:
@@ -1015,7 +1083,7 @@ def report(project: Path, cfg: dict) -> list[str]:
             minority = min(by_form, key=lambda k: len(by_form[k]))
             out.append(f"{what}: {', '.join(f'{k} {len(v)}' for k, v in by_form.items())}; the less common form:")
             out += [f"  {w}" for w in by_form[minority]]
-    out += _slide_legends(project, cfg, docs, src, generated)
+    out += _slide_legends(project, cfg, docs, _paper_starlegend(src, docs, tables))
     return out or ["tables: no mixed forms"]
 
 
@@ -1026,19 +1094,22 @@ def _note(forms: dict[str, list[str]], form: str, where: tuple[str, int], seen: 
         forms.setdefault(form, []).append(f"{where[0]}:{where[1]}")
 
 
-def _slide_legends(project: Path, cfg: dict, docs: list[Doc], src: Source, generated: list[str]) -> list[str]:
+def _slide_legends(project: Path, cfg: dict, docs: list[Doc], starlegend: dict[str, float] | None) -> list[str]:
     paper_votes: dict[str, Counter] = {}
     for doc in docs:
         plain = without_skipped(without_comments(doc.text))
+        stars = star_legend(plain, starlegend)
         for e in environments(plain, CONTAINERS):
-            for s, t in legend(plain[e.begin:e.end]).items():
+            for s, t in {**(stars.within(e.begin, e.end) or {}), **legend(stars.text[e.begin:e.end])}.items():
                 paper_votes.setdefault(s, Counter())[t] += 1
     ref = {s: c.most_common(1)[0][0] for s, c in paper_votes.items()}
     out = []
     slides = Source(Path(project))
     for g in cfg["lint"].get("slides", {}).get("globs", []):
         for rel in slides.glob(g):
-            for s, t in legend(without_comments(slides.read(rel))).items():
+            stars = star_legend(without_comments(slides.read(rel)), starlegend)
+            given = stars.within(0, len(stars.text)) or {}
+            for s, t in {**given, **legend(stars.text)}.items():
                 if s in ref and ref[s] != t:
                     out.append(f"slides: {rel}: {s} p<{_fmt(t)}, the paper's {s} p<{_fmt(ref[s])}")
     return out

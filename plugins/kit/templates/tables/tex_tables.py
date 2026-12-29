@@ -204,7 +204,7 @@ def _number(x, what="x"):
     return v
 
 
-def _fixed(v, d):  # allowed: fixed-point notation, not a version
+def _fixed(v, d):
     """v in fixed-point notation with d decimals."""
     return "%.*f" % (d, v)
 
@@ -305,8 +305,9 @@ def se_cell(se, style, decimals=None):
     return style.se_brackets[0] + tex_number(se, style, decimals) + style.se_brackets[1]
 
 
-def interval_cell(lo, hi, style, decimals=None):
-    """An interval: [$-$0.12, 0.30]. A bound that prints as zero but isn't gets more decimals, so its sign shows."""
+def interval_cell(lo, hi, style, decimals=None, prefix="", suffix=""):
+    """An interval: [$-$0.12, 0.30]. A bound that prints as zero but isn't gets more decimals, so its sign shows;
+    prefix goes after each bound's sign (\\$), suffix after its digits (\\%)."""
     if _missing(lo) or _missing(hi):
         return style.missing
     d = style.decimals if decimals is None else _decimals(decimals)
@@ -315,8 +316,8 @@ def interval_cell(lo, hi, style, decimals=None):
         w = d
         while x != 0 and _zero(_fixed(x, w)) and w < MAX_DECIMALS:
             w += 1
-        text = _signed(x, w, style)
-        bounds.append(MINUS + text if x < 0 and _zero(text) else text)
+        text = _signed(x, w, style, prefix=prefix, suffix=suffix)
+        bounds.append(MINUS + text if x < 0 and _zero(_fixed(x, w)) else text)
     return style.interval_brackets[0] + style.interval_sep.join(bounds) + style.interval_brackets[1]
 
 

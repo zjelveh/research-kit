@@ -191,7 +191,7 @@ table_style <- function(param, ...) {
 }
 
 # v in fixed-point notation with d decimals.
-.tex_tables_fixed <- function(v, d) sprintf("%.*f", as.integer(d), v) # allowed: fixed-point notation, not a version
+.tex_tables_fixed <- function(v, d) sprintf("%.*f", as.integer(d), v)
 
 # Whether a number as printed shows no digit but zero, so it takes no sign.
 .tex_tables_zero <- function(text) !grepl("[1-9]", text)
@@ -323,9 +323,10 @@ se_cell <- function(se, style, decimals = NULL) {
   paste0(style$se_brackets[[1L]], tex_number(se, style, decimals), style$se_brackets[[2L]])
 }
 
-#' An interval; a bound that prints as zero but isn't gets more decimals, so its sign shows.
+#' An interval; a bound that prints as zero but isn't gets more decimals, so its sign shows. The prefix goes after
+#' each bound's sign, the suffix after its digits.
 #' @export
-interval_cell <- function(lo, hi, style, decimals = NULL) {
+interval_cell <- function(lo, hi, style, decimals = NULL, prefix = "", suffix = "") {
   .tex_tables_scalar(lo, "lo")
   .tex_tables_scalar(hi, "hi")
   if (is.na(lo) || is.na(hi)) {
@@ -337,8 +338,8 @@ interval_cell <- function(lo, hi, style, decimals = NULL) {
     while (x != 0 && .tex_tables_zero(.tex_tables_fixed(x, w)) && w < .tex_tables_max) {
       w <- w + 1L
     }
-    text <- .tex_tables_signed(x, w, style)
-    if (x < 0 && .tex_tables_zero(text)) paste0(.tex_tables_minus, text) else text
+    text <- .tex_tables_signed(x, w, style, prefix = prefix, suffix = suffix)
+    if (x < 0 && .tex_tables_zero(.tex_tables_fixed(x, w))) paste0(.tex_tables_minus, text) else text
   }
   paste0(
     style$interval_brackets[[1L]],

@@ -602,6 +602,75 @@ def test_rule9_a_new_quick_question_with_its_header_is_not_stopped_by_the_code_r
     assert kind == "deny" and '- line 1: comment history: "2026-11-30"' in reason
 
 
+KIT_FILE = "# The paper's tables as plain data, written by research-kit.\n"
+TOPRULE = ("\\toprule in a string: build a plain table and its layout, and let write_plain_table() write the LaTeX "
+           "(/kit:tables)")
+
+
+def set_library(p, *entries):
+    cfg = p / ".claude" / "research.yml"
+    cfg.write_text(cfg.read_text() + f"library: [{', '.join(entries)}]\n")
+
+
+@pytest.mark.parametrize("rel,old,new,kits", [
+    ("analysis/clean.R", "towns <- read_towns()", 'towns <- read_towns()\ntop <- "\\\\toprule"', "plain_tables.R"),
+    ("analysis/clean.py", "towns = read_towns()", 'towns = read_towns()\ntop = "\\\\toprule"', "plain_tables.py")])
+def test_rule9_table_latex_stops_once_when_the_library_has_the_kits_file(towns, rel, old, new, kits):
+    d = edit(towns, old, new, rel=rel)
+    assert decide(d) is None                                                  # no library
+    set_library(towns, "analysis/lib")
+    assert decide(d) is None                                                  # a library folder that is missing
+    write(towns / "analysis" / "lib" / "helpers.R", "# Helpers.\n")
+    assert decide(d) is None                                                  # the kit's file isn't there
+    other = {"plain_tables.R": "plain_tables.py", "plain_tables.py": "plain_tables.R"}[kits]
+    write(towns / "analysis" / "lib" / other, KIT_FILE)
+    assert decide(d) is None                                                  # only the other language's is
+    write(towns / "analysis" / "lib" / kits, KIT_FILE)
+    assert decide(d) == ("deny", code_reason((3, "markup", TOPRULE)))
+    assert "end the line with `# allowed: <reason>`" in code_reason((3, "markup", TOPRULE))
+    assert decide(d) is None                                                  # once per session
+    again = edit(towns, old, new.replace("toprule", "hline"), rel=rel)
+    assert decide(again) is None
+    assert json.loads(marks_file().read_text()) == ["code:markup"]
+    assert decide({**d, "session_id": "s-2"})[0] == "deny"
+
+
+def test_rule9_an_old_table_function_and_the_kits_own_file_pass(towns):
+    set_library(towns, "analysis/lib")
+    write(towns / "analysis" / "lib" / "plain_tables.R", KIT_FILE + "GAP <- 1\n")
+    draw = '# Draws the towns.\ndraw <- function(rows) {\n  c("\\\\toprule", rows)\n}\n# Counts.\ncount <- function(d) {\n' \
+           "  nrow(d)\n}\n"
+    write(towns / "analysis" / "draw.R", draw)
+    assert decide(edit(towns, "rows)\n}", 'rows, "\\\\bottomrule")\n}', rel="analysis/draw.R")) is None
+    kind, reason = decide(edit(towns, "  nrow(d)", '  c("\\\\hline", nrow(d))', rel="analysis/draw.R"))
+    assert kind == "deny" and "- line 7: table LaTeX: \\hline in a string" in reason
+    moved = edit(towns, "towns <- read_towns()", draw.split("# Counts.")[0].split("\n", 1)[1], rel="analysis/clean.R",
+                 session="s-2")
+    assert "- line 3: table LaTeX" in said(moved) and decide(moved) is None       # one file at a time: one stop
+    d = edit(towns, "GAP <- 1", 'GAP <- "\\\\addlinespace"', rel="analysis/lib/plain_tables.R", session="s-3")
+    assert "table LaTeX" not in said(d)
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("analysis/draw.R", '# Draws the towns.\ndraw <- function(rows) {\n  c("\\\\begin{tabular}{lc}", rows)\n}\n'),
+    ("analysis/draw.py", '# Draws the towns.\ndef draw(rows):\n    # The lines.\n'
+                         '    return ["\\\\begin{tabular}{lc}", *rows]\n')])
+def test_rule9_an_old_table_function_renamed_and_edited_in_one_write_passes(towns, rel, text):
+    """As the commit check decides: what the change took out of the file and what it put in are one function."""
+    set_library(towns, "analysis/lib")
+    for name in ("plain_tables.R", "plain_tables.py"):
+        write(towns / "analysis" / "lib" / name, KIT_FILE)
+    write(towns / rel, text)
+    renamed = text.replace("draw", "draw_towns").replace("{lc}", "{lr}")
+    assert "table LaTeX" not in said(write_file(towns, rel, renamed))
+    both = text + renamed.split("\n", 1)[1]
+    assert "table LaTeX: \\begin{tabular}" in said(write_file(towns, rel, both, session="s-2"))     # a copy is new
+    assert "version suffix: draw_v2" in said(write_file(towns, rel, text.replace("draw", "draw_v2"), session="s-3"))
+    quiet = text.replace("\\\\begin{tabular}{lc}", "Town")
+    write(towns / rel, quiet)
+    assert "table LaTeX" in said(write_file(towns, rel, renamed, session="s-4"))              # it had none before
+
+
 # -- rule 4: a citation without a stored copy --------------------------------------------------------------------------
 
 def cite(p, new="smith2019,new2020", **more):
@@ -873,7 +942,8 @@ def test_rule8_the_kits_own_writers_match_the_pattern():
 
 @pytest.mark.parametrize("line", ["p <- ggplot(towns, aes(x, y))", "import matplotlib.pyplot as plt",
                                   "plt.savefig(out)", "\\begin{tabular}{lc}", "\\begin{longtable}{lc}",
-                                  "tex_table(est, out)"])
+                                  "tex_table(est, out)", "towns <- plain_table(cells, columns, rows)",
+                                  "write_plain_table(towns, path, style)"])
 def test_rule8_drawing_text_added_to_code_stops(code, line):
     assert decide(edit(code, "summary(towns)", f"summary(towns)\n{line}", rel="analysis/clean.R")) == \
         ("deny", hook_rules.LAYOUT)

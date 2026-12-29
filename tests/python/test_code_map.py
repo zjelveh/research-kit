@@ -7,7 +7,9 @@ import code_scan
 import lint_code
 import release
 from build_fixture import CONFIG, git, init_repo, minimal_project, write
-from test_release_audit import MAIN, PY_CONFIG, RUN_ALL, TABLE
+from kitlib import PLUGIN_ROOT
+from test_release_audit import (COMMANDS_TEX, LIB, MAIN, PLAIN_CONFIG, PLAIN_MAIN, PLAIN_TABLE, PY_CONFIG, RUN_ALL,
+                                TABLE, commands_text, plain_project)
 from test_release_audit import PARAMS as RELEASE_PARAMS
 from test_release_audit import project as release_project
 
@@ -838,3 +840,56 @@ def test_the_code_maps_count_has_the_formatting_kind(project, capsys):
     (project / "air.toml").unlink()
     backlog = section(out_of(capsys, project, "--all"), "Code check")
     assert "not formatted " not in backlog and "formatting not counted: scaffold.py add-format turns the check on, when the user says so" in backlog
+
+
+# --- tables written by write_plain_table() (plain tables spec section 4) ----------------------------------------------
+
+TABLE_ONLY = 'open("paper/tables/main.tex", "w").write(rows)\n'
+BOTH_LIBS = {**LIB, "lib/plain_tables.R": (PLUGIN_ROOT / "templates" / "tables" / "plain_tables.R").read_text()}
+
+
+def test_the_commands_file_is_on_neither_of_the_maps_lists(tmp_path):
+    second = PLAIN_TABLE.replace('param_path("table_main")', '"paper/tables/fares.tex"')
+    code = {**BOTH_LIBS, "analysis/make_fares.py": second, "analysis/run_all.py": runs("analysis/make_fares.py")}
+    m = code_map.build(plain_project(tmp_path, code=code))
+    assert m["pipeline"]["paper"] == [] and m["pipeline"]["unmade"] == []
+    assert m["writers"] == {}                    # both scripts write it, and both languages' plain_tables files name it
+
+
+def test_the_map_says_when_no_pipeline_file_calls_write_plain_table(tmp_path):
+    code = {"analysis/make_table.py": TABLE_ONLY, "analysis/explore/later.py": PLAIN_TABLE}
+    paper = {"tables/table_commands.tex": commands_text(tmp_path)}
+    p = plain_project(tmp_path / "a", code=code, paper=paper, made=False)
+    assert paper_list(p) == {COMMANDS_TEX: f"{COMMANDS_TEX}  used by the paper; no pipeline file calls "
+                                           "write_plain_table(), which writes it; called only outside the pipeline, by "
+                                           "analysis/explore/later.py:12"}
+    assert [audit_name(x) for x in unmade_lines(p)] == [COMMANDS_TEX]
+    (p / "analysis/explore/later.py").unlink()
+    assert paper_list(p) == {COMMANDS_TEX: f"{COMMANDS_TEX}  used by the paper; no pipeline file calls "
+                                           "write_plain_table(), which writes it"}
+    other = PLAIN_TABLE.replace('param_path("table_main")', '"paper/appendix/main.tex"')
+    write(p / "analysis/explore/later.py", other)
+    assert "called" not in paper_list(p)[COMMANDS_TEX].split("which writes it")[1]          # another folder's file
+    write(p / "analysis/make_table.py", TABLE_ONLY + other)
+    assert paper_list(p) == {COMMANDS_TEX: f"{COMMANDS_TEX}  used by the paper; no pipeline file writes a table in its "
+                                           "folder with write_plain_table(), which writes it"}
+
+
+def test_a_persons_table_commands_file_is_in_the_several_writers_list(tmp_path):
+    code = {"analysis/make_table.py": TABLE_ONLY + 'open("paper/tables/table_commands.tex", "w").write(x)\n',
+            "analysis/make_fig.py": 'open("paper/tables/table_commands.tex", "w").write(y)\n'}
+    p = plain_project(tmp_path, code=code, paper={"tables/table_commands.tex": "% ours\n"}, made=False)
+    assert code_map.build(p)["writers"] == {
+        "tables/table_commands.tex": ["analysis/make_fig.py", "analysis/make_table.py"]}
+
+
+def test_a_word_in_the_kits_plain_tables_file_makes_no_second_writer(tmp_path):
+    main = PLAIN_MAIN.replace("\\end{document}", "\\includegraphics{figures/line}\n\\end{document}")
+    code = {**BOTH_LIBS, "analysis/make_fig.py": 'plt.savefig("paper/figures/line.pdf")\nplt.savefig("fig.pdf")\n'}
+    m = code_map.build(plain_project(tmp_path, code=code, paper={"main.tex": main, "figures/line.pdf": "%PDF\n"}))
+    assert m["writers"] == {} and m["pipeline"]["paper"] == []
+
+
+def test_the_plain_tables_settings_are_used_parameters(tmp_path):
+    m = code_map.build(plain_project(tmp_path))
+    assert m["users"]["table_numbers_folder"] == {"lib/plain_tables.py"}

@@ -22,19 +22,20 @@ Use `/kit:release` before a submission, or to see how far a project is from a re
 | The run-all | A run-all rule broken |
 | The results | Each table and figure the manuscript includes that no pipeline script writes, and a `numbers.tex` that doesn't come from the standalone emitter |
 | The data | Files the pipeline reads that the package wouldn't hold (not tracked, made, frozen or declared), and paths that exist only on this machine |
-| The package's contents | Pipeline files the package would leave out |
+| The package's contents | Files the pipeline runs or reads that the package would leave out |
 | The environment | R packages missing from `renv.lock` or from a source a replicator can't reach, and Python modules no lockfile records |
 | The parameter reader | An older copy of the kit's reader |
 | Leaks | Credentials (named by file and line, never by value), home folder paths and email addresses |
 
-The audit follows the manuscript through `\input`, `\include`, `\subfile` and `\includegraphics` (with `\graphicspath`), wherever its files sit. A pipeline script counts as the writer of a table or figure by the table writer's header, a quoted name, or the parameter holding its path.
+The audit follows the manuscript through `\input`, `\include`, `\subfile` and `\includegraphics` (with `\graphicspath`), wherever its files sit. A pipeline script counts as the writer of a table or figure when it contains the file's name or the parameter for its path, or when the table's first line names the script. The writers of `table_commands.tex` are the scripts that call `write_plain_table()`.
 
-Notes follow the headings: git calls, files no pipeline script uses, and tracked files the pipeline makes.
+Notes follow the headings: git calls, files no pipeline script uses, unrounded table numbers no pipeline script writes, and tracked files the pipeline makes.
 
 ### What the package leaves out
 
 - `.claude/`, `slides/`, the lint baselines, `docs/`, `notes/` and `state/`;
 - explore and archive folders;
+- the CSVs of unrounded numbers that `write_plain_table()` writes, which the rerun makes again;
 - `CLAUDE.md`, `AGENTS.md`, `*.env` and `*.bak` files, and the project's `README.md`;
 - whatever `release_exclude:` in `.claude/research.yml` lists (globs, as in `.gitignore`).
 

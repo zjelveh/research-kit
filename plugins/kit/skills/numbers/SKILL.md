@@ -54,7 +54,7 @@ A value that rounds to zero printed with a real minus (`$-$0.0`) is a warning, n
 
 ## Writing tables
 
-Tables are written with the kit's table writer, which passes these checks by construction: every number through one formatter (a real minus, no sign on a value that prints as zero, the paper's separators), stars and their legend from the same thresholds, p-values never printed as zero or on the other side of a threshold, an interval bound that would print as zero given decimals instead. Adding the writer, using it, the paper's table style and its labels are in `/kit:tables`.
+Tables are written with the kit's table files, which pass these checks by construction: every number through one formatter (a real minus, no sign on a value that prints as zero, the paper's separators), stars and their legend from the same thresholds, p-values never printed as zero or on the other side of a threshold, an interval bound that would print as zero given decimals instead. Adding the files, using them, the paper's table style and its labels are in `/kit:tables`.
 
 ## When a commit is blocked
 

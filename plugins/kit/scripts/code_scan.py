@@ -29,6 +29,8 @@ ENTRY_POINTS = {"main", "parse_args"}                       # a driver's own ent
 READER_FILES = {"analysis/params.R", "analysis/params.py",   # where the kit writes its param() readers,
                 "analysis/numbers/numbers_emit.R", "analysis/numbers/numbers_emit.py",   # its emitters,
                 "analysis/check_inputs.R", "analysis/check_inputs.py"}   # and its input checks
+PLAIN_TABLES = {"r": "plain_tables.R", "python": "plain_tables.py"}      # the kit's file that writes a plain table,
+TABLE_FILES = {*PLAIN_TABLES.values(), "tex_tables.R", "tex_tables.py"}   # and with it the kit's table writer
 
 
 @dataclass
@@ -223,7 +225,28 @@ def py_functions(rel: str, tree: ast.Module) -> list[Func]:
 
 def kits_reader(rel: str, text: str) -> bool:
     """The kit's own param() reader or numbers emitter (a project's own file of that name is project code)."""
-    return rel in READER_FILES and "research-kit" in "".join(text.splitlines(True)[:5])
+    return rel in READER_FILES and _kits_mark(text)
+
+
+def kits_table_file(rel: str, text: str) -> bool:
+    """The kit's table writer or its plain_tables file, in any folder, since the project chooses where its library is (a
+    project's own file of that name is project code)."""
+    return rel.rsplit("/", 1)[-1] in TABLE_FILES and _kits_mark(text)
+
+
+def plain_table_languages(project: Path, cfg: dict, library: list[str]) -> set[str]:
+    """The languages (r, python) whose plain_tables file the library has, in one of its folders or below it, as the
+    working tree is: there the project can write its tables with it, so code rule 7 applies."""
+    root = project.resolve()
+    found = [(lang, f) for lang, name in PLAIN_TABLES.items() for top in (root / entry for entry in library)
+             for f in (top.rglob(name) if top.is_dir() else [top]) if f.name == name and f.is_file()]
+    return {lang for lang, f in found if in_scope(rel := f.relative_to(root).as_posix(), cfg)
+            and classify(rel, library) == "library"
+            and kits_table_file(rel, f.read_text(encoding="utf-8", errors="replace"))}
+
+
+def _kits_mark(text: str) -> bool:
+    return "research-kit" in "".join(text.splitlines(True)[:5])
 
 
 def top_level_definitions(rel: str, text: str) -> list[tuple[int, str]]:

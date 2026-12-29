@@ -34,6 +34,10 @@ iv_vtiny,interval,-1e-9,0.2,,,,
 iv_postiny,interval,1e-9,3,,,,
 iv_neg,interval,-1.5,-0.2,1,,,
 iv_missing,interval,NA,1,,,,
+iv_percent,interval,18.7,22,1,,,\%
+iv_money,interval,-1.5,1234.5,1,,\$,k
+iv_unit_negtiny,interval,-0.0004,0,1,,\$,k
+iv_unit_digits,interval,-1e-9,1e-9,1,,1,/10
 p_floor,p,0.0004,,,,,
 p_at_floor,p,0.001,,,,,
 p_widen_zero,p,0.004,,,,,

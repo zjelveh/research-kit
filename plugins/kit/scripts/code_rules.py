@@ -7,14 +7,18 @@ writes code (hook_rules.py) refuse in one file's text.
   settings     a unit of time typed where it sets a calculation's unit
   description  a new script or function without a comment saying what it is
   nesting      a line more than five levels deep
+  markup       table LaTeX outside the kit's own table files
 
 All but description read only the lines given, those a change adds; description reads only new scripts and new
-functions. `# allowed: <reason>` at a line's end lets every rule but settings through, and `# literal: <reason>`
-settings. An escape covers the whole statement it ends, and anywhere on a definition's header the whole header, since
-the formatters move trailing comments. In R it never covers the lines inside the statement's { blocks: one after a
-definition's closing } covers only its own line, and one between a statement's start and its first { covers those
-lines. Python is read with tokenize and its syntax tree, R with the near-copy check's tokenizer, so a # inside a string
-is no comment. The rules and their lists are in code_rules.yml.
+functions. markup leaves out a function that had table LaTeX before the change, and applies only in a project with the
+kit's plain_tables file, which the caller finds out (code_scan.plain_table_languages). `# allowed: <reason>` at a
+line's end lets every rule but settings through, and `# literal: <reason>` settings. An escape covers the whole
+statement it ends, a string over several lines that ends on its line, and anywhere on a definition's header the whole
+header, since the formatters move trailing comments.
+In R it never covers the lines inside the statement's { blocks: one after a definition's closing } covers only its own
+line, and one between a statement's start and its first { covers those lines. Python is read with tokenize and its
+syntax tree, R with the near-copy check's tokenizer, so a # inside a string is no comment. The rules and their lists
+are in code_rules.yml.
 
 Nothing here reads the parameter files or the pipeline: the reminder runs these functions on every edit of code.
 """
@@ -25,6 +29,7 @@ import difflib
 import functools
 import io
 import re
+import sys
 import textwrap
 import tokenize
 from dataclasses import dataclass
@@ -33,18 +38,18 @@ from pathlib import Path
 import yaml
 
 import near_copy
-from code_scan import lines_of, parse_python
+from code_scan import kits_table_file, lines_of, parse_python
 from kitlib import KitError
 
 RULES_FILE = Path(__file__).resolve().with_name("code_rules.yml")
-KINDS = ("history", "commented", "suffix", "settings", "description", "nesting")
+KINDS = ("history", "commented", "suffix", "settings", "description", "nesting", "markup")
 LISTS = ("short_forms", "settings_words", "frequency_codes", "version_suffixes")
 RULE_KEYS = {"id", "name", "text", "source", "checked"}
 LEVELS = 5                                      # how deep a line may be
 MAX_BLOCK = 40                                  # the longest run of comment lines read as one statement
 MAX_PARSES = 300                                # tries to finish a statement over several comment lines, per run
 
-# An escape for rules 1 to 6 starts a comment (`# allowed: <reason>`), after the line's first # or a later one; the
+# An escape for the rules starts a comment (`# allowed: <reason>`), after the line's first # or a later one; the
 # typed values take `literal:` anywhere in the comment, as they always have. A comment's text starts after its first #.
 ALLOWED = re.compile(r"(?:^|#)\s*allowed:\s*\S")
 LITERAL = re.compile(r"(?:^|#)\s*literal:\s*\S")
@@ -52,6 +57,7 @@ TYPED = re.compile(r"\bliteral:\s*\S")
 MARKERS = {"allowed": ALLOWED, "literal": LITERAL, "typed": TYPED}
 REASON = re.compile(r"(?:(?:^|#)\s*allowed|\bliteral|\bdistinct):.*", re.S)   # an escape and its reason, to the end
 ESCAPE_REASON = re.compile(r"(?:(?:^|#)\s*(allowed)|\b(literal)):\s*(\S.*)")
+F_STRING = (getattr(tokenize, "FSTRING_START", None), getattr(tokenize, "FSTRING_END", None))   # from Python 3.12
 CODING = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+")          # Python's encoding line (PEP 263)
 HEADER = re.compile(r"#\s*(Question|Date|Commit):")
 WRAPPED = re.compile(r"\s*# {2,}\S")                  # a header line's further lines
@@ -103,6 +109,47 @@ PY_LABEL_CALLS = {"xlabel", "ylabel", "zlabel", "title", "suptitle", "supxlabel"
 BLOCKS = {"if", "elif", "else", "for", "while", "with", "try", "except", "finally", "def", "class"}
 CLAUSES = {"elif", "else", "except", "finally"}
 
+# rule 7: table LaTeX in a string's value. A command counts after an odd number of backslashes, since a pattern that
+# searches for \toprule has two. Braces may be doubled, as a template for str.format() has them.
+TABLE_COMMAND = (r"(\\(?:(?:toprule|midrule|bottomrule|cmidrule|hline|cline|addlinespace|multicolumn|multirow|makecell)"
+                 r"(?![A-Za-z])"
+                 r"|begin\s*\{{1,2}(?:tabular[*xy]?|longtable|table\*?|sidewaystable|threeparttable)\}{1,2}))")
+TABLE_LATEX = re.compile(r"(?<!\\)(?:\\\\)*" + TABLE_COMMAND)
+TYPED_COMMAND = re.compile(TABLE_COMMAND)       # the same in the file's own text, where a string may double them
+MARKS = re.compile(r"\W+")
+TYPED_MARKS = re.compile(r"[^\w\s]+")            # the same without a space, which a list of what to join has: " & "
+# what separates two cells: \& prints an &, and an & before a relation (&=, &\sim) aligns an equation
+CELL = re.compile(r"(?<!\\)&(?!=|\\(?:sim|simeq|approx|cong|equiv|propto|leq?|geq?|neq?|in)(?![A-Za-z]))")
+# the end of a table row: \\ or \tabularnewline, an optional [length] (an f-string's part may end inside it), and space
+ROW_END = re.compile(r"(?<!\\)(?:\\\\|\\tabularnewline)\s*(?:\[[^\]]*\]?\s*)?\Z")
+# Text that is searched for, compared with or shown in an error or a warning writes no table: a string at the first
+# argument of these methods in Python; in R at the last of these formals, or at the second argument of a stringr search.
+PY_SEARCHES = {"count", "find", "rfind", "index", "rindex", "split", "rsplit", "partition", "rpartition", "startswith",
+               "endswith", "strip", "lstrip", "rstrip", "removeprefix", "removesuffix", "replace"}
+R_SEARCHES = {"grep": ("pattern",), "grepl": ("pattern",), "sub": ("pattern",), "gsub": ("pattern",),
+              "regexpr": ("pattern",), "gregexpr": ("pattern",), "regexec": ("pattern",), "fixed": ("pattern",),
+              "strsplit": ("x", "split"), "startsWith": ("x", "prefix"), "endsWith": ("x", "suffix")}
+R_STRINGR = re.compile(r"str_(?:count|detect|ends|extract|locate|match|remove|replace|split|starts|subset|which)"
+                       r"(?:_[a-z0-9]+)?")
+R_EQUALS = {"==", "!=", "%in%"}
+R_JOINS = {"c", "paste", "paste0"}              # what a searched text may be put together with
+R_MOVES = {"|>", "<-", "<<-", "->", "->>"}      # these, and every %op%, may take a string elsewhere
+# R functions that write a LaTeX table whatever their arguments; and those that write one when their output, the last
+# of these formals, is LaTeX.
+R_LATEX_TABLES = {"xtable", "texreg", "esttex", "as_latex"}
+R_TABLE_OUTPUT = {"modelsummary": ("models", "output"), "msummary": ("models", "output"),
+                  "datasummary": ("formula", "data", "output"), "datasummary_balance": ("formula", "data", "output"),
+                  "datasummary_correlation": ("data", "output"), "datasummary_df": ("data", "output"),
+                  "datasummary_crosstab": ("formula", "statistic", "data", "output"),
+                  "datasummary_skim": ("data", "output"), "gtsave": ("data", "filename"), "save_tt": ("x", "output")}
+LATEX_OUTPUT = re.compile(r"latex\w*|(?:.*\.)?tex", re.I | re.S)         # a format's name, or a file's or its extension
+FILE_NAME = re.compile(r".*\.[A-Za-z]\w*", re.S)                         # text that ends in a file's extension
+R_TEMPLATES = {"sprintf", "glue"}               # their first argument is the text, the others fill it
+R_CONSTANTS = near_copy.R_BOOL | {"NULL", "NA"}
+R_ESCAPE = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u\{?([0-9A-Fa-f]{1,4})\}?|U\{?([0-9A-Fa-f]{1,8})\}?"
+                      r"|([0-7]{1,3})|(.))", re.S)
+R_CONTROL = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+
 HISTORY_FIX = "\"{hit}\" belongs in the commit message, not in a comment"
 COMMENTED_FIX = "delete it, since git keeps the old version, or write it as a sentence"
 SUFFIX_FIX = "{name}: name it for what it is, and make a variant an argument or a parameter"
@@ -112,6 +159,8 @@ SCRIPT_FIX = ("say in comment lines at the top what the script reads, what it wr
 FUNCTION_FIX = ("{name}(): add a comment directly above it, or a docstring, giving what goes in, what comes out and "
                 "the units")
 NESTING_FIX = "a sixth level opens here: move the inner part into a function of its own"
+MARKUP_INSIDE = "; an exception's comment goes after the closing quotes"      # on a line inside a string
+MARKUP_FIX = "{what}: build a plain table and its layout, and let write_plain_table() write the LaTeX (/kit:tables)"
 
 
 # -- the rule file and the lists (§5) ---------------------------------------------------------------------------------
@@ -205,16 +254,18 @@ class Finding:
 class Gone:
     """The functions that left their files in a change, by name and by tokens (near_copy's): one that turns up in
     another file was moved there, and one whose tokens turn up under another name was renamed. Neither is new, but a
-    name its body defines that the function that left didn't define (its `defined`) is read as new."""
+    name its body defines that the function that left didn't define (its `defined`) is read as new. `markup` has the
+    names and the tokens of those with table LaTeX, which the tokens alone can't tell: they have no string's text."""
     names: frozenset = frozenset()
     tokens: frozenset = frozenset()
     defined: frozenset = frozenset()
+    markup: frozenset = frozenset()
 
 
 def gone(changed: list[tuple[str, str, str]]) -> Gone:
     """For each (path, text before, text after) of a change's R and Python files, the functions the text before
     defines under a name the text after doesn't ("" for a deleted file)."""
-    names, tokens, defined = set(), set(), set()
+    names, tokens, defined, markup = set(), set(), set(), set()
     for rel, before, after in changed:
         if not rel.endswith((".py", ".R", ".r")):
             continue
@@ -224,7 +275,9 @@ def gone(changed: list[tuple[str, str, str]]) -> Gone:
         tokens.update(tuple(b.tokens) for b in left)
         if left and (src := read(rel, before)) is not None:
             defined.update(name for name, n in defined_names(src) if any(b.line <= n <= b.end for b in left))
-    return Gone(frozenset(names), frozenset(tokens), frozenset(defined))
+            drawing = _drawing(src)
+            markup.update(x for b in left if b.name in drawing for x in (b.name, tuple(b.tokens)))
+    return Gone(frozenset(names), frozenset(tokens), frozenset(defined), frozenset(markup))
 
 
 def added_lines(before: str, after: str) -> set[int]:
@@ -238,14 +291,16 @@ def added_lines(before: str, after: str) -> set[int]:
 
 
 def findings(src: Source, lines: set[int] | None = None, before: list[str] | tuple = (), moved: Gone = Gone(),
-             lst: Lists | None = None) -> list[Finding]:
-    """The six rules' findings in one file, on the lines given (None: every line). before: the file's earlier texts
-    ([] for a new file); moved: the functions that left other files in the same change."""
+             lst: Lists | None = None, markup: bool = True) -> list[Finding]:
+    """The seven rules' findings in one file, on the lines given (None: every line). before: the file's earlier texts
+    ([] for a new file); moved: the functions that left other files in the same change; markup: whether rule 7
+    applies."""
     lst = lst or lists()
     added = (lambda n: True) if lines is None else lines.__contains__
     allowed = src.escaped("allowed")
     out = [*_history(src, added), *_commented(src, added, allowed), *_suffixes(src, added, before, moved, lst),
-           *_descriptions(src, lines, before, moved, allowed), *_nesting(src, added)]
+           *_descriptions(src, lines, before, moved, allowed), *_nesting(src, added),
+           *(_markup(src, added, before, moved) if markup else [])]
     out = [f for f in out if f.line not in allowed]
     literal = src.escaped("literal")
     out += [Finding(n, "settings", SETTINGS_FIX.format(value=v)) for n, v in _settings(src, added, lst)
@@ -295,27 +350,30 @@ class Source:
                                                         # { blocks (none for a definition)
         self.headers: list[tuple[int, int]] = []        # a definition's header, to the line that opens its body
         self.openers: set[int] = set()                  # lines that end by opening a block ({ or :)
+        self.long_strings: list[tuple[int, int]] = []   # the first and last line of each string over several lines
         self.header_lines = quick_question_header(self.lines, self.python) if quick else set()
         self.tree: ast.Module | None = None
         self.logical: list[Logical] = []
         self.docstrings: list[tuple[int, list[str]]] = []
         self.toks: list[tuple[str, str, int]] = []      # R tokens, comments left out
+        self.spans: list[tuple[int, int]] = []          # R: each statement's first and last token
         self.starts: set[int] = set()                   # R: the token that starts each statement
         self._escaped: dict[str, set[int]] = {}
 
     def escaped(self, name: str) -> set[int]:
-        """The lines an escape covers (`allowed` and `literal` for rules 1 to 6, `typed` for the typed values, whose
+        """The lines an escape covers (`allowed` and `literal` for the rules, `typed` for the typed values, whose
         `literal:` may sit anywhere in the comment): its own line; every statement without a block that ends
-        on it; in R, the lines of a statement with a block that ends on it, outside its { blocks, unless it is a
-        definition; the header of a statement with a block (from its start to the line of its first {) when it is
-        anywhere on it; a definition's whole header when it is anywhere on it; and, when it stands alone right below a
-        line that opens a block (where Air moves a trailing comment), that line and the header that line ends."""
+        on it; every string over several lines that ends on it; in R, the lines of a statement with a block that ends
+        on it, outside its { blocks, unless it is a definition; the header of a statement with a block (from its start
+        to the line of its first {) when it is anywhere on it; a definition's whole header when it is anywhere on it;
+        and, when it stands alone right below a line that opens a block (where Air moves a trailing comment), that line
+        and the header that line ends."""
         if name in self._escaped:
             return self._escaped[name]
         mark = MARKERS[name]
         marks = {n for n, c in self.comments.items() if mark.search(c.text)}
         out = set(marks)
-        for a, b in self.statements:
+        for a, b in self.statements + self.long_strings:
             if b in marks:
                 out.update(range(a, b + 1))
         for b, lines in self.braced:
@@ -385,11 +443,17 @@ def _read_python(src: Source) -> bool:
     except (tokenize.TokenError, SyntaxError):
         return False
     skip = {tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.ENCODING, tokenize.ENDMARKER}
-    level, start, words, last = 0, None, [], None
+    level, start, words, last, opened = 0, None, [], None, []
     for tok in toks:
         if tok.type == tokenize.COMMENT:
             row, col = tok.start
             src.comments[row] = Comment(tok.string[1:], not src.lines[row - 1][:col].strip(), False)
+        elif tok.type == F_STRING[0]:
+            opened.append(tok.start[0])
+        elif tok.type in (tokenize.STRING, F_STRING[1]):
+            first = tok.start[0] if tok.type == tokenize.STRING else opened.pop()
+            if first < tok.end[0]:
+                src.long_strings.append((first, tok.end[0]))
         elif tok.type == tokenize.INDENT:
             level += 1
         elif tok.type == tokenize.DEDENT:
@@ -434,6 +498,7 @@ def _read_r(src: Source) -> bool:
             src.comments[line] = Comment(t[1:], before == "nl", t.startswith("#'"))
         before = kind
     src.toks = toks = [x for x in every if x[0] != "comment"]
+    src.long_strings = [(x[2], _last_line(x)) for x in toks if x[0] == "str" and "\n" in x[1]]
     spans, todo = [], [(0, len(toks))]
     while todo:                                     # each braced block's statements, as well as the top level's
         i, end = todo.pop()
@@ -461,7 +526,7 @@ def _read_r(src: Source) -> bool:
             src.blocks.append((toks[i][2], toks[brace][2]))
             if _r_function_at(toks, i) is None:
                 src.braced.append((_last_line(toks[j]), _outside_braces(toks, i, j)))
-    src.starts = {i for i, _ in spans}
+    src.spans, src.starts = spans, {i for i, _ in spans}
     for i in sorted(src.starts):
         if (h := _r_header(toks, i)) is not None:
             src.headers.append(h)
@@ -1032,3 +1097,295 @@ def _r_nesting(toks: list, added) -> list[int]:
         if deep:
             out.append(stack[LEVELS])
     return out
+
+
+# -- rule 7: table LaTeX ----------------------------------------------------------------------------------------------
+
+def _markup(src: Source, added, before, moved: Gone) -> list[Finding]:
+    """Table LaTeX on an added line, one finding a line, unless the function around it had table LaTeX before the
+    change: in one of the file's earlier texts, or as a function that left its file. Code outside functions counts as
+    one function. The kit's own table files are left out."""
+    if kits_table_file(src.rel, src.text):
+        return []
+    hits: dict[int, str] = {}
+    for lines, what in _table_latex(src):
+        if (n := next((n for n in lines if added(n)), None)) is not None:
+            hits.setdefault(n, what)
+    if not hits:
+        return []
+    old = {name for text in before if (b := read(src.rel, text)) is not None for name in _drawing(b)}
+    funcs, out = near_copy.bodies(src.rel, src.text), []
+    for n, what in hits.items():
+        f = _function_at(funcs, n)
+        if (f.name if f else None) not in old and not (f and {f.name, tuple(f.tokens)} & moved.markup):
+            inside = any(a <= n < b for a, b in src.long_strings)
+            out.append(Finding(n, "markup", MARKUP_FIX.format(what=what) + (MARKUP_INSIDE if inside else "")))
+    return out
+
+
+def _drawing(src: Source) -> set[str | None]:
+    """The names of the functions and methods with table LaTeX in them; None stands for the code outside them."""
+    funcs = near_copy.bodies(src.rel, src.text)
+    found = [_function_at(funcs, lines[0]) for lines, _ in _table_latex(src)]
+    return {f.name if f else None for f in found}
+
+
+def _function_at(funcs: list[near_copy.Body], n: int) -> near_copy.Body | None:
+    """The top-level function or the method line n is in, so that a nested function is part of the one around it."""
+    return next((f for f in funcs if f.line <= n <= f.end), None)
+
+
+def _table_latex(src: Source) -> list[tuple[list[int], str]]:
+    """Each piece of table LaTeX in a file: the lines a finding may name, in order, and what it is."""
+    out = []
+    for strings in _python_strings(src.tree) if src.python else _r_strings(src):
+        for value, first, last in strings:
+            out += [([n], f"{command} in a string") for n, command in _command_lines(src, value, first, last)]
+        if row := _row_lines(src, strings):
+            out.append((row, "a table row built by hand"))
+    calls = _python_table_calls(src.tree) if src.python else _r_table_calls(src.toks)
+    return out + [(list(range(first, last + 1)), f"{name}() can write a LaTeX table here")
+                  for name, first, last in calls]
+
+
+def _python_strings(tree: ast.Module) -> list[list[tuple[str, int, int]]]:
+    """Each statement's strings as (value, first line, last line), an f-string's parts among them; docstrings, the
+    strings of a search, and the marks a text is escaped for left out: a dictionary's keys without a letter or a digit,
+    and a list or a tuple of nothing but such strings. The statements inside a block are statements of their own."""
+    skip = {id(d) for n in ast.walk(tree) if (d := _docstring(n)) is not None}
+    out: dict[int, list] = {}
+    todo = [(tree, 0)]
+    while todo:
+        node, statement = todo.pop()
+        if isinstance(node, ast.stmt):
+            statement = id(node)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+            out.setdefault(statement, []).append((node.value, node.lineno, node.end_lineno))
+        skip.update(map(id, _python_searched(node)))                 # read before the nodes inside it
+        if isinstance(node, ast.Dict):
+            skip.update(id(k) for k in node.keys if isinstance(k, ast.Constant) and MARKS.fullmatch(str(k.value)))
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and all(
+                isinstance(x, ast.Constant) and TYPED_MARKS.fullmatch(str(x.value)) for x in node.elts):
+            skip.update(map(id, node.elts))
+        todo += [(child, statement) for child in ast.iter_child_nodes(node)]
+    return list(out.values())
+
+
+def _python_searched(node: ast.AST) -> list[ast.AST]:
+    """The strings of a node that write no text: an operand of in, not in, == or !=, the first argument of a method that
+    searches, and all of an error's or a warning's message. The text a replacement puts in isn't one of them."""
+    if isinstance(node, ast.Compare):
+        sides = [node.left, *node.comparators]
+        return [x for k, op in enumerate(node.ops) if isinstance(op, (ast.In, ast.NotIn, ast.Eq, ast.NotEq))
+                for side in sides[k:k + 2] for x in _python_text(side)]
+    if isinstance(node, ast.Raise) or (isinstance(node, ast.Assert) and node.msg is not None):
+        return list(ast.walk(node if isinstance(node, ast.Raise) else node.msg))
+    if isinstance(node, ast.Call):
+        owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+        name = _python_call_name(node)
+        if owner is not None and name in PY_SEARCHES:
+            given = node.args[:1] + [k.value for k in node.keywords if k.arg in ("sep", "pat")]
+            return [x for value in given for x in _python_text(value)]
+        if name == "warn" and (owner is None or (isinstance(owner, ast.Name) and owner.id == "warnings")):
+            return list(ast.walk(node))
+    return []
+
+
+def _python_text(node: ast.expr) -> list[ast.expr]:
+    """The strings of a text typed in place: alone, in an f-string, joined with +, filled with %, or several in a
+    bracket. A string given to a call or to a name inside it isn't one of them."""
+    if isinstance(node, ast.Constant):
+        return [node]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        parts = [node.left, node.right]
+    else:
+        parts = node.values if isinstance(node, ast.JoinedStr) else getattr(node, "elts", [])
+    return [x for part in parts for x in _python_text(part)]
+
+
+def _r_strings(src: Source) -> list[list[tuple[str, int, int]]]:
+    """The same for R, where the keys are the names in a call, and the list is a c(). The statements inside a { block
+    are statements of their own."""
+    searched = _r_searched(src.toks)
+    statement = [-1] * len(src.toks)
+    for i, j in sorted(src.spans, key=lambda s: s[0] - s[1]):        # the longest first, so the innermost one stays
+        statement[i:j + 1] = [i] * (j + 1 - i)
+    out: dict[int, list] = {}
+    for k, tok in enumerate(src.toks):
+        if tok[0] == "str" and k not in searched:
+            value, named = r_value(tok[1]), k + 1 < len(src.toks) and src.toks[k + 1][:2] == ("op", "=")
+            if not (named and MARKS.fullmatch(value)):
+                out.setdefault(statement[k], []).append((value, tok[2], _last_line(tok)))
+    return list(out.values())
+
+
+def _r_searched(toks: list) -> set[int]:
+    """The strings that write no text, as in Python: an operand of ==, != or %in%, the pattern of a function that
+    searches, a c() of nothing but marks, all of stop()'s and warning()'s message and stopifnot()'s names."""
+    out = set()
+    for k, (kind, t, _) in enumerate(toks):
+        if kind == "op" and t in R_EQUALS:
+            out.update(_r_compared(toks, k))
+        if kind != "id" or k + 1 >= len(toks) or toks[k + 1][1] != "(" or (k and toks[k - 1][1] in ("$", "@")):
+            continue
+        inside = range(k + 2, near_copy._close(toks, k + 1))
+        if t == "c" and all(toks[i][0] == "nl" or toks[i][1] == "," or (
+                toks[i][0] == "str" and TYPED_MARKS.fullmatch(r_value(toks[i][1]))) for i in inside):
+            out.update(inside)
+        elif t in ("stop", "warning"):
+            out.update(i for i in inside if toks[i][0] == "str")
+        elif t == "stopifnot":
+            out.update(a[0] for _, a in _r_args(toks, k + 1) if len(a) > 1 and toks[a[1]][:2] == ("op", "="))
+        elif formals := R_SEARCHES.get(t) or (R_STRINGR.fullmatch(t) and ("string", "pattern")):
+            out.update(_r_text(toks, _r_matched(toks, k, formals).get(formals[-1], [])))
+    return out
+
+
+def _r_compared(toks: list, k: int) -> list[int]:
+    """The strings on both sides of the comparison at k; none on its right when a pipe or another operator may take
+    them on."""
+    left = k - 1
+    while left > 0 and toks[left][0] == "nl":
+        left -= 1
+    out = [left] if left >= 0 and toks[left][0] == "str" else []
+    first = _next(toks, k + 1)
+    if first < len(toks) and (toks[first][0] == "str" or toks[first][1] == "c"):
+        call = toks[first][0] != "str" and first + 1 < len(toks) and toks[first + 1][1] == "("
+        last = near_copy._close(toks, first + 1) if call else first
+        after = _next(toks, last + 1)
+        if after == len(toks) or not _r_moves(toks[after]):
+            out += _r_text(toks, [i for i in range(first, last + 1) if toks[i][0] != "nl"])
+    return out
+
+
+def _r_text(toks: list, value: list[int]) -> list[int]:
+    """The strings of a text typed in place: alone, or put together with c(), paste() or paste0(). A named string inside
+    c() is what a replacement puts in, so it isn't one of them, nor is a string given to another call or to a name."""
+    if any(_r_moves(toks[i]) for i in value):
+        return []
+    out, calls = [], []
+    for j, i in enumerate(value):
+        kind, t, _ = toks[i]
+        if kind == "op" and t in near_copy.OPEN:
+            calls.append(toks[i - 1][1])
+        elif kind == "op" and t in near_copy.CLOSE:
+            calls.pop()
+        elif kind == "str" and set(calls) <= R_JOINS and (j == 0 or toks[value[j - 1]][:2] != ("op", "=")):
+            out.append(i)
+    return out
+
+
+def _r_moves(tok: tuple[str, str, int]) -> bool:
+    """Whether a token is a pipe, an assignment or a %op%, which may take the string beside it elsewhere."""
+    return tok[0] == "op" and (tok[1] in R_MOVES or tok[1].startswith("%"))
+
+
+def r_value(token: str) -> str:
+    """The value of an R string token: its escapes decoded, except in a raw string, which has none."""
+    text = r_string(token)
+    return text if token[0] in "rR" else R_ESCAPE.sub(_r_character, text)
+
+
+def _r_character(m: re.Match) -> str:
+    """What one escape of an R string stands for."""
+    hexed, octal, other = m.group(1) or m.group(2) or m.group(3), m.group(4), m.group(5)
+    if other is not None:
+        return R_CONTROL.get(other, other)
+    code = int(hexed, 16) if hexed else int(octal, 8)
+    return chr(code) if code <= sys.maxunicode else "\ufffd"
+
+
+def _command_lines(src: Source, value: str, first: int, last: int) -> list[tuple[int, str]]:
+    """(line, command) for each line of a string with one of the table commands its value has."""
+    found = dict.fromkeys(_command(m) for m in TABLE_LATEX.finditer(value))
+    if not found:
+        return []
+    lines = [(n, _command(m)) for n, line in enumerate(src.lines[first - 1:last], first)
+             for m in TYPED_COMMAND.finditer(line) if _command(m) in found]
+    return lines or [(first, next(iter(found)))]
+
+
+def _command(m: re.Match) -> str:
+    return m.group(1).replace("{{", "{").replace("}}", "}")
+
+
+def _row_lines(src: Source, strings: list[tuple[str, int, int]]) -> list[int]:
+    """The lines of a table row built from one statement's strings, those with an & between two cells and those with the
+    row's end; none when the strings make no row."""
+    cells = [(first, last) for value, first, last in strings if CELL.search(value)]
+    ends = {last for value, _, last in strings if ROW_END.search(value)}
+    if not cells or not ends:
+        return []
+    return sorted(ends.union(n for first, last in cells
+                             for n, line in enumerate(src.lines[first - 1:last], first) if CELL.search(line)))
+
+
+def _python_table_calls(tree: ast.Module) -> list[tuple[str, int, int]]:
+    """(name, the name's line, the last line) of each Python call that writes a LaTeX table."""
+    return [(_python_call_name(n), n.func.end_lineno, n.end_lineno) for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and _python_draws(n)]
+
+
+def _python_draws(call: ast.Call) -> bool:
+    name = _python_call_name(call)
+    if name in ("to_latex", "as_latex"):
+        return isinstance(call.func, ast.Attribute)
+    if name == "tabulate":
+        return _typed_argument(call, "tablefmt", 2).startswith("latex")
+    return name == "Stargazer" or (name == "etable" and _typed_argument(call, "type", 1) == "tex")
+
+
+def _typed_argument(call: ast.Call, name: str, place: int) -> str:
+    """The string typed for an argument, by its name or at its place; "" for any other value."""
+    given = [k.value for k in call.keywords if k.arg == name] or call.args[place:place + 1]
+    return given[0].value if given and isinstance(given[0], ast.Constant) and isinstance(given[0].value, str) else ""
+
+
+def _r_table_calls(toks: list) -> list[tuple[str, int, int]]:
+    """(name, the name's line, the last line) of each R call that writes a LaTeX table."""
+    return [(t, line, toks[near_copy._close(toks, k + 1)][2]) for k, (kind, t, line) in enumerate(toks)
+            if kind == "id" and k + 1 < len(toks) and toks[k + 1][1] == "("
+            and (k == 0 or toks[k - 1][1] not in ("$", "@")) and _r_draws(toks, k)]
+
+
+def _r_draws(toks: list, k: int) -> bool:
+    """Whether the R call whose name is at k writes a LaTeX table."""
+    call = toks[k][1]
+    if call in R_LATEX_TABLES:
+        return True
+    if call in R_TABLE_OUTPUT:
+        formals = R_TABLE_OUTPUT[call]
+        return _r_latex_output(toks, _r_matched(toks, k, formals).get(formals[-1], []))
+    if call in ("kable", "kbl"):
+        return _r_typed(toks, _r_matched(toks, k, ("x", "format")).get("format")) == "latex"
+    if call not in ("stargazer", "etable"):
+        return False
+    named = {name: _value(toks, name, a) for name, a in _r_args(toks, k + 1) if name is not None}
+    if call == "stargazer":
+        return _r_typed(toks, named.get("type")) not in ("text", "html") or _r_latex_output(toks, named.get("out", []))
+    is_text = [toks[i][1] for i in named.get("tex", [])] in (["FALSE"], ["F"])
+    return not is_text and ("tex" in named or "file" in named)
+
+
+def _r_latex_output(toks: list, value: list[int]) -> bool:
+    """Whether an output or a path with these tokens may be LaTeX. One that isn't a single string counts, since it may
+    be a .tex file, unless the text it ends in has another extension (file.path(folder, "rates.html")) and no string in
+    it is LaTeX's."""
+    if len(value) == 1:
+        kind, t = toks[value[0]][:2]
+        typed = kind == "str"
+        return LATEX_OUTPUT.fullmatch(r_value(t)) is not None if typed else kind != "num" and t not in R_CONSTANTS
+    strings = {i: r_value(toks[i][1]) for i in value if toks[i][0] == "str"}
+    if not strings or any(LATEX_OUTPUT.fullmatch(x) for x in strings.values()):
+        return bool(value)
+    end = last = max(strings)
+    for i in strings:
+        if toks[i - 1][1] == "(" and toks[i - 2][1] in R_TEMPLATES:
+            end, last = i, near_copy._close(toks, i - 1)
+    goes_on = any(toks[i][1] not in near_copy.CLOSE for i in value if i > last)
+    return goes_on or FILE_NAME.fullmatch(strings[end]) is None
+
+
+def _r_typed(toks: list, value: list[int] | None) -> str | None:
+    """The value of an argument that is one string; None for any other."""
+    return r_value(toks[value[0]][1]) if value and len(value) == 1 and toks[value[0]][0] == "str" else None

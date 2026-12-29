@@ -92,7 +92,7 @@ def run_cases(mod, style, param):
         if fn == "se":
             return mod.se_cell(value(r["a"]), style, decimals=d)
         if fn == "interval":
-            return mod.interval_cell(value(r["a"]), value(r["b"]), style, decimals=d)
+            return mod.interval_cell(value(r["a"]), value(r["b"]), style, decimals=d, prefix=r["prefix"], suffix=r["suffix"])
         if fn == "p":
             return mod.p_cell(value(r["a"]), style)
         if fn == "star":
@@ -201,6 +201,14 @@ def test_standard_errors_and_intervals():
     assert results("none")["iv_neg"] == "[$-$1.5; $-$0.2]"
 
 
+def test_an_intervals_bounds_have_the_unit_after_the_sign():
+    r = results("econ")
+    assert r["iv_percent"] == "[18.7\\%, 22.0\\%]" and r["iv_money"] == "[$-$\\$1.5k, \\$1,234.5k]"
+    # a bound that prints as zero but isn't gets more decimals and its minus, also when the unit has digits of its own
+    assert r["iv_unit_negtiny"] == "[$-$\\$0.0004k, \\$0.0k]"
+    assert r["iv_unit_digits"] == "[$-$10.000000/10, 10.000000/10]"
+
+
 def test_stars_are_strict_and_the_legend_runs_from_the_largest_threshold():
     r = results("econ")
     assert [r[k] for k in ("s_00005", "s_001", "s_004", "s_005", "s_007", "s_01", "s_02", "s_missing")] == \
@@ -272,7 +280,8 @@ def test_the_settings_list_agrees_with_the_default_file_and_both_writers():
     assert not problems
     names = tuple(tables_add.TABLE_SETTINGS)
     assert names == tt.TABLE_SETTINGS
-    assert set(entries) | {"table_star_thresholds", "table_star_markers"} == set(names)
+    assert set(entries) | {"table_star_thresholds", "table_star_markers"} == \
+        set(names) | set(tables_add.PLAIN_TABLE_SETTINGS)              # the second file's settings are its own
     r_text = (WRITER / "tex_tables.R").read_text()
     block = r_text[r_text.index(".tex_tables_settings <- c("):r_text.index(")", r_text.index(".tex_tables_settings"))]
     assert tuple(n for n in names if f'"{n}"' in block) == names and block.count('"') == 2 * len(names)

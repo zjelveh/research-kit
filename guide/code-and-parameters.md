@@ -116,17 +116,19 @@ The code repo's pre-commit hook flags these, on the lines a commit adds or chang
 
 ### Code rules for new code
 
-The same commit hook checks six rules on new and changed lines:
+The same commit hook checks seven rules on new and changed lines:
 
 | Rule | What it refuses | What may stay |
 |---|---|---|
 | Comment history | A date such as 2026-12-19, an approval, a review round, a numbered plan step or "previously" in a comment | A year in a citation, a date after "accessed", a date with its month name (January 1, 2016), a decision number such as `D-125` |
 | Commented-out code | A comment that is code | |
-| Version suffix | A new name that ends in `_v2`, `_new`, `_old`, `_tmp`, `_final`, `_fixed` or `_bak` | A question such as `is_new` |
+| Version suffix | A new name that ends in `_v2`, `_new`, `_old`, `_tmp`, `_final` or `_bak` | A question such as `is_new` |
 | Settings word | A unit of time that sets a calculation, such as `to_period("Q")` in Python or `floor_date(d, "month")` in R, and text such as `"60 days"` | The same text as a label |
 | Missing description | A new script with no opening comment lines, or a new function with no comment above it and no docstring | `main()` |
 | Nesting | A line more than five levels deep | |
+| Table LaTeX | `\toprule`, `\multicolumn` or a similar command in a string, a table row joined by hand, or a call that writes a LaTeX table, such as `stargazer()` | A function that had table LaTeX before |
 
+- The table LaTeX rule applies once the project has the kit's [table files](numbers-tables-figures.md#the-table-files).
 - History goes in the commit message, and a unit of time goes in the parameter file.
 - A real exception ends its line with `# allowed: <reason>`, or `# literal: <reason>` for a settings word. `/kit:review` lists each new one with its reason.
 - `/kit:review` also checks what the hook can't, such as whether a comment says why the code is as it is, and whether a function's name is a verb.

@@ -3,6 +3,7 @@ obviously fake credentials of the right shape; no test prints or asserts a crede
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -614,3 +615,389 @@ def test_vanilla_in_an_renv_project_is_a_run_all_line_and_release_ok_clears_it(t
                                                "analysis/fit.R": "1\n"}))
     assert not [line for line in lines(a, release.RUN_ALL) if "--vanilla" in line]
 
+
+
+# --- tables written by write_plain_table() (plain tables spec section 4) ----------------------------------------------
+
+PLAIN_CONFIG = PY_CONFIG + "library: [lib]\n"
+NUMBERS_SETTING = "table_numbers_folder: 'analysis/table_numbers'\n"
+PLAIN_PARAMS = (PARAMS + "# The p-values below which an estimate gets a star\ntable_star_thresholds: [0.1, 0.05]\n"
+                "# The stars\ntable_star_markers: ['*', '**']\n\n"
+                + (PLUGIN_ROOT / "defaults" / "table-style.yml").read_text().split("\n\n", 1)[1])
+PLAIN_TABLE = '''import sys
+
+sys.path.insert(0, "lib")
+from params import param, param_path  # noqa: E402
+from plain_tables import (  # noqa: E402
+    layout_column, layout_form, layout_row, plain_table, plain_table_style, write_plain_table)
+
+rows = [float(x) for x in open(param_path("summary")).read().split()[1:]]
+cells = [{"row": "towns", "column": "mean", "value": sum(rows) / 3, "p_value": 0.04}]
+table = plain_table(cells, columns=[layout_column("mean", "Mean")], rows=[layout_row("towns", "Towns")],
+                    form=layout_form(decimals=2, stars=True))
+write_plain_table(table, param_path("table_main"), plain_table_style(param, param_path))
+'''
+PLAIN_MAIN = (MAIN.replace("\\begin{document}", "\\input{tables/table_commands}\n\\begin{document}")
+              .replace("\\input{tables/main}\n", "\\begin{table}\n\\caption{Towns.}\n\\label{tab:main}\n"
+                       "\\input{tables/main}\n\\tabnotes{Invented. \\starlegend}\n\\end{table}\n"))
+NUMBERS_CSV = "analysis/table_numbers/main.csv"
+COMMANDS_TEX = "paper/tables/table_commands.tex"
+LIB = {f"lib/{n}.py": (PLUGIN_ROOT / "templates" / "tables" / f"{n}.py").read_text()
+       for n in ("plain_tables", "tex_tables")}
+
+
+def plain_project(tmp_path, code=None, paper=None, params=PLAIN_PARAMS, config=PLAIN_CONFIG, made=True):
+    """The small project with its table written by write_plain_table(), in a manuscript that loads the commands file.
+    made: the table's script has run, so its three files are there (and committed)."""
+    files = {**LIB, "analysis/make_table.py": PLAIN_TABLE, **(code or {})}
+    p = project(tmp_path, code=files, paper={"main.tex": PLAIN_MAIN, **(paper or {})}, params=params, config=config,
+                ignore="__pycache__/\n", commit=False)
+    if made:
+        subprocess.run([sys.executable, "analysis/make_table.py"], cwd=p, check=True)
+        for rel, text in {**(code or {}), **{f"paper/{r}": t for r, t in (paper or {}).items()}}.items():
+            write(p / rel, text)                       # what the test puts there, also over a file the script wrote
+    init_repo(p)
+    init_repo(p / "paper")
+    return p
+
+
+def test_the_commands_file_is_a_result_the_pipelines_callers_write(tmp_path):
+    a, text = audit(plain_project(tmp_path))
+    assert text.startswith("release: ready"), text
+    assert a.writers[COMMANDS_TEX] == a.writers["paper/tables/main.tex"] == ["analysis/make_table.py"]
+    assert COMMANDS_TEX in a.results
+
+
+def test_the_commands_file_has_no_writer_when_no_pipeline_file_calls_write_plain_table(tmp_path):
+    outside = {"analysis/make_table.py": MAKE_TABLE, "analysis/table_later.py": PLAIN_TABLE}   # not in the run-all
+    paper = {"tables/table_commands.tex": commands_text(tmp_path)}
+    p = plain_project(tmp_path / "a", code=outside, made=False, paper=paper)
+    [line] = lines(audit(p)[0], release.RESULTS)
+    assert line == (f"{COMMANDS_TEX} (included at paper/main.tex:2): in the paper, but no pipeline file writes it (no "
+                    "pipeline file calls write_plain_table(), which writes it): make it in the pipeline, or clear it "
+                    "with release_ok: as a result kept from an earlier run")
+    write(p / ".claude" / "research.yml", PLAIN_CONFIG + f"release_ok:\n  {COMMANDS_TEX}: from the 2024 run\n")
+    a, _ = audit(p)
+    assert not lines(a, release.RESULTS) and a.kept == [COMMANDS_TEX]
+
+
+def test_the_commands_file_is_written_by_the_callers_that_write_a_table_in_its_folder(tmp_path):
+    appendix = "paper/appendix/table_commands.tex"
+    second = PLAIN_TABLE.replace('param_path("table_main")', '"paper/appendix/balance.tex"')
+    code = {"analysis/make_balance.py": second,
+            "analysis/run_all.py": RUN_ALL.replace("for step in [", 'for step in ["analysis/make_balance.py", ')}
+    more = "\\input{appendix/balance}\n\\input{appendix/table_commands}\n"
+    main = PLAIN_MAIN.replace("\\end{document}", more + "\\end{document}")
+    text = commands_text(tmp_path)
+    paper = {"main.tex": main, "appendix/table_commands.tex": text, "appendix/balance.tex": TABLE}
+    a, said = audit(plain_project(tmp_path / "a", code=code, paper=paper))
+    assert said.startswith("release: ready"), said
+    assert a.writers[COMMANDS_TEX] == ["analysis/make_table.py"]
+    assert a.writers[appendix] == ["analysis/make_balance.py"]
+    # the tables moved to paper/appendix, and the manuscript still loads the old folder's file
+    params = PLAIN_PARAMS.replace("paper/tables/main.tex", "paper/appendix/main.tex")
+    moved = PLAIN_MAIN.replace("\\input{tables/main}", "\\input{appendix/main}")
+    p = plain_project(tmp_path / "b", params=params, paper={"main.tex": moved, "tables/table_commands.tex": text})
+    [line] = lines(audit(p)[0], release.RESULTS)
+    assert line == (f"{COMMANDS_TEX} (included at paper/main.tex:2): in the paper, but no pipeline file writes it (no "
+                    "pipeline file writes a table in its folder with write_plain_table(), which writes it): make it in "
+                    "the pipeline, or clear it with release_ok: as a result kept from an earlier run")
+
+
+@pytest.mark.parametrize("path", ['Path("paper/tables") / f"{name}.tex"', 'Path(param_path("tables")) / "main.tex"'])
+def test_a_table_whose_folder_the_text_doesnt_give_may_be_beside_any_commands_file(tmp_path, path):
+    loop = PLAIN_TABLE.replace('write_plain_table(table, param_path("table_main"), ', 'from pathlib import Path\n\n'
+                               f'for name in ("main",):\n    write_plain_table(table, {path}, ')
+    params = PLAIN_PARAMS + "# The tables' folder\ntables: 'paper/tables'\n"
+    a, said = audit(plain_project(tmp_path, code={"analysis/make_table.py": loop}, params=params))
+    assert said.startswith("release: ready"), said
+    assert a.writers[COMMANDS_TEX] == ["analysis/make_table.py"]
+
+
+def commands_text(tmp_path):
+    """table_commands.tex as write_plain_table() writes it."""
+    path = plain_project(tmp_path / "commands") / COMMANDS_TEX
+    return path.read_text()
+
+
+def test_a_persons_table_commands_file_is_an_ordinary_file(tmp_path):
+    own = {"tables/table_commands.tex": "\\newcommand{\\tabnotes}[1]{#1}\n\\newcommand{\\starlegend}{}\n"}
+    p = plain_project(tmp_path / "a", code={"analysis/make_table.py": MAKE_TABLE}, made=False, paper=own)
+    [line] = lines(audit(p)[0], release.RESULTS)
+    assert "no pipeline file writes it: make it" in line and "if it is part of the text" in line
+    p = plain_project(tmp_path / "b")
+    write(p / COMMANDS_TEX, own["tables/table_commands.tex"])    # after the script has run, since it stops at this file
+    subprocess.run(["git", "-C", str(p / "paper"), "commit", "-qam", "our own commands"], check=True)
+    [line] = lines(audit(p)[0], release.RESULTS)
+    assert line == (f"{COMMANDS_TEX} (included at paper/main.tex:2): not the kit's file, so write_plain_table() "
+                    "(analysis/make_table.py:12), which writes its own file of that name there, stops: rename this "
+                    "file, take \\tabnotes and \\starlegend out of it, and load both in the manuscript")
+
+
+def test_a_word_in_the_kits_plain_tables_file_makes_no_figure(tmp_path):
+    main = PLAIN_MAIN.replace("\\end{document}", "\\includegraphics{figures/line}\n\\end{document}")
+    p = plain_project(tmp_path, paper={"main.tex": main, "figures/line.pdf": "%PDF\n"})
+    assert '"line"' in LIB["lib/plain_tables.py"]
+    [line] = lines(audit(p)[0], release.RESULTS)
+    assert line.startswith("paper/figures/line.pdf") and "no pipeline file writes it" in line
+
+
+def numbers_csv(*rows):
+    """A file of plain numbers as write_plain_table() writes it."""
+    head = "panel,row,column,part,value,std_error,p_value,interval_low,interval_high,text,tex"
+    return "".join(f"{x}\n" for x in (head, *(rows or [",towns,mean,,1.23456789012345,,,,,,"])))
+
+
+UNMADE = ("plain numbers no pipeline file writes with write_plain_table(), left out of the package: {}: delete the file, "
+          "or have the run-all run the script that writes the table")
+
+
+def test_the_plain_numbers_are_made_by_the_pipeline_and_no_note_names_them(tmp_path):
+    p = plain_project(tmp_path)
+    ctx, a = release.run_audit(p)
+    assert (p / NUMBERS_CSV).read_text() == numbers_csv(",towns,mean,,0.333333333333333,,0.04,,,,")
+    assert ctx.numbers == {NUMBERS_CSV: True} and a.notes == []
+    assert release.left_out(NUMBERS_CSV, ctx) == "analysis/table_numbers/, the tables' plain numbers"
+    write(p / NUMBERS_CSV, "changed\n")                              # what the package leaves out may have changed
+    assert not lines(audit(p)[0], release.TREE)
+
+
+@pytest.mark.parametrize("setting", ["", "table_numbers_folder: ''\n"], ids=["absent", "empty"])
+def test_plain_numbers_without_a_folder_for_them(tmp_path, setting):
+    """Without the setting the project doesn't have the kit's plain_tables file; with '' it writes no numbers now."""
+    about = "# The folder in the code repo for each table's plain numbers, tracked in git; '' writes none\n"
+    params = PLAIN_PARAMS.replace(about + NUMBERS_SETTING, about * bool(setting) + setting)
+    assert params != PLAIN_PARAMS
+    p = plain_project(tmp_path, code={NUMBERS_CSV: numbers_csv(), "analysis/make_table.py": MAKE_TABLE}, params=params,
+                      made=False, paper={"main.tex": MAIN})
+    ctx, a = release.run_audit(p)
+    if setting:
+        assert ctx.numbers == {NUMBERS_CSV: False} and a.notes == [UNMADE.format(NUMBERS_CSV)]
+        assert release.left_out(NUMBERS_CSV, ctx) == "plain numbers no pipeline file writes"
+    else:
+        assert ctx.numbers == {} and release.left_out(NUMBERS_CSV, ctx) is None
+        assert a.notes == ["kept, but no pipeline file runs or reads them (add working material to "
+                           "release_exclude:): analysis/table_numbers/ (1 files)"]
+
+
+def test_plain_numbers_in_another_folder_than_the_settings_are_left_out_too(tmp_path):
+    override = PLAIN_TABLE.replace("plain_table_style(param, param_path)",
+                                   'plain_table_style(param, param_path, numbers_folder="analysis/checks")')
+    code = {"analysis/make_table.py": override, "analysis/question/first_look.csv": numbers_csv()}
+    p = plain_project(tmp_path, code=code)
+    assert (p / "analysis/checks/main.csv").is_file() and not (p / NUMBERS_CSV).exists()
+    ctx, a = release.run_audit(p)
+    assert ctx.numbers == {"analysis/checks/main.csv": True, "analysis/question/first_look.csv": False}
+    assert a.notes == [UNMADE.format("analysis/question/first_look.csv")] and not a.count(), a.lines
+
+
+def test_in_a_shared_numbers_folder_only_the_numbers_a_pipeline_file_writes_are_made(tmp_path):
+    folder = PLAIN_PARAMS.replace(NUMBERS_SETTING, "table_numbers_folder: 'analysis/output/'\n")
+    code = {"analysis/output/old.csv": numbers_csv(), "analysis/output/later.csv": numbers_csv(),
+            "analysis/table_later.py": 'write_plain_table(t, "paper/tables/later.tex", style)\n',   # not in the run-all
+            "lib/spare.py": 'def write_spare(t, style):\n    write_plain_table(t, "paper/tables/spare.tex", style)\n',
+            "analysis/output/spare.csv": numbers_csv(),                        # a library function no script calls
+            "analysis/output/typed.csv": "town,riders\n1,2\n", "analysis/output/deep/x.csv": numbers_csv(),
+            "analysis/output/riders.csv": "x\n",
+            "analysis/make_fig.py": MAKE_FIG + 'df.to_csv("analysis/output/riders.csv")\n'}
+    ctx, a = release.run_audit(plain_project(tmp_path, code=code, params=folder))
+    assert ctx.numbers == {"analysis/output/main.csv": True, "analysis/output/old.csv": False,
+                           "analysis/output/later.csv": False, "analysis/output/spare.csv": False,
+                           "analysis/output/deep/x.csv": False}
+    assert a.notes == [
+        "kept, but no pipeline file runs or reads them (add working material to release_exclude:): analysis/ (1 "
+        "files), analysis/output/ (2 files)",            # table_later.py; typed.csv and riders.csv
+        UNMADE.format("analysis/output/deep/x.csv, analysis/output/later.csv, analysis/output/old.csv, "
+                      "analysis/output/spare.csv"),
+        "1 tracked file the pipeline makes, which the rerun will delete first: analysis/output/riders.csv"]
+    assert not a.count(), a.lines
+
+
+def test_a_file_of_plain_numbers_counts_as_the_last_commit_has_it(tmp_path):
+    p = plain_project(tmp_path, code={"analysis/table_numbers/old.csv": numbers_csv()})
+    (p / "analysis/table_numbers/old.csv").unlink()
+    (p / NUMBERS_CSV).unlink()
+    ctx, a = release.run_audit(p)
+    assert ctx.numbers == {NUMBERS_CSV: True, "analysis/table_numbers/old.csv": False}
+    assert not lines(a, release.TREE)
+
+
+def test_a_table_whose_path_the_text_doesnt_give_is_found_by_the_table_files_first_line(tmp_path):
+    loop = PLAIN_TABLE.replace('write_plain_table(table, param_path("table_main"), ', 'from pathlib import Path\n\n'
+                               'for name in ("main", "fares"):\n    write_plain_table(table, '
+                               'Path("paper/tables") / f"{name}.tex", ')
+    fares = PLAIN_MAIN.replace("\\input{tables/main}\n", "\\input{tables/main}\n\\input{tables/fares}\n")
+    code = {"analysis/make_table.py": loop, "analysis/table_numbers/old.csv": numbers_csv()}
+    old = "% Generated by make_table.py; edit the code that writes it, not this file.\n" + TABLE
+    paper = {"main.tex": fares, "tables/_archive/old.tex": old}
+    ctx, a = release.run_audit(plain_project(tmp_path, code=code, paper=paper))
+    assert ctx.numbers == {NUMBERS_CSV: True, "analysis/table_numbers/fares.csv": True,
+                           "analysis/table_numbers/old.csv": False}
+    assert not a.count(), a.lines
+
+
+def test_reading_plain_numbers_back_is_a_line_only_when_no_pipeline_file_makes_them(tmp_path):
+    reads = "".join(f'x = open("analysis/table_numbers/{name}.csv").read()\n' for name in ("main", "old"))
+    code = {"analysis/make_fig.py": MAKE_FIG + reads, "analysis/table_numbers/old.csv": numbers_csv()}
+    a, _ = audit(plain_project(tmp_path / "a", code=code))
+    old = ("analysis/table_numbers/old.csv: read by analysis/make_fig.py:5, but the package leaves it out (plain "
+           "numbers no pipeline file writes): read the table's results instead, or the plain numbers where a "
+           "pipeline file writes them")
+    assert [x for ls in a.lines.values() for x in ls] == [old]
+    frozen = {"analysis/frozen.yml": "- path: analysis/table_numbers/old.csv\n  made_by: analysis/old.py\n"
+                                     f"  why: the 2024 sample\n  sha256: {'a' * 64}\n"}
+    ctx, a = release.run_audit(plain_project(tmp_path / "b", code={**code, **frozen}))
+    assert not a.count() and "analysis/table_numbers/old.csv" not in ctx.numbers       # kept on purpose
+
+
+def test_a_path_with_a_gap_counts_only_for_files_with_the_line_of_a_plain_tables_columns(tmp_path):
+    loop = PLAIN_TABLE.replace('write_plain_table(table, param_path("table_main"), ', 'for name in ("main", "fares"):\n'
+                               '    write_plain_table(table, f"paper/tables/table_{name}.tex", ')
+    both = PLAIN_MAIN.replace("\\input{tables/main}\n", "\\input{tables/table_main}\n\\input{tables/table_fares}\n")
+    weights = "analysis/output/table_weights.csv"
+    code = {"analysis/make_table.py": loop, weights: "town,weight\nA,1\n",
+            "analysis/make_fig.py": MAKE_FIG + f'w = open("{weights}").read()\n'}
+    folder = PLAIN_PARAMS.replace(NUMBERS_SETTING, "table_numbers_folder: 'analysis/output'\n")
+    ctx, a = release.run_audit(plain_project(tmp_path, code=code, params=folder, paper={"main.tex": both}))
+    assert ctx.numbers == {"analysis/output/table_main.csv": True, "analysis/output/table_fares.csv": True}
+    assert release.left_out(weights, ctx) is None and not a.count(), a.lines
+
+
+def test_reading_plain_numbers_in_another_folder_than_the_one_a_pipeline_file_writes_is_a_line(tmp_path):
+    draft = "analysis/first_draft/main.csv"                      # the numbers of a table that is now written elsewhere
+    code = {"analysis/make_fig.py": MAKE_FIG + f'x = open("{draft}").read()\n', draft: numbers_csv()}
+    ctx, a = release.run_audit(plain_project(tmp_path, code=code))
+    assert ctx.numbers == {NUMBERS_CSV: True, draft: True}
+    assert [x for ls in a.lines.values() for x in ls] == [
+        f"{draft}: read by analysis/make_fig.py:4, but the package leaves it out (analysis/first_draft/, the tables' "
+        "plain numbers): read the table's results instead, or the plain numbers where a pipeline file writes them"]
+
+
+@pytest.mark.parametrize("before, call", [
+    ("", 'plain_table_style(param, param_path, numbers_folder="analysis/checks")'),
+    ("style = plain_table_style(param, param_path, numbers_folder='analysis/checks/')\n", "style")])
+def test_reading_back_the_plain_numbers_in_the_folder_a_script_names_itself(tmp_path, before, call):
+    text = PLAIN_TABLE.replace("write_plain_table(table", before + "write_plain_table(table")
+    text = text.replace('"), plain_table_style(param, param_path)', f'"), {call}')
+    reads = MAKE_FIG + 'x = open("analysis/checks/main.csv").read()\n'
+    p = plain_project(tmp_path, code={"analysis/make_table.py": text, "analysis/make_fig.py": reads})
+    ctx, a = release.run_audit(p)
+    assert ctx.numbers == {"analysis/checks/main.csv": True} and not a.count(), a.lines
+    write(p / NUMBERS_CSV, numbers_csv())                        # from before the script named its own folder
+    write(p / "analysis/make_fig.py", reads + f'y = open("{NUMBERS_CSV}").read()\n')
+    subprocess.run(["git", "-C", str(p), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(p), "commit", "-qm", "reads the old file"], check=True)
+    [line] = [x for ls in audit(p)[0].lines.values() for x in ls]
+    assert line.startswith(f"{NUMBERS_CSV}: read by analysis/make_fig.py:5, but the package leaves it out")
+
+
+TOWNS_CSV = "town,weight\nA,1\n"
+INSTEAD = "read the table's results instead, or the plain numbers where a pipeline file writes them"
+
+
+def two_styles(second):
+    """The table's script with a second style, for a folder of its own."""
+    return PLAIN_TABLE.replace("write_plain_table(table", f"checks = plain_table_style(param, param_path, "
+                               f"numbers_folder={second})\nwrite_plain_table(table")
+
+
+@pytest.mark.parametrize("code, params, data", [
+    ({"analysis/make_table.py": two_styles('"analysis/checks"')}, PLAIN_PARAMS, "analysis/checks/main.csv"),
+    ({}, PLAIN_PARAMS.replace(NUMBERS_SETTING, "table_numbers_folder: 'output'\n"), "analysis/census/output/main.csv")])
+def test_a_csv_that_only_has_the_name_of_a_tables_numbers_stays_in_the_package(tmp_path, code, params, data):
+    reads = {"analysis/make_fig.py": MAKE_FIG + f'w = open("{data}").read()\n', data: TOWNS_CSV}
+    ctx, a = release.run_audit(plain_project(tmp_path, code={**code, **reads}, params=params))
+    assert data not in ctx.numbers and release.left_out(data, ctx) is None and not a.count(), a.lines
+    assert data not in release.made_tracked(ctx)                  # the rerun doesn't delete it
+
+
+@pytest.mark.parametrize("second", ['"analysis/checks"', 'param_path("own_folder")', "folder"])
+def test_reading_plain_numbers_that_a_script_with_two_folders_may_not_write_is_a_line(tmp_path, second):
+    code = {"analysis/make_table.py": f"folder = 'analysis/checks'\n{two_styles(second)}",
+            "analysis/make_fig.py": MAKE_FIG + f'x = open("{NUMBERS_CSV}").read()\n'}
+    params = PLAIN_PARAMS + "# The folder for the checks' numbers\nown_folder: 'analysis/checks'\n"
+    p = plain_project(tmp_path, code=code, params=params)
+    [line] = [x for ls in audit(p)[0].lines.values() for x in ls]
+    assert line == (f"{NUMBERS_CSV}: read by analysis/make_fig.py:4, but the package leaves it out "
+                    f"(analysis/table_numbers/, the tables' plain numbers): {INSTEAD}")
+
+
+def test_another_file_where_a_tables_numbers_go_is_a_line(tmp_path):
+    p = plain_project(tmp_path, code={"analysis/make_fig.py": MAKE_FIG + f'w = open("{NUMBERS_CSV}").read()\n'})
+    write(p / NUMBERS_CSV, TOWNS_CSV)                             # after the script has run, since it stops at this file
+    subprocess.run(["git", "-C", str(p), "commit", "-qam", "our own file"], check=True)
+    ctx, a = release.run_audit(p)
+    assert lines(a, release.CONTENTS) == [
+        f"{NUMBERS_CSV}: not a table's plain numbers, so write_plain_table(), which writes them there, stops: rename "
+        "this file, or change table_numbers_folder in analysis/params.yml"] and a.count() == 1
+
+
+@pytest.mark.parametrize("read", ['for n in ("main", "fares"):\n    x = open(f"analysis/first_draft/{n}.csv").read()\n',
+                                  'for n in ("a", "b"):\n    x = open(f"analysis/first_draft/ma{n}.csv").read()\n',
+                                  'import linecache\nx = linecache.getlines(str(param_path("draft_numbers")))\n'])
+def test_reading_plain_numbers_by_a_path_with_a_gap_or_through_a_parameter_is_a_line(tmp_path, read):
+    draft = "analysis/first_draft/main.csv"
+    params = PLAIN_PARAMS + f"# The first draft's numbers\ndraft_numbers: '{draft}'\n"
+    a, text = audit(plain_project(tmp_path, code={"analysis/make_fig.py": MAKE_FIG + read, draft: numbers_csv()},
+                                  params=params))
+    [line] = [x for ls in a.lines.values() for x in ls]
+    may, delete = ("may be ", "delete it if the script doesn't read it; otherwise ") if "{n}" in read else ("", "")
+    assert line == (f"{draft}: {may}read by analysis/make_fig.py:5, but the package leaves it out "
+                    f"(analysis/first_draft/, the tables' plain numbers): {delete}{INSTEAD}"), text
+
+
+def test_a_hand_written_tex_file_given_to_a_library_function_is_used_and_not_deleted_by_the_rerun(tmp_path):
+    save = ("from plain_tables import write_plain_table\n\n\ndef save_labelled(make, labels, path, style):\n"
+            '    """Write a table whose labels are in a file."""\n    write_plain_table(make(labels), path, style)\n')
+    call = PLAIN_TABLE.replace("write_plain_table(table, ", 'from save_labelled import save_labelled  # noqa: E402\n'
+                               'save_labelled(lambda labels: table, "analysis/labels.tex", ')
+    code = {"lib/save_labelled.py": save, "analysis/make_table.py": call, "analysis/labels.tex": "Towns\n",
+            "analysis/left_over.tex": "Towns\n"}
+    ctx, a = release.run_audit(plain_project(tmp_path, code=code))
+    assert not a.count() and release.made_tracked(ctx) == [], a.lines
+    assert release.unused_files(ctx) == ["analysis/left_over.tex"]
+
+
+def test_a_numbers_folder_on_this_machine_only_and_one_in_the_paper(tmp_path):
+    params = PLAIN_PARAMS.replace(NUMBERS_SETTING, "table_numbers_folder: '/srv/numbers'\n")
+    ctx, a = release.run_audit(plain_project(tmp_path / "a", params=params, made=False,
+                                             paper={"tables/table_commands.tex": commands_text(tmp_path)}))
+    [line] = lines(a, release.DATA)
+    assert ctx.numbers == {} and line.startswith("analysis/params.yml:") and line.endswith(
+        ": table_numbers_folder = /srv/numbers is on this machine only: name a folder inside the project, or '' to "
+        "write no plain numbers")
+    params = PLAIN_PARAMS.replace(NUMBERS_SETTING, "table_numbers_folder: 'paper/tables/numbers'\n")
+    p = plain_project(tmp_path / "b", params=params, paper={"tables/numbers/old.csv": numbers_csv()})
+    a, text = audit(p)
+    assert (p / "paper/tables/numbers/main.csv").is_file() and text == "release: ready\n"
+
+
+R_TABLE = '''source("analysis/params.R")
+source("lib/tex_tables.R")
+source("lib/plain_tables.R")
+
+cells <- data.frame(row = "towns", column = "mean", value = mean(scan(param_path("summary"), skip = 1)), p_value = 0.04)
+table <- plain_table(cells,
+  columns = list(layout_column("mean", "Mean")), rows = list(layout_row("towns", "Towns")),
+  form = layout_form(decimals = 2, stars = TRUE)
+)
+write_plain_table(table, param_path("table_main"), plain_table_style(param, param_path))
+'''
+
+
+def test_a_table_written_from_r_has_the_same_writers_and_plain_numbers(tmp_path):
+    kit = PLUGIN_ROOT / "templates"
+    code = {**{f"lib/{n}.R": (kit / "tables" / f"{n}.R").read_text() for n in ("plain_tables", "tex_tables")},
+            "analysis/params.R": (kit / "params" / "params.R").read_text(), "analysis/make_table.py": None,
+            "analysis/make_table.R": R_TABLE, "renv.lock": '{"R": {"Version": "4.4.1"}, "Packages": {}}\n',
+            "analysis/run_all.py": RUN_ALL.replace('for step in ["analysis/make_table.py", ', 'subprocess.run('
+                                                   '["Rscript", "analysis/make_table.R"], check=True)\nfor step in ['),
+            NUMBERS_CSV: numbers_csv(), "analysis/table_numbers/old.csv": numbers_csv()}
+    header = "% Generated by make_table.R; edit the code that writes it, not this file.\n"
+    p = plain_project(tmp_path, code=code, made=False,
+                      paper={"tables/main.tex": header + TABLE, "tables/table_commands.tex": commands_text(tmp_path)})
+    ctx, a = release.run_audit(p)
+    assert "analysis/make_table.R" in ctx.run and "analysis/make_table.py" not in ctx.head
+    assert a.writers[COMMANDS_TEX] == a.writers["paper/tables/main.tex"] == ["analysis/make_table.R"]
+    assert ctx.numbers == {NUMBERS_CSV: True, "analysis/table_numbers/old.csv": False}
+    assert not a.count(), a.lines

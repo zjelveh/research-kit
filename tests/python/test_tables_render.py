@@ -232,3 +232,177 @@ def test_refusals_exit_2(tmp_path, capsys, case):
     if case == "no manuscript":
         assert "name the manuscript with --main" in err
     assert snapshot(p / "paper") == before and not (p / "scratch").exists()
+
+
+# --- a draft float with \tabnotes and \starlegend (plain tables spec section 4) ---------------------------------------
+COMMANDS = ("% write_plain_table() writes this file from the table_* settings in analysis/params.yml; change them "
+            "there.\n\\newcommand{\\tabnotes}[1]{\\par\\vspace{6pt}\\begin{minipage}{\\linewidth}\\footnotesize "
+            "#1\\end{minipage}}\n\\newcommand{\\starlegend}{$^{*}p<0.10$.}\n")
+FLOAT = ("\\begin{table}\n\\centering\n\\caption{Invented effects.}\n\\input{tables/effects}\n"
+         "\\tabnotes{Invented numbers. \\starlegend}\n\\end{table}\n")
+NOT_LOADED = ("warning: {0} doesn't load table_commands.tex, which defines \\tabnotes and \\starlegend: this image "
+              "has them, but {0} won't compile with this table until its preamble has \\input{{{1}}}")
+
+
+def draft(tmp_path, commands=COMMANDS, main=MAIN, text=FLOAT):
+    """paper_project() with table_commands.tex beside its table, and a draft float in a folder outside both."""
+    p = paper_project(tmp_path)
+    write(p / "paper" / "main.tex", main)
+    if commands is not None:
+        write(p / "paper" / "tables" / "table_commands.tex", commands)
+    return p, write(tmp_path / "scratch" / "draft.tex", text)
+
+
+def shown(p, table, *flags):
+    """Render it: the exit code, and the words on the page."""
+    out = p.parent / "shown"
+    code = tables.main(["render", "--project", str(p), "--out", str(out), *flags, str(table)])
+    pdf = out / f"render-{table.stem}.pdf"
+    text = subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, text=True).stdout if pdf.is_file() else ""
+    return code, " ".join(text.split())
+
+
+LOADS = MAIN.replace("\\begin{document}", "\\input{tables/table_commands}\n\\begin{document}")
+OWN_FILE = MAIN.replace("\\begin{document}", "\\input{setup}\n\\begin{document}")
+AT_BEGIN = MAIN.replace("\\begin{document}", "\\AtBeginDocument{\\input{tables/table_commands}}\n\\begin{document}")
+
+
+IN_THE_TEXT = MAIN.replace("\\begin{document}", "\\begin{document}\n\\input{tables/table_commands}")
+IN_A_COMMENT = MAIN.replace("\\begin{document}", "\\begin{document}\n% \\input{tables/table_commands}")
+
+
+@TEX
+@pytest.mark.parametrize("main, warned", [
+    (MAIN, True), (LOADS, False), (OWN_FILE, False), (AT_BEGIN, False), (IN_THE_TEXT, False), (IN_A_COMMENT, True)],
+    ids=["not loaded", "loaded", "loaded by another file", "loaded at the document's start", "in the text", "a comment"])
+def test_a_draft_float_renders_whether_or_not_the_preamble_loads_the_commands(tmp_path, capsys, main, warned):
+    p, table = draft(tmp_path, main=main)
+    write(p / "paper" / "setup.tex", "\\input{tables/table_commands}\n")
+    code, text = shown(p, table)
+    err = capsys.readouterr().err
+    assert code == 0, err
+    assert "Invented effects." in text and "Observations 1,234" in text
+    assert "Invented numbers. ∗ p < 0.10." in text
+    assert err.strip() == (NOT_LOADED.format("main.tex", "tables/table_commands") if warned else "")
+
+
+@TEX
+def test_a_file_the_draft_inputs_that_uses_the_commands_gives_the_warning(tmp_path, capsys):
+    p, table = draft(tmp_path, text="\\input{tables/float}\n")
+    write(p / "paper" / "tables" / "float.tex", FLOAT)
+    code, text = shown(p, table)
+    err = capsys.readouterr().err
+    assert code == 0 and "Invented numbers. ∗ p < 0.10." in text, err
+    assert err.strip() == NOT_LOADED.format("main.tex", "tables/table_commands")
+
+
+@TEX
+def test_a_table_without_the_commands_gives_no_warning(tmp_path, capsys):
+    p, _ = draft(tmp_path)
+    table = p / "paper" / "tables" / "effects.tex"
+    write(table, TABLE + "% \\starlegend\n")
+    assert shown(p, table)[0] == 0 and capsys.readouterr().err == ""
+
+
+@TEX
+def test_a_preamble_with_its_own_commands_keeps_them(tmp_path, capsys):
+    own = "\\newcommand{\\tabnotes}[1]{Ours: #1}\n\\newcommand{\\starlegend}{stars}\n"
+    p, table = draft(tmp_path, main=MAIN.replace("\\begin{document}", own + "\\begin{document}"))
+    code, text = shown(p, table)
+    assert code == 0 and "Ours: Invented numbers. stars" in text and capsys.readouterr().err == ""
+
+
+@TEX
+@pytest.mark.parametrize("own, defined, missing", [
+    ("\\newcommand{\\tabnotes}[1]{Ours: #1}\n", "\\tabnotes", "\\starlegend"),
+    ("\\newcommand{\\starlegend}{stars}\n", "\\starlegend", "\\tabnotes")])
+def test_a_preamble_with_one_of_the_two_commands_is_told_which_is_missing(tmp_path, capsys, own, defined, missing):
+    p, table = draft(tmp_path, main=MAIN.replace("\\begin{document}", own + "\\begin{document}"))
+    code, _ = shown(p, table)
+    err = capsys.readouterr().err
+    assert code == 2 and "Undefined control sequence" in err and "--engine" not in err
+    assert (f"main.tex defines {defined} but not {missing}, which draft.tex uses: write {missing} beside {defined}, or "
+            f"take {defined} out and have the preamble \\input{{tables/table_commands}}, which defines both") in err
+    table.write_text(FLOAT.replace("\\starlegend" if missing == "\\starlegend" else "\\tabnotes", ""))
+    assert shown(p, table)[0] == 0 and capsys.readouterr().err == ""          # a command it doesn't use isn't missed
+    table.write_text(FLOAT.replace("\\centering", "\\centring"))
+    assert shown(p, table)[0] == 2
+    err = capsys.readouterr().err
+    assert "\\centring" in err and "defines" not in err and "--engine" in err                 # another command
+
+
+@TEX
+@pytest.mark.parametrize("folder, sub, line", [
+    ("appendix", "", "appendix/table_commands"), ("", "", "table_commands"),
+    ("appendix", "ms", "../appendix/table_commands"), ("\\ours", "", "appendix/table_commands")])
+def test_the_commands_beside_the_table_a_draft_inputs_come_first(tmp_path, capsys, folder, sub, line):
+    """A project may write its tables to another folder than the paper's tables folder."""
+    p, table = draft(tmp_path, commands=COMMANDS.replace("0.10", "0.77"))
+    paper = p / "paper"
+    name = f"{folder}/town" if folder else "town"
+    write(paper / "main.tex", MAIN.replace("\\begin{document}", "\\newcommand{\\ours}{appendix}\n\\begin{document}"))
+    folder = folder.replace("\\ours", "appendix")
+    write(paper / folder / "town.tex", TABLE)
+    write(paper / folder / "table_commands.tex", COMMANDS)
+    if sub:
+        (paper / "main.tex").rename(write(paper / sub / "main.tex", ""))
+    table.write_text("% \\input{tables/effects}\n" + FLOAT.replace("tables/effects", name))
+    code, text = shown(p, table, "--main", f"{sub}/main.tex" if sub else "main.tex")
+    err = capsys.readouterr().err
+    assert code == 0, err
+    assert "p < 0.10." in text and err.strip() == NOT_LOADED.format("main.tex", line)
+
+
+@TEX
+def test_the_commands_beside_the_rendered_file_come_before_the_tables_folders(tmp_path, capsys):
+    p, table = draft(tmp_path, commands=COMMANDS.replace("0.10", "0.77"))
+    float_text = FLOAT.replace("\\input{tables/effects}", TABLE)
+    inside = write(p / "paper" / "appendix" / "town.tex", float_text)
+    write(p / "paper" / "appendix" / "table_commands.tex", COMMANDS)
+    code, text = shown(p, inside)
+    assert code == 0 and "p < 0.10." in text
+    assert capsys.readouterr().err.strip() == NOT_LOADED.format("main.tex", "appendix/table_commands")
+    table.write_text(float_text)                   # a table a script wrote in the scratch folder, for the paper later
+    write(table.parent / "table_commands.tex", COMMANDS)
+    code, text = shown(p, table)
+    assert code == 0 and "p < 0.10." in text
+    assert capsys.readouterr().err.strip() == NOT_LOADED.format("main.tex", "tables/table_commands")
+
+
+@TEX
+@pytest.mark.parametrize("commands", [None, COMMANDS.split("\n", 1)[1]], ids=["no file", "a person's file"])
+def test_without_the_kits_commands_file_the_render_loads_none(tmp_path, capsys, commands):
+    p, table = draft(tmp_path, commands=commands)
+    assert shown(p, table)[0] == 2
+    err = capsys.readouterr().err
+    assert "Undefined control sequence" in err and "--engine" not in err
+    assert ("main.tex doesn't define \\tabnotes, which draft.tex uses, and no table_commands.tex that "
+            "write_plain_table() wrote, which defines it, is beside the table or in the tables folder: run the script "
+            "that writes the table, or define \\tabnotes in the preamble") in err
+    code, _ = shown(p, p / "paper" / "tables" / "effects.tex")      # an old project's tables render as before
+    assert code == 0 and "table_commands" not in (tmp_path / "shown" / "render-effects.tex").read_text()
+
+
+@TEX
+@pytest.mark.parametrize("loads", [True, False])
+def test_a_draft_float_renders_with_a_talks_preamble(tmp_path, capsys, loads):
+    p, table = draft(tmp_path, text=FLOAT.replace("{tables/effects}", "{\\papertables/effects}"))
+    talk = write(p / "slides" / "towns" / "talk.tex", "\\documentclass{beamer}\n"
+                 "\\usepackage{booktabs,graphicx,kitstyle}\n\\graphicspath{{../../paper/figures/}}\n"
+                 "\\newcommand{\\papertables}{../../paper/tables}\n"
+                 "\\input{../../paper/generated/numbers}\n" + "\\input{\\papertables/table_commands}\n" * loads
+                 + "\\begin{document}\n\\begin{frame}\nText.\n\\end{frame}\n\\end{document}\n")
+    code, text = shown(p, table, "--main", str(talk))
+    err = capsys.readouterr().err
+    assert code == 0, err
+    assert "Invented numbers. ∗ p < 0.10." in text
+    assert err.strip() == ("" if loads else NOT_LOADED.format("talk.tex", "../../paper/tables/table_commands"))
+
+
+@TEX
+def test_a_papers_folder_with_a_special_character_doesnt_stop_a_draft(tmp_path, capsys):
+    p, _ = draft(tmp_path / "bus & tram")
+    table = write(tmp_path / "scratch" / "draft.tex", FLOAT)
+    code, text = shown(p, table)
+    assert code == 0, capsys.readouterr().err
+    assert "Invented numbers. ∗ p < 0.10." in text

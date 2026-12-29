@@ -323,6 +323,18 @@ def test_the_reviews_false_findings_stay_quiet_and_its_missed_writes_are_caught(
     assert sorted(f for f, _, _ in inputs.input_writes(project, caught, entries, params)) == sorted(caught)
 
 
+def test_a_table_written_over_an_input_by_write_plain_table_is_caught(project):
+    add(project)
+    entries, params = inputs.load(project)[0], {"data_cases": "data/cases.csv", "fig_path": "out/fig.csv"}
+    texts = {
+        "analysis/a.py": 'write_plain_table(\n    table, param_path("data_cases"), plain_table_style(param))\n',
+        "analysis/b.R": 'write_plain_table(table, path = param_path("data_cases"), style = style)\n',
+        "analysis/c.py": 'plain_tables.write_plain_table(table, "data/cases.csv", style)\n',
+        "analysis/read.py": 'write_plain_table(towns(read(param_path("data_cases"))), param_path("fig_path"), style)\n'}
+    assert [(f, n) for f, n, _ in inputs.input_writes(project, texts, entries, params)] == [
+        ("analysis/a.py", 1), ("analysis/b.R", 1), ("analysis/c.py", 1)]
+
+
 def test_untouched_entries_keep_their_text_and_nothing_accepted_writes_nothing(project):
     plain = (check_inputs.HEADER + "\n- param: data_cases\n  made_by: upstream/build_cases.py\n  why: cases\n"
              "  access: on request  # a comment, as YAML reads it\n  sha256: " + check_inputs.sha256(

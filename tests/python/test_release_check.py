@@ -13,7 +13,8 @@ import release
 import release_check
 from build_fixture import write
 from kitlib import PLUGIN_ROOT
-from test_release_build import build, ready
+from test_release_audit import COMMANDS_TEX, NUMBERS_CSV, PLAIN_TABLE
+from test_release_build import build, plain_ready, ready
 
 SCRIPTS = PLUGIN_ROOT / "scripts"
 MAKE_TABLE = ('from pathlib import Path\n\nfrom params import param_path\n\n'
@@ -416,3 +417,31 @@ def test_kept_results_are_neither_deleted_nor_compared(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "`paper/figures/fig.pdf`: kept from an earlier run, not remade or compared" in text
     assert (tmp_path / "pkg-check" / "package" / "paper" / "figures" / "fig.pdf").is_file()
+
+
+# --- tables written by write_plain_table() (plain tables spec section 4) ----------------------------------------------
+def built_plain(tmp_path):
+    p = plain_ready(tmp_path, code={**CODE, "analysis/make_table.py": PLAIN_TABLE})
+    out = tmp_path / "pkg"
+    assert build(p, out) == 0
+    return p, out
+
+
+def test_the_rerun_compares_the_commands_file_and_not_the_plain_numbers(tmp_path, capsys):
+    p, out = built_plain(tmp_path)
+    capsys.readouterr()
+    assert not (out / NUMBERS_CSV).parent.exists()
+    code = check(p, out)
+    text = capsys.readouterr().out
+    assert code == 0, text
+    assert "table `paper/tables/main.tex`: same" in text and f"table `{COMMANDS_TEX}`: same" in text
+    copy = tmp_path / "pkg-check" / "package"
+    assert (copy / NUMBERS_CSV).read_bytes() == (p / NUMBERS_CSV).read_bytes()       # the run writes it again
+    assert "table_numbers" not in text
+
+
+def test_a_commands_file_the_run_writes_otherwise_differs(tmp_path, capsys):
+    p, out = built_plain(tmp_path)
+    tamper(out, COMMANDS_TEX, "\\newcommand{\\starlegend}", "\\newcommand{\\starlegend}{}\n\\newcommand{\\otherlegend}")
+    assert check(p, out) == 1
+    assert f"table `{COMMANDS_TEX}`: differs" in capsys.readouterr().out

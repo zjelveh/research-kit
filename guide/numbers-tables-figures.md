@@ -28,7 +28,8 @@ The check covers the tables the manuscript inputs, and every `.tex` file directl
 
 - a negative number printed with a hyphen (`-0.18`), which LaTeX sets as a hyphen and never as a minus sign;
 - significance stars with no legend in the table;
-- a legend whose thresholds differ from what most of the paper's tables say.
+- a legend whose thresholds differ from what most of the paper's tables say;
+- a table made under a different star rule from the one `\starlegend` prints.
 
 The code that writes a table prints a negative as `$-$0.18` or `\ensuremath{-}0.18`. siunitx and dcolumn columns set their own minus, and `numbers.tex` already prints its negatives with a real minus.
 
@@ -58,42 +59,63 @@ kit lint_numbers.py --project . --gate paper -v
 kit lint_tables.py --project . -v
 ```
 
-## The table writer
+## The table files
 
-The table writer writes tables that pass these checks.
+The kit has two files that write a paper's tables, in R and in Python. You add them once:
 
 ```
 kit scaffold.py add-tables r|python --stars '*:0.1,**:0.05,***:0.01'
 ```
 
-Use `--no-stars` in place of `--stars` for a paper without stars. The command:
+For a paper without stars, use `--no-stars` in place of `--stars`. The command copies both files into the project's library, adds the paper's table settings to `analysis/params.yml`, and commits the change. The project then owns the files and can edit them. If the folder already has a file of yours with one of these names, the command stops and leaves your file as it is. If the command is interrupted, run it again.
 
-- copies `tex_tables.R` or `tex_tables.py` into the project's library, where the project owns it;
-- appends the paper's table settings to `analysis/params.yml`: the star rule, decimals, thousands separator, brackets for standard errors and intervals, the p-value form, the notes and the table's size.
+### Numbers and a layout
 
-What the writer guarantees:
+A function returns the table's numbers, unrounded, and a layout that says where and how each one prints. This example uses invented wages:
 
-- Every number goes through one formatter with a real minus.
+```python
+plain_table(
+    [{"row": "wage", "column": "later", "value": 1.234, "std_error": 0.4, "p_value": 0.002}],
+    columns=[layout_column("later", "Later")],
+    rows=[layout_row("wage", "Hourly wage")],
+    form=layout_form(decimals=1, stars=True, below="se"),
+)
+```
+
+It prints 1.2 with three stars, and (0.4) under it. A number that has no place in the layout is an error, and so is a place that has no number.
+
+`write_plain_table()` then writes the table's LaTeX, which the manuscript loads with `\input`, and two more files:
+
+- a CSV of the unrounded numbers, in `analysis/table_numbers/`, so you can check a table without reading LaTeX;
+- `table_commands.tex`, in the same folder as the table. It defines `\tabnotes{...}` for the notes under a table and `\starlegend` for the star legend. The manuscript loads it once, in its preamble: `\input{tables/table_commands}`.
+
+You write the caption and the notes in the manuscript.
+
+### What the files guarantee
+
+- A negative number prints with a real minus sign.
 - Stars and their legend come from the same thresholds.
-- A p-value is never printed as zero or on the other side of a threshold.
+- A p-value never prints as zero or on the other side of a threshold.
+- Once the project has the two files, the commit check refuses table LaTeX in new code. A function that had it before can still be edited.
 
-How a driver uses it:
+### Settings
 
-- A driver builds the style once, `style <- table_style(param)`, and overrides a setting for one table by name (`table_style(param, size = "scriptsize")`).
-- Variable names print as the paper's labels, plain text in `analysis/params.yml` that the figures share (`table_label(name, param)`).
-- The writer uses base R or Python's standard library only, so the paper's replication code runs without the kit.
+- The star rule, decimals, brackets, notes and sizes are set once for the paper, in `analysis/params.yml`. A table can override a setting by name: `plain_table_style(param, param_path, size="scriptsize")`. The star rule and the style of the notes are the same for every table.
+- A unit prints on the estimate only: 20.4% [18.7, 22.0]. With `table_interval_units: true`, it prints on the interval's bounds too: 20.4% [18.7%, 22.0%].
+- Variable names print as the paper's labels (`table_label(name, param)`). The labels are plain text in `analysis/params.yml`, and the figures use them too.
 - Your usual settings for new papers go in `kit customize table-style` (see [Customizing](customizing.md#changing-the-defaults)).
+- The files use only base R or Python's standard library, so the paper's replication code runs without the kit.
 
-`/kit:tables` covers designing a table with the writer.
+`/kit:tables` covers designing a table with them.
 
 ## `/kit:tables`
 
-Use `/kit:tables` when you make or review a table, or add the table writer.
+Use `/kit:tables` when you make or review a table, or add the table files.
 
 1. It settles the paper's table conventions and variable labels once.
 2. It agrees with you, and records, what each table compares and what it says, and whether a figure would say it better.
 3. It picks a layout from a catalogue of table idioms with exemplars from top journals.
-4. It writes the table with the table writer and renders it with the manuscript's own preamble, so Claude and you can look at it.
+4. It writes the table with the table files and renders it with the manuscript's own preamble, so Claude and you can look at it.
 
 It also critiques one table or reviews them all.
 

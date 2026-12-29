@@ -1,7 +1,10 @@
+import re
+
 import pytest
 
 import pipeline
 from build_fixture import CONFIG, git, init_repo, minimal_project, write
+from kitlib import PLUGIN_ROOT
 
 
 def follow(files, starts, library=()):
@@ -505,3 +508,313 @@ def test_an_r_definition_holds_no_names():
 def test_a_file_python_cant_parse_or_count_like_git_has_no_helpers(text):
     assert pipeline.without_docstrings(text) == text
     assert pipeline.reading_helpers({"a.py": text}, {}, ["a.py"]).by_name == {}
+
+
+# --- the files write_plain_table() writes (plain tables spec section 3.5) ---------------------------------------------
+
+TABLE_PARAMS = {"towns_file": "paper/tables/towns.tex", "fares_file": "paper/tables/fares.tex",
+                "stops_csv": "data/stops.csv", "table_numbers_folder": "analysis/table_numbers", "own": "out/own"}
+COMMANDS = "paper/tables/table_commands.tex"
+KIT_TABLES = PLUGIN_ROOT / "templates" / "tables"
+
+
+def tables_of(text, f="a.py", params=TABLE_PARAMS, library=None, root=None):
+    """One file's use of write_plain_table(), in a pipeline whose library has the kit's two files and these."""
+    files = {f: text, "run_all.sh": f"run {f}\n", **{f"lib/{n}": (KIT_TABLES / n).read_text() for n in (
+        "plain_tables.py", "plain_tables.R", "tex_tables.py", "tex_tables.R")}, **(library or {})}
+    return pipeline.graph(files, ["run_all.sh"], ["lib"], params, (), root)
+
+
+@pytest.mark.parametrize("f, text", [
+    ("a.py", 'write_plain_table(towns_table(stops, param), param_path("towns_file"), style)\n'),
+    ("a.py", 'from lib import plain_tables\nplain_tables.write_plain_table(\n    towns,\n    '
+             'param_path("towns_file"),\n    style,\n)\n'),
+    ("a.py", 'load("lib/plain_tables.py").write_plain_table(towns, param_path("towns_file"), style)\n'),
+    ("a.py", 'path = param_path("towns_file")\nout = write_plain_table(towns, path=path, style=style)\n'),
+    ("a.py", 'write_plain_table(towns, "paper/tables/towns.tex", style)\n'),
+    ("a.R", 'write_plain_table(towns_table(stops, param), param_path("towns_file"), style)\n'),
+    ("a.R", 'out <- townslib::write_plain_table(towns, param_path("towns_file"), style)\n'),
+    ("a.R", 'towns_table(stops, param) |>\n  write_plain_table(param_path("towns_file"), style)\n'),
+    ("a.R", 'path <- param_path("towns_file")\nif (redo) write_plain_table(towns, path, style)\n')])
+def test_write_plain_table_writes_the_table_its_numbers_and_the_commands_file(f, text):
+    u = tables_of(text, f).uses[f]
+    assert set(u.writes) == {"paper/tables/towns.tex", COMMANDS, "analysis/table_numbers/towns.csv"}
+    assert set(u.tables) == {"paper/tables/towns.tex"} and u.numbers == {"analysis/table_numbers/towns.csv"}
+    assert set(u.writes) <= set(u.loose) and all(len(at) == 1 for at in [*u.writes.values(), *u.loose.values()])
+
+
+@pytest.mark.parametrize("folder, numbers", [
+    (None, None), ("", None), ("/elsewhere/numbers", None), (".", "towns.csv"),
+    ("./out/numbers/", "out/numbers/towns.csv"), ("/proj/out/numbers", "out/numbers/towns.csv"),
+    ("paper/tables", "paper/tables/towns.csv")])
+def test_the_plain_numbers_go_in_the_settings_folder_when_the_project_has_one(folder, numbers):
+    params = {k: v for k, v in TABLE_PARAMS.items() if k != "table_numbers_folder"}
+    params |= {} if folder is None else {"table_numbers_folder": folder}
+    text = 'write_plain_table(towns, param_path("towns_file"), style)\n'
+    u = tables_of(text, params=params, root="/proj").uses["a.py"]
+    assert set(u.writes) == {"paper/tables/towns.tex", COMMANDS, *([numbers] if numbers else [])}
+
+
+@pytest.mark.parametrize("style, folders, written", [
+    ('style = plain_table_style(param, param_path, numbers_folder="out/checks")', ["out/checks"], True),
+    ("style <- plain_table_style(param, param_path, numbers_folder = 'out/checks/')", ["out/checks"], True),
+    ('style = plain_table_style(param, param_path, numbers_folder="")', [], True),
+    ('style = plain_table_style(param, param_path)  # numbers_folder="out/checks"', ["analysis/table_numbers"], True),
+    ('style = plain_table_style(param, param_path, numbers_folder=folder)', ["analysis/table_numbers"], False),
+    ('style = plain_table_style(param, param_path, numbers_folder=param_path("own"))', ["out/own"], True),
+    ('style <- plain_table_style(param, param_path, numbers_folder = param("own"))', ["out/own"], True),
+    ('one = plain_table_style(param, param_path)\ntwo = plain_table_style(param, param_path, numbers_folder="out")',
+     ["analysis/table_numbers", "out"], False),
+    ('one = plain_table_style(p, q, numbers_folder="a")\ntwo = plain_table_style(p, q, numbers_folder="b")',
+     ["a", "b"], False)])
+def test_the_plain_numbers_go_in_the_folder_a_script_names_itself(style, folders, written):
+    """In one of the two when the script has two styles; then neither is a file the rerun deletes."""
+    f = "a.R" if "<-" in style else "a.py"
+    u = tables_of(f'{style}\nwrite_plain_table(towns, param_path("towns_file"), style)\n', f).uses[f]
+    numbers = {f"{folder}/towns.csv" for folder in folders}
+    assert u.numbers == numbers and numbers <= set(u.loose)
+    assert set(u.writes) == {"paper/tables/towns.tex", COMMANDS, *(numbers if written else [])}
+    assert u.sure == (numbers if written else set())
+
+
+@pytest.mark.parametrize("f, text", [
+    ("a.py", '"""write_plain_table(towns, param_path("towns_file"), style)"""\n# write_plain_table(x, "a.tex")\n'
+             'from lib.plain_tables import plain_table, write_plain_table\nprint("write_plain_table() is next")\n'),
+    ("a.py", "def write_plain_table(table, path, style):\n    return path\n"),
+    ("a.R", '# write_plain_table(towns, "a.tex")\nmessage("write_plain_table(towns)")\nwrite_plain_table_style <- 1\n'),
+    ("a.R", "write_plain_table <- function(table, path, style) path\n")])
+def test_a_name_in_a_comment_a_string_an_import_or_a_definition_writes_no_table(f, text):
+    g = tables_of(text, f)
+    assert not g.uses[f].tables and not g.uses[f].writes and pipeline.table_callers(g, g.run) == []
+
+
+def test_the_kits_own_files_read_and_write_nothing():
+    g = tables_of("x = 1\n")
+    kit = [u for f, u in g.uses.items() if f.startswith("lib/")]
+    assert len(kit) == 4 and not any(u.reads or u.loose or u.tables for u in kit)
+
+
+LABELS = {**TABLE_PARAMS, "labels_file": "analysis/labels.tex"}         # labels typed by hand, which a table reads
+TOWNS_WRITTEN = {"paper/tables/towns.tex", COMMANDS, "analysis/table_numbers/towns.csv"}
+
+
+@pytest.mark.parametrize("f, text", [
+    ("a.py", 'write_plain_table(towns_table(d, param_path("labels_file")), param_path("towns_file"), style)\n'),
+    ("a.py", 'write_plain_table(towns_table(open(param_path("labels_file")).read()), param_path("towns_file"), s)\n'),
+    ("a.py", 'write_plain_table(towns_table(d, "analysis/labels.tex"), style=style, path=param_path("towns_file"))\n'),
+    ("a.py", 'write_plain_table(table=towns_table("analysis/labels.tex"), path="paper/tables/towns.tex", style=s)\n'),
+    ("a.R", 'write_plain_table(towns_table(d, param_path("labels_file")), param_path("towns_file"), style)\n'),
+    ("a.R", 'write_plain_table(path = param_path("towns_file"), towns_table(param_path("labels_file")), style)\n'),
+    ("a.R", 'write_plain_table(param_path("towns_file"), table = towns_table(param_path("labels_file")), style)\n'),
+    ("a.R", 'towns_table(param_path("labels_file")) |> write_plain_table(param_path("towns_file"), style)\n'),
+    ("a.R", 'towns_table(param_path("labels_file")) %>% townslib::write_plain_table(param_path("towns_file"), s)\n'),
+    ("a.R", 'towns_table("analysis/labels.tex") %>% write_plain_table(., param_path("towns_file"), style)\n'),
+    ("a.R", 'towns_table("analysis/labels.tex") |> write_plain_table(table = _, param_path("towns_file"), style)\n')])
+def test_only_the_path_is_a_strict_write_of_write_plain_table(f, text):
+    """The rerun deletes what is strictly written."""
+    u = tables_of(text, f, params=LABELS).uses[f]
+    assert set(u.tables) == {"paper/tables/towns.tex"} and set(u.writes) == TOWNS_WRITTEN
+    assert "analysis/labels.tex" not in u.loose
+
+
+def test_the_path_in_an_r_pipe_over_several_lines():
+    text = ('towns_table(param_path("labels_file")) |>\n  # the total\n\n  add_total() |>\n'
+            '  townslib::write_plain_table(param_path("towns_file"), style)\n')
+    u = tables_of(text, "a.R", params=LABELS).uses["a.R"]
+    assert u.tables == {"paper/tables/towns.tex": [5]} and set(u.writes) == TOWNS_WRITTEN
+    text = ("refresh <- function(path) {\n  towns(readLines(path)) |>\n    write_plain_table(path, style)\n}\n"
+            'refresh("paper/tables/towns.tex")\n')
+    assert tables_of(text, "a.R").uses["a.R"].reads == {}
+
+
+@pytest.mark.parametrize("f, text", [
+    ("a.py", "write_plain_table(towns_table(param_path('labels_file')), *rest)\n"),
+    ("a.py", "write_plain_table(*made(param_path('labels_file')), style)\n"),
+    ("a.R", "towns_table(param_path('labels_file')) |> write_plain_table(folder, style)\n")])
+def test_a_table_whose_path_isnt_among_the_arguments_makes_no_other_file(f, text):
+    u = tables_of(text, f, params=LABELS).uses[f]
+    assert set(u.tables) == {""} and not u.writes
+
+
+def test_a_table_whose_path_the_text_doesnt_give():
+    keys = '("towns_file", "fares_file")\n'
+    for f, text in (("a.py", f"for key in {keys[:-1]}:\n    write_plain_table(t[key], param_path(key), s)\n"),
+                    ("a.R", f"keys <- c{keys}Map(write_plain_table, t, lapply(keys, param_path), s)\n")):
+        u = tables_of(text, f).uses[f]
+        assert set(u.tables) == {""} and not u.writes
+        assert u.numbers == {"analysis/table_numbers/towns.csv", "analysis/table_numbers/fares.csv"} and not u.sure
+        assert {COMMANDS, *u.numbers} <= set(u.loose)
+    u = tables_of('for name in names:\n    write_plain_table(t[name], folder / f"{name}.tex", s)\n').uses["a.py"]
+    assert set(u.tables) == {""} and not u.loose and not u.numbers
+
+
+def test_a_library_function_that_calls_write_plain_table_writes_for_the_files_that_call_it():
+    library = {"lib/save.py": "from .plain_tables import write_plain_table\n\n\n"
+                              "def save_table(table, path, style):\n"
+                              "    return write_plain_table(table, path, style)\n\n\ndef save_all(tables, style):\n"
+                              "    for path, table in tables.items():\n        save_table(table, path, style)\n\n\n"
+                              "class Store:\n    def save(self, path):\n        save_table(self.t, path, self.s)\n",
+               "lib/save.R": "save_table <- function(table, path, style) {\n"
+                             "  write_plain_table(table, path, style)\n}\n"}
+    for f, text in (("a.py", 'save_table(towns, param_path("towns_file"), style)\n'),
+                    ("a.R", 'save_table(towns, param_path("towns_file"), style)\n')):
+        g = tables_of(text, f, library=library)
+        assert "analysis/table_numbers/towns.csv" in g.uses[f].writes
+        assert pipeline.table_callers(g, g.run) == [(f, 1)]            # not the library's files
+    assert pipeline.table_callers(tables_of("save_all(found, style)\n", library=library), ["a.py"]) == [("a.py", 1)]
+    for text in ("def save_table(x):\n    return x\n\n\nsave_table(towns)\n", "x = 1\n"):
+        g = tables_of(text, library=library)                           # the file's own function
+        assert pipeline.table_callers(g, g.run) == []
+
+
+SAVE_PY = {"lib/tables.py": "from .plain_tables import write_plain_table\n\n\ndef save(table, path, style):\n"
+                            "    return write_plain_table(table, path, style)\n",
+           "lib/figures.py": "def save(fig, path):\n    fig.savefig(path)\n",
+           "lib/__init__.py": "from .tables import save\n"}
+
+
+@pytest.mark.parametrize("text", [
+    "from lib.tables import save\nsave({})\n", "from lib.tables import *\nsave({})\n",
+    "from lib import save\nsave({})\n",
+    "from lib.tables import save as save_tex\nsave_tex({})\n", "from lib.tables import (\n    save as save_tex,\n)\n"
+    "save_tex({})\n", "from lib import tables\ntables.save({})\n", "from lib import tables as tb\ntb.save({})\n",
+    "import lib.tables\nlib.tables.save({})\n", "import lib.tables as tb\ntb.save({})\n",
+    "import tables\ntables.save({})\n",
+    "import lib\nlib.save({})\n", "def draw():\n    from .lib import tables\n    tables.save({})\n"])
+def test_a_python_library_function_is_called_by_the_names_the_files_imports_give_it(text):
+    g = tables_of(text.format('towns, param_path("towns_file"), style'), library=SAVE_PY)
+    assert pipeline.table_callers(g, g.run) == [("a.py", text.count("\n", 0, text.index("{}")) + 1)]
+    assert "analysis/table_numbers/towns.csv" in g.uses["a.py"].writes
+
+
+@pytest.mark.parametrize("f, library", [
+    ("a.py", {"lib/tables.py": "from .plain_tables import write_plain_table\n\n\ndef save(make, labels, path, style):\n"
+                               "    return write_plain_table(make(labels), path, style)\n"}),
+    ("a.R", {"lib/tables.R": "save <- function(make, labels, path, style) {\n"
+                             "  write_plain_table(make(labels), path, style)\n}\n"})])
+def test_two_tex_files_given_to_a_library_function_are_both_only_possible_tables(f, library):
+    """One is the table and the other may be typed by hand, so the rerun deletes neither."""
+    call = 'save(make, "analysis/labels.tex", param_path("towns_file"), style)\n'
+    text = ("from lib.tables import save\n" if f == "a.py" else "") + call
+    u = tables_of(text, f, library=library).uses[f]
+    assert set(u.tables) == {"analysis/labels.tex", "paper/tables/towns.tex"}
+    assert not u.writes and not u.sure and "paper/tables/towns.tex" in u.loose
+    u = tables_of(text + 'write_plain_table(towns, param_path("towns_file"), style)\n', f, library=library).uses[f]
+    assert set(u.writes) == TOWNS_WRITTEN and u.sure == {"analysis/table_numbers/towns.csv"}
+
+
+@pytest.mark.parametrize("text", [
+    'fig.save("paper/figures/fig.pdf")\n', 'self.fig.save("fig.pdf")\n', 'import numpy as np\nnp.save("x.npy", x)\n',
+    'from numpy import save\nsave("x.npy", x)\n', 'from lib import figures\nfigures.save(fig, "fig.pdf")\n',
+    'from lib.figures import save\nsave(fig, "fig.pdf")\n', 'from lib import tables\nfig.save("fig.pdf")\n'])
+def test_a_python_function_of_the_same_name_from_elsewhere_writes_no_table(text):
+    g = tables_of(text, library=SAVE_PY)
+    assert pipeline.table_callers(g, g.run) == [] and not g.uses["a.py"].tables
+
+
+def test_a_library_function_counts_through_the_imports_of_the_library_file_that_calls_it():
+    more = {"lib/draw.py": "from . import tables\n\n\ndef draw(style):\n    tables.save(1, 'a.tex', style)\n",
+            "lib/plot.py": "import numpy as np\n\n\ndef plot(x):\n    np.save('x.npy', x)\n"}
+    for name, at in (("draw", [("a.py", 2)]), ("plot", [])):
+        g = tables_of(f"from lib.{name} import {name}\n{name}(1)\n", library={**SAVE_PY, **more})
+        assert pipeline.table_callers(g, g.run) == at
+
+
+def test_write_plain_table_imported_under_another_name():
+    call = 'wpt(towns, param_path("towns_file"), style)\n'
+    u = tables_of("from lib.plain_tables import write_plain_table as wpt\n" + call).uses["a.py"]
+    assert u.tables == {"paper/tables/towns.tex": [2]}
+    assert not tables_of("from lib.plain_tables import plain_table as wpt\n" + call).uses["a.py"].tables
+    library = {"lib/save.py": "from .plain_tables import write_plain_table as wpt\n\n\n"
+                              "def save_table(table, path, style):\n    wpt(table, path, style)\n"}
+    g = tables_of("from lib.save import save_table\nsave_table(1)\n", library=library)
+    assert pipeline.table_callers(g, g.run) == [("a.py", 2)]
+    text = ("from lib.plain_tables import write_plain_table as wpt\n\n\n"
+            "def refresh(path):\n    old = open(path).read()\n"
+            '    wpt(towns(old), path, style)\n\n\nrefresh("paper/tables/towns.tex")\n')
+    assert tables_of(text).uses["a.py"].reads == {}
+
+
+@pytest.mark.parametrize("definition", [
+    "save_table <- \\(table, path, style) write_plain_table(table, path, style)\n",
+    "save_table = \\(table, path, style) {\n  write_plain_table(table, path, style)\n}\n",
+    "save_table <-\n  function(table, path, style) write_plain_table(table, path, style)\n",
+    "save_table <-   # one table\n\n  # and its numbers\n  \\(table, path, style) {\n"
+    "    write_plain_table(table, path, style)\n  }\n"])
+def test_an_r_library_function_written_with_a_backslash_or_on_the_line_after_its_name(definition):
+    call = 'save_table(towns, param_path("towns_file"), style)\n'
+    g = tables_of(call, "a.R", library={"lib/save.R": "gap <- 1\n" + definition})
+    assert pipeline.table_callers(g, g.run) == [("a.R", 1)]
+    g = tables_of(definition.replace("write_plain_table(", "added(") + call, "a.R", library={"lib/save.R": definition})
+    assert pipeline.table_callers(g, g.run) == []                      # the file's own function of that name
+    inner = "make <- function() {\n" + definition + "}\n"
+    assert pipeline.table_callers(tables_of(call, "a.R", library={"lib/save.R": inner}), ["a.R"]) == []
+
+
+def test_an_r_helper_written_with_a_backslash_or_on_the_line_after_its_name_reads_its_parameter():
+    for start in ("get_frame <- \\(path)", "get_frame <-\n  function(path)"):
+        text = start + ' {\n  read.csv(path)\n}\nd <- get_frame("x.csv")\n'
+        reads, _, loose = helper_uses(text, f="a.R")
+        assert reads == {"x.csv": [text.count("\n")]} and not loose
+
+
+WRAPPERS = {"lib/save.py": "from .plain_tables import write_plain_table\n\n\n"
+                           "def save_table(make, path, labels, style):\n"
+                           "    write_plain_table(make(open(labels).read()), path, style)\n\n\n"
+                           "def save_made(table, path, style):\n    write_plain_table(table, path, style)\n",
+            "lib/save.R": "save_table <- function(make, path, labels, style) {\n"
+                          "  write_plain_table(make(readLines(labels)), path, style)\n}\n"
+                          "save_made <- function(table, path, style) {\n  write_plain_table(table, path, style)\n}\n"}
+
+
+@pytest.mark.parametrize("f, text", [
+    ("a.py", 'save_table(make, param_path("towns_file"), param_path("labels_file"), style)\n'),
+    ("a.py", 'save_table(make, labels=param_path("labels_file"), path=param_path("towns_file"), style=style)\n'),
+    ("a.py", 'save_made(towns_table(param_path("labels_file")), param_path("towns_file"), style)\n'),
+    ("a.py", 'towns = towns_table(param_path("labels_file"))\nsave_made(towns, param_path("towns_file"), style)\n'),
+    ("a.py", 'save_made(towns, str(Path(param_path("towns_file"))), style)\n'),
+    ("a.py", 'path = Path("paper/tables/towns.tex")\nsave_made(towns, path, style)\n'),
+    ("a.R", 'save_table(make, param_path("towns_file"), param_path("labels_file"), style)\n'),
+    ("a.R", 'save_made(towns_table(param_path("labels_file")), param_path("towns_file"), style)\n'),
+    ("a.R", 'towns <- towns_table(param_path("labels_file"))\nsave_made(towns, param_path("towns_file"), style)\n'),
+    ("a.R", 'save_made(towns, normalizePath(file.path("paper/tables/towns.tex")), style)\n')])
+def test_a_library_function_writes_no_file_that_its_call_reads_or_gives_to_another_function(f, text):
+    u = tables_of(text, f, params=LABELS, library=WRAPPERS).uses[f]
+    assert set(u.tables) == {"paper/tables/towns.tex"} and set(u.writes) == TOWNS_WRITTEN
+    assert "analysis/labels.tex" not in u.loose
+
+
+def test_a_library_functions_path_that_another_function_gives():
+    """It may be any table the call names, so none is strictly written."""
+    u = tables_of('save_made(towns, checked(param_path("towns_file")), style)\n', library=WRAPPERS).uses["a.py"]
+    assert set(u.tables) == {""} and not u.writes and TOWNS_WRITTEN <= set(u.loose)
+
+
+def test_a_helper_that_writes_its_parameter_with_write_plain_table_doesnt_read_it():
+    text = ("def refresh(path):\n    old = open(path).read()\n    write_plain_table(towns(old), {}, style)\n\n\n"
+            'refresh("paper/tables/towns.tex")\n')
+    for path in ("path", "path=path"):
+        assert tables_of(text.format(path)).uses["a.py"].reads == {}
+    assert tables_of(text.format('"x.tex"')).uses["a.py"].reads == {"paper/tables/towns.tex": [6]}
+
+
+def test_the_commands_file_is_known_by_its_name_and_first_line(tmp_path):
+    for name in ("plain_tables.py", "plain_tables.R"):              # the first line, from each file's own code
+        text = re.search(r'"(% write_plain_table\(\) [^"\\]+)', (KIT_TABLES / name).read_text()).group(1) + "\n"
+        write(tmp_path / "tables" / "table_commands.tex", text)
+        write(tmp_path / "tables" / "other.tex", text)
+        assert pipeline.is_commands_file(tmp_path / "tables" / "table_commands.tex")
+        assert not pipeline.is_commands_file(tmp_path / "tables" / "other.tex")
+    write(tmp_path / "tables" / "table_commands.tex", "% Our own commands\n" + text)
+    assert not pipeline.is_commands_file(tmp_path / "tables" / "table_commands.tex")
+    assert not pipeline.is_commands_file(tmp_path / "gone" / "table_commands.tex")
+
+
+@pytest.mark.parametrize("name", ["plain_tables.py", "plain_tables.R"])
+def test_the_kits_plain_tables_file_reads_and_writes_no_file_of_its_own(name):
+    text = (PLUGIN_ROOT / "templates" / "tables" / name).read_text()
+    own = {"plain_tables.py": 'raise ValueError("table_commands.tex")\n',
+           "plain_tables.R": 'writeLines(lines, "table_commands.tex")\n'}[name]
+    u = pipeline.uses(f"lib/{name}", text + own, {})
+    assert not u.reads and not u.writes and not u.loose
+    assert pipeline.uses(f"lib/{name}", own, {}).loose             # a project's own file of that name is project code

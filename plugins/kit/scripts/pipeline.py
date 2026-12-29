@@ -17,8 +17,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from code_scan import (ARCHIVE_DIRS, READER_FILES, classify, lines_of, literals, own_path, parse_python,
-                       split_comment)
+from code_scan import (ARCHIVE_DIRS, PLAIN_TABLES, READER_FILES, classify, depth_change, kits_table_file, lines_of,
+                       literals, own_path, parse_python, split_comment, top_level_definitions)
 
 CODE = (".R", ".r", ".py", ".sh")
 NUMBERS = {"r": "analysis/numbers/make_numbers.R", "python": "analysis/numbers/make_numbers.py"}
@@ -58,7 +58,19 @@ NOT_MAKERS = {"Path", "PurePath", "PurePosixPath", "file.path", "os.path.join", 
               "sprintf", "format", "str", "glue", "here", "normalizePath", "basename", "dirname",
               "stopifnot", "assert", "warning", "warn", "stop", "log", "info", "debug", "logging.info",
               "logging.warning", "logger.info", "relative_to", "resolve", "with_name", "with_suffix", "len"}
+# calls that build a path or put values together: a name passed to them is the caller's own
+PATH_MAKERS = NOT_MAKERS | {"param", "param_path", "joinpath", "path", "abspath", "realpath", "fspath", "expanduser",
+                            "as_posix", "c", "list", "dict", "tuple", "zip", "unlist", "as.character", "setNames"}
 STATEMENT_LINES = 30     # a call spread over more lines than this is read in pieces
+# write_plain_table() writes three files (plain tables spec section 3.5): the table at its path, the table's plain
+# numbers (<name>.csv) in the folder this parameter gives, and the commands file beside the table.
+TABLE_CALL = "write_plain_table"
+NUMBERS_FOLDER = "table_numbers_folder"
+NUMBERS_COLUMNS = ("panel", "row", "column", "part", "value", "std_error", "p_value", "interval_low", "interval_high",
+                   "text", "tex")                              # the first line of a file of plain numbers
+STYLE_CALL = re.compile(r"(?<!\w)plain_table_style\s*\(")   # its numbers_folder= takes the setting's place
+COMMANDS_FILE = "table_commands.tex"
+COMMANDS_LINE = re.compile(r"% write_plain_table\(\) writes this file\b")
 
 
 # --- files and the pipeline ------------------------------------------------------------------------------
@@ -345,6 +357,12 @@ class Uses:
     reads: dict = field(default_factory=lambda: defaultdict(list))     # name -> [line]
     writes: dict = field(default_factory=lambda: defaultdict(list))    # strict
     loose: dict = field(default_factory=lambda: defaultdict(list))     # strict, plus names passed to any call
+    tables: dict = field(default_factory=lambda: defaultdict(list))    # the tables write_plain_table() writes, "" for
+                                                                       # one whose path the text doesn't give
+    numbers: set = field(default_factory=set)                          # where it may write their plain numbers
+    sure: set = field(default_factory=set)                             # those it writes: the path and the folder are
+                                                                       # known (a loop's name has a *)
+    folders: list = field(default_factory=list)                        # and the folders for these (numbers_folders)
 
 
 def _first_arg(span: str) -> str:
@@ -375,6 +393,17 @@ def _args(span: str) -> list[str]:
     return out[:-1] if out and not out[-1].strip() else out
 
 
+def _outside_calls(c: str) -> str:
+    """The code with what it gives to other functions blanked, but for those that build a path (PATH_MAKERS)."""
+    bare = _unquoted(c)
+    out = list(c)
+    for m in CALL.finditer(bare):
+        if m.group(1) not in PATH_MAKERS and m.group(1).rsplit(".", 1)[-1] not in PATH_MAKERS:
+            end = m.end() - 1 + len(_span(bare, m.end() - 1))
+            out[m.end():end - 1] = " " * max(0, end - 1 - m.end())
+    return "".join(out)
+
+
 def _unquoted(c: str) -> str:
     """The code with the strings' contents blanked, but for what is inside {...} (f-strings, glue)."""
     def blank(m: re.Match) -> str:
@@ -386,7 +415,11 @@ def _unquoted(c: str) -> str:
 
 # --- reading helpers: functions that read a parameter (a read through a helper's argument) --------------------
 
-R_DEF = re.compile(r"^\s*([A-Za-z.][\w.]*)\s*(?:<-|=)\s*function\s*\(")
+R_DEF = re.compile(r"^\s*([A-Za-z.][\w.]*)\s*(?:<-|=)\s*(?:function|\\)\s*\(")
+R_NAME = re.compile(r"^\s*([A-Za-z.][\w.]*)\s*(?:<-|=)\s*$")             # a definition whose function( comes later
+R_PIPE = re.compile(r"(?:\|>|%>%)\s*$")
+R_PACKAGE = re.compile(r"[\w.]+:::?$")                                   # townslib:: before a function's name
+R_FUNCTION = re.compile(r"^\s*(?:function|\\)\s*\(")
 DEF_BEFORE = re.compile(r"(?:^|\s)def\s+$")              # before the name a Python def line defines
 KEYWORD = re.compile(r"^\s*([A-Za-z_.][\w.]*)\s*=(?!=)")
 FILE_KEYS = {"file", "path", "con", "filepath_or_buffer", "fname", "source"}   # a read call's file argument
@@ -447,6 +480,34 @@ class Helpers:
     by_name: dict       # (lang, name) -> [Helper] that read a parameter
     defined: dict       # file -> the names of the functions it defines
     files: set          # the files the definitions were read from
+    modules: dict       # what an import may call a Python file of the project -> the files (module_index)
+    tables: dict = field(default_factory=dict)   # (lang, name) -> the library files whose function of that name writes
+                                                 # a plain table (table_functions)
+    bound: dict = field(default_factory=dict)    # file -> what its imports bind (_imports)
+
+    def table_names(self, lang: str, caller: str, text: str, own: set) -> tuple[set[str], set[str]]:
+        """How this file writes the calls that write a plain table: the other names an import gives write_plain_table(),
+        and the names of the library's functions that call it. In Python a library function counts under the name the
+        file's imports give it, and after a module of the project that the file imports; not one of the same name that
+        the file defines itself, or that comes from another module."""
+        library = {name: files for (la, name), files in self.tables.items() if la == lang}
+        bare = {name for name, files in library.items() if name not in own or caller in files}
+        if lang == "r" or not any(name in text for name in (TABLE_CALL, *library)):
+            return set(), bare
+        if caller not in self.bound:
+            self.bound[caller] = _imports(caller, text, self.modules)
+        names, modules = self.bound[caller]
+
+        def gives(files: set, name: str) -> bool:
+            """A module with these files gives the library's function: it defines it, or no other function so named."""
+            return bool(files & library[name] or files and not any(name in self.defined.get(f, ()) for f in files))
+
+        names = {local: at for local, at in names.items() if local not in own}
+        renamed = {local for local, (name, _) in names.items() if name == TABLE_CALL}
+        found = {name for name in bare if name not in names}
+        found |= {local for local, (name, files) in names.items() if name in library and gives(files, name)}
+        found |= {f"{module}.{name}" for module, files in modules.items() for name in library if gives(files, name)}
+        return renamed, found
 
     def of(self, lang: str, name: str, caller: str, own: set) -> list:
         """The helpers a call names: the calling file's own definition first, else every pipeline one."""
@@ -494,10 +555,11 @@ def _read_words(c: str, lang: str) -> set[str]:
     return set().union(*(_words(t, lang) for t in texts))
 
 
-def _written_words(c: str, lang: str) -> set[str]:
+def _written_words(c: str, lang: str, renamed=frozenset(), before: str = "") -> set[str]:
     """The names a statement writes to: a write's target, which is its path argument (the first for ggsave(), pdf(),
     open() and the .to_csv()-like methods, else the second, after the data or a copy's source; or file=, path=,
-    filename=, con= and the like) and the receiver of a .to_csv()-like method; not a name shown or plotted."""
+    filename=, con= and the like) and the receiver of a .to_csv()-like method; not a name shown or plotted.
+    renamed: the other names the file gives write_plain_table(); before: the statement whose pipe leads to this one."""
     out = set()
     for m in WRITE.finditer(c):
         args = _args(_span(c, c.index("(", m.start())))
@@ -511,7 +573,83 @@ def _written_words(c: str, lang: str) -> set[str]:
         if method:
             targets.append(_receiver(c, m.start()))
         out = out.union(*(_words(t, lang) for t in targets))
+    return out.union(*(_words(call.path or "", lang) for call in table_calls(c, lang, renamed, before=before)))
+
+
+def piped(stmts: list) -> list[tuple[int, str, str]]:
+    """The statements, each with the one before it when that ends in an R pipe, else ""."""
+    out, last = [], ""
+    for n, c in stmts:
+        out.append((n, c, last if R_PIPE.search(last) else ""))
+        last = c if c.strip() else last
     return out
+
+
+@dataclass
+class TableCall:
+    direct: bool        # write_plain_table() itself; else one of the library's functions
+    args: list          # its arguments; none when the function is passed on by name (Map(write_plain_table, ...))
+    before: str         # in R, the code whose value a pipe makes the first argument; else ""
+
+    @property
+    def path(self) -> str | None:
+        """The path argument of write_plain_table(): path=, or the second argument, which is the first of the unnamed
+        ones when the table is given by name or by a pipe; None when the call has none that can be told."""
+        named = {k.group(1): a[k.end():] for a in self.args if (k := KEYWORD.match(a))}
+        unnamed = [a.strip() for a in self.args if not KEYWORD.match(a)]
+        at = 0 if "table" in named or (self.before and "." not in unnamed) else 1
+        if "path" in named:
+            return named["path"]
+        return unnamed[at] if len(unnamed) > at and not any(a.startswith("*") for a in unnamed[:at + 1]) else None
+
+
+def table_calls(c: str, lang: str, renamed=frozenset(), library=frozenset(), before: str = "") -> list[TableCall]:
+    """The calls in a statement to write_plain_table(), in Python after any module's name, or by one of its other names
+    in the file (renamed), and to the library's functions that call it, as the file writes them. before: the statement
+    whose pipe leads to this one. A name in a string, in an import or where the function is defined is no call."""
+    names = {*renamed, *library}
+    if not any(name in c for name in (TABLE_CALL, *names)) or (lang == "py" and py_imports(c)):
+        return []
+    bare, out = _unquoted(c), []
+    called = "|".join(r"(?<![\w.])" + re.escape(name) for name in sorted(names)) or r"(?!)"
+    after = r"(?![\w.])(?!\s*(?:<-|=(?!=)))\s*(\()?"          # not a keyword argument's name or an assignment's target
+    for m in re.finditer(rf"((?<![\w{'' if lang == 'py' else '.'}]){TABLE_CALL}|{called}){after}", bare):
+        if not DEF_BEFORE.search(bare[:m.start()]):
+            start = R_PACKAGE.sub("", bare[:m.start()])
+            given = before if not start.strip() else c[:len(start)] if R_PIPE.search(start) else ""
+            out.append(TableCall(m.group(1) not in library, _args(_span(c, m.end() - 1)) if m.group(2) else [], given))
+    return out
+
+
+def numbers_folders(stmts: list, params: dict[str, str]) -> list[str | None]:
+    """The folders where a file's calls to write_plain_table() write the plain numbers ("" for none): the one each of
+    its plain_table_style() calls names (numbers_folder=), as a literal or a parameter, and the setting's when a call
+    names none or the file has no such call. For a folder the text doesn't give: the setting's, and None."""
+    setting, found = params.get(NUMBERS_FOLDER, ""), set()
+    for _, c in stmts:
+        for m in STYLE_CALL.finditer(c):
+            named = [a[k.end():].strip() for a in _args(_span(c, m.end() - 1))
+                     if (k := KEYWORD.match(a)) and k.group(1) == "numbers_folder"]
+            if not named:
+                found.add(setting)
+            elif QUOTED.fullmatch(named[0]):
+                found.add(named[0][1:-1])
+            elif (p := PARAM.match(named[0])) and p.group(1) in params and named[0][p.end():].strip() == ")":
+                found.add(params[p.group(1)])
+            else:
+                found |= {setting, None}
+    return sorted(found, key=str) or [setting]
+
+
+def numbers_file(table: str, folder: str | None, root: str | None = None) -> str | None:
+    """Where write_plain_table() writes the plain numbers of the table at this path, in this folder; None when it writes
+    none (no folder), or writes them outside the project."""
+    return data_name(f"{posixpath.normpath(folder)}/{PurePosixPath(table).stem}.csv", root) if folder else None
+
+
+def commands_beside(table: str) -> str:
+    """The commands file write_plain_table() writes beside the table at this path."""
+    return PurePosixPath(table).with_name(COMMANDS_FILE).as_posix()
 
 
 def _r_dangling(c: str) -> bool:
@@ -549,10 +687,17 @@ def _r_body(stmts: list, i: int, rest: str) -> tuple[list, set]:
 
 
 def _r_defs(f: str, stmts: list) -> list[tuple[str, Helper]]:
-    """The functions an R file defines at a statement's start (name <- function(...))."""
+    """The functions an R file defines at a statement's start: name <- function(...) or name <- \\(...), whose second
+    half may be on a later line."""
     out = []
     for i, (n, c) in enumerate(stmts):
-        if not (m := R_DEF.match(c)):
+        if (m := R_DEF.match(c)):
+            name = m.group(1)
+        elif (at := R_NAME.match(c)):
+            i = next((j for j in range(i + 1, len(stmts)) if stmts[j][1].strip()), i)
+            name, c = at.group(1), stmts[i][1]
+            m = R_FUNCTION.match(c)
+        if not m:
             continue
         span = _span(c, m.end() - 1)
         params, defaults = [], {}
@@ -562,7 +707,7 @@ def _r_defs(f: str, stmts: list) -> list[tuple[str, Helper]]:
             if k:
                 defaults[k.group(1)] = a[k.end():]
         body, top = _r_body(stmts, i, c[m.end() - 1 + len(span):])
-        out.append((m.group(1), Helper(f, n, "r", params, set(params) - {"..."}, defaults, body, top)))
+        out.append((name, Helper(f, n, "r", params, set(params) - {"..."}, defaults, body, top)))
     return out
 
 
@@ -633,14 +778,16 @@ def reading_helpers(texts: dict[str, str], stmts: dict[str, list], files, base: 
     known = defaultdict(list)                    # what a call may name: these definitions and base's helpers
     for key, hs in [*(base.by_name.items() if base else []), *defs.items()]:
         known[key] += hs
-    out = Helpers(known, {**(base.defined if base else {}), **defined}, set(files) | (base.files if base else set()))
+    out = Helpers(known, {**(base.defined if base else {}), **defined}, set(files) | (base.files if base else set()),
+                  base.modules if base else module_index(texts), base.tables if base else {})
     wanted = {lang: {name for (la, name) in known if la == lang} for lang in ("py", "r")}
     steps = []                                   # per helper: [(line, names read, calls, (assigned name, uses itself))]
     for h in every:
         steps.append([(n, _read_words(c, h.lang), _calls(c, h.lang, wanted[h.lang]),
                        (m.group(1), m.group(1) in _words(c[m.end():], h.lang)) if (m := ASSIGN.match(c))
                        else (None, False)) for n, c in h.body])
-        h.written = set().union(*(_written_words(c, h.lang) for _, c in h.body))
+        renamed, _ = out.table_names(h.lang, h.file, texts[h.file], defined[h.file])
+        h.written = set().union(*(_written_words(c, h.lang, renamed, before) for _, c, before in piped(h.body)))
     changed = True
     while changed:
         changed = False
@@ -660,22 +807,87 @@ def reading_helpers(texts: dict[str, str], stmts: dict[str, list], files, base: 
     return out
 
 
+def _imports(f: str, text: str, modules: dict[str, set[str]]) -> tuple[dict, dict]:
+    """What a Python file's imports bind, at any nesting: an imported name -> (its name in its module, the module's
+    files); and a module of the project, as the file writes it before a dot -> its files."""
+    def files(level: int, dotted: str) -> set[str]:
+        if not level:
+            return modules.get(dotted.replace(".", "/"), set())
+        if (path := _relative(f, "." * level + dotted)) is None:
+            return set()
+        at = {f"{path}.py", f"{path}/__init__.py".lstrip("/")}
+        return modules.get(path or "__init__", set()) & at
+
+    names, found = {}, {}
+    tree = _parsed(text.removeprefix("\ufeff"))
+    for node in _blocks(tree) if tree is not None else []:
+        if isinstance(node, ast.Import):
+            found |= {a.asname or a.name: files(0, a.name) for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for a in node.names:
+                names[a.asname or a.name] = (a.name, files(node.level, module))
+                found[a.asname or a.name] = files(node.level, f"{module}.{a.name}".strip("."))
+    return names, {local: at for local, at in found.items() if at}
+
+
+def module_index(files) -> dict[str, set[str]]:
+    """What an import may call each Python file: every ending of its path, without .py or /__init__.py -> the files."""
+    out = defaultdict(set)
+    for f in files:
+        if f.endswith(".py"):
+            parts = f.removesuffix(".py").removesuffix("/__init__").split("/")
+            for i in range(len(parts)):
+                out["/".join(parts[i:])].add(f)
+    return dict(out)
+
+
+def table_functions(texts: dict[str, str], stmts: dict[str, list], library: list[str], helpers: Helpers) -> None:
+    """Finds the functions of the library's files, at their top level, that call write_plain_table(), or call one that
+    does, and records them in helpers.tables. A script that calls one writes a plain table."""
+    if not any(TABLE_CALL in texts[f] for f in library):
+        return
+    defs = []
+    for f in library:
+        if f.endswith(".py"):
+            top = {n for n, _ in top_level_definitions(f, texts[f])}
+            found = _py_defs(f, texts[f], stmts[f])
+        else:
+            top, depth, found = set(), 0, _r_defs(f, stmts[f])
+            for n, c in stmts[f]:
+                top |= {n} if depth == 0 else set()
+                depth = max(0, depth + depth_change(c))
+        defs += [(name, h) for name, h in found if h.line in top and name != TABLE_CALL]
+    changed = True
+    while changed:
+        changed = False
+        for name, h in defs:
+            if h.file in helpers.tables.get((h.lang, name), ()):
+                continue
+            renamed, called = helpers.table_names(h.lang, h.file, texts[h.file], helpers.defined.get(h.file, set()))
+            if any(table_calls(c, h.lang, renamed, called) for _, c in h.body):
+                helpers.tables.setdefault((h.lang, name), set()).add(h.file)
+                changed = True
+
+
 def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cleaned: bool = False,
          stmts: list | None = None, helpers: Helpers | None = None) -> Uses:
     """The data names one R or Python file reads and writes, with the line each statement starts on.
     cleaned: docstrings already blanked; stmts: the file's statements, when already split; helpers: the pipeline's
-    reading helpers, whose calls read what their read positions are given (the file's own definitions first)."""
+    reading helpers, whose calls read what their read positions are given (the file's own definitions first). The kit's
+    plain_tables file has none: the files it writes are its callers'."""
     u = Uses()
-    if not f.endswith((".R", ".r", ".py")):
+    if not f.endswith((".R", ".r", ".py")) or kits_plain_tables(f, text):
         return u
     if stmts is None:
         stmts = statements(f, without_docstrings(text) if f.endswith(".py") and not cleaned else text)
-    lang, own, wanted = _lang(f), set(), set()
+    lang, own, wanted, renamed, writers = _lang(f), set(), set(), set(), set()
     if helpers is not None:
         if f not in helpers.files:               # a file outside the pipeline: its own definitions too
             helpers = reading_helpers({f: text}, {f: stmts}, [f], helpers)
         own = helpers.defined.get(f, set())
         wanted = {name for (la, name) in helpers.by_name if la == lang}
+        renamed, writers = helpers.table_names(lang, f, text, own)
 
     def direct(c: str) -> set[str]:
         names = {n for s in literals(c) if (n := data_name(s, root))}
@@ -689,11 +901,12 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
                     out |= names_of(a)
         return out
 
-    held = defaultdict(set)
+    held, held_outside = defaultdict(set), defaultdict(set)      # held_outside: but for what other functions are given
     for _, c in stmts:      # a frame read from a file, directly or by a helper, holds nothing, nor does a definition
         if (m := ASSIGN.match(c)) and (names := direct(c)) and not READ.search(c) and not WRITE.search(c) \
                 and not R_DEF.match(c) and not through_helpers(c, direct):
             held[m.group(1)] |= names
+            held_outside[m.group(1)] |= direct(_outside_calls(c))
     used = re.compile(r"(?<![\w.])(" + "|".join(re.escape(v) for v in sorted(held, key=len, reverse=True))
                       + r")(?!\w)") if held else None
 
@@ -704,17 +917,33 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
                 names |= held[v]
         return names
 
+    def tables_of(call: TableCall, read: set[str]) -> set[str]:
+        """The tables a call writes, "" when the text doesn't give their path: those the path of write_plain_table()
+        names; and those a call to a library function names, but for the files it reads and those it gives to another
+        function."""
+        if call.direct:
+            names = names_in(call.path or "")
+        else:
+            names, code = set(), " , ".join(map(_outside_calls, call.args))
+            names |= direct(code).union(*(held_outside[v] for v in (used.findall(_unquoted(code)) if used else [])))
+            names -= read
+        return {name for name in names if name.endswith(".tex")} or {""}
+
     written = set()                              # templates a write statement names (resume files read back)
+    known = set()                                # the tables some call writes for certain
     direct_reads, helper_reads = set(), defaultdict(list)
     for h in (h for hs in (helpers.by_name.values() if helpers is not None else []) for h in hs if h.file == f):
         for p in h.reads & set(h.defaults):      # def load(path=param_path("x")): read at the definition
             for name in names_in(h.defaults[p]):
                 u.reads[name].append(h.line)
                 helper_reads[name].append(h.line)
-    for n, c in stmts:
+    for n, c, before in piped(stmts):
         target = (m.group(1) if (m := ASSIGN.match(c)) else None)
         names = names_in(c, target)
+        calls = table_calls(c, lang, renamed, writers, before)
         if not names:
+            if calls:
+                u.tables[""].append(n)
             continue
         read = set()
         for m in READ.finditer(c):
@@ -727,8 +956,18 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
             u.reads[name].append(n)
         for name in by_helper - read:
             helper_reads[name].append(n)
+        given = set()                            # a table call's other .tex files: it is given them, and makes none
+        for call in calls:
+            tables = tables_of(call, read | by_helper)
+            for name in tables:
+                u.tables[name].append(n)
+            one = tables if call.direct or len(tables) == 1 else set()    # a library function's others may be read
+            known |= one - {""}
+            if "" not in tables:
+                others = set().union(*map(names_in, [call.before, *call.args]))
+                given |= {name for name in others if name.endswith(".tex")} - one
         if WRITE.search(c):
-            for name in names - read - by_helper:
+            for name in names - read - by_helper - given:
                 if "*" not in name:              # a template can't be a strict write of one file
                     u.writes[name].append(n)
                 else:
@@ -738,13 +977,26 @@ def uses(f: str, text: str, params: dict[str, str], root: str | None = None, cle
             for m in CALL.finditer(c):
                 if m.group(1) not in NOT_MAKERS and m.group(1).rsplit(".", 1)[-1] not in NOT_MAKERS \
                         and not DEF_BEFORE.search(c[:m.start()]):
-                    for name in names_in(_span(c, m.end() - 1), target) - by_helper:
+                    for name in names_in(_span(c, m.end() - 1), target) - by_helper - given:
                         u.loose[name].append(n)
     for n, c in stmts:                           # a param's name in a string: param_path(key) over a list of keys
         if not READ.search(c):
             for s in set(literals(c)) - set(PARAM.findall(c)):
                 if s in params and (name := data_name(params[s], root)):
                     u.loose[name].append(n)
+    named = [name for name in u.loose if name.endswith(".tex")]
+    u.folders = numbers_folders(stmts, params) if u.tables else []
+    for table, at in u.tables.items():           # a path the text doesn't give may be any table the file names
+        for name in [table] if table else named:
+            numbers = {x for folder in u.folders if (x := numbers_file(name, folder, root))}
+            u.numbers |= numbers
+            u.sure |= numbers if table in known and len(u.folders) == 1 else set()
+            for made in [name, commands_beside(name), *numbers]:
+                if table in known and "*" not in made and (made not in numbers or made in u.sure):
+                    u.writes[made] = sorted({*u.writes[made], *at})
+                elif table:
+                    written.add(made)
+                u.loose[made] = sorted({*u.loose[made], *at})
     for name in list(u.loose):    # a file doesn't make what it reads, unless it writes it; a read through a helper
         first = min(u.loose[name])  # counts only before the make (not a checksum of the file's own output)
         if name not in u.writes and name not in written and (any(same(name, r) for r in direct_reads) or any(
@@ -771,7 +1023,8 @@ class Unmade:
     writers: list     # [(file, line)]
     note: str = ""    # the paper's: a header note, or what to do about an include the kit can't follow
     prose: bool = False   # the paper's: a .tex holding no table, perhaps part of the text
-    kind: str = "file"    # "include": an include the kit can't follow, named by its place and text
+    kind: str = "file"    # "include": an include the kit can't follow, named by its place and text; "commands": the
+                          # commands file write_plain_table() writes
 
 
 @dataclass
@@ -791,6 +1044,7 @@ def graph(texts: dict[str, str], starts: list[str], library: list[str], params: 
     keep = [f for f in clean if f.endswith((".R", ".r", ".py")) and (not only_run or f in run)]
     stmts = {f: statements(f, clean[f]) for f in keep}
     helpers = reading_helpers(texts, stmts, run)
+    table_functions(texts, stmts, [f for f in keep if f in run and classify(f, library) == "library"], helpers)
     return Graph(run, {f: uses(f, texts[f], params, root, False, stmts[f], helpers) for f in keep},
                  {f: classify(f, library) for f in texts}, stmts, helpers)
 
@@ -815,6 +1069,24 @@ def made_by_pipeline(g: Graph, name: str) -> list:
 def strict_writers(g: Graph, name: str) -> list:
     return sorted((f, n) for f, u in g.uses.items() for m, lines in u.writes.items() if same(m, name)
                   for n in lines)
+
+
+def table_callers(g: Graph, files) -> list:
+    """(file, line) where one of these files writes a table with write_plain_table(). A library file is no writer: its
+    function writes the table for the file that calls it."""
+    return sorted((f, n) for f in files if f in g.uses and g.cls[f] != "library"
+                  for n in {n for at in g.uses[f].tables.values() for n in at})
+
+
+def commands_writers(g: Graph, files, rel: str) -> list:
+    """(file, line) where one of these files writes a table in the folder of this commands file, which
+    write_plain_table() then writes too; or a table whose path the text doesn't give, which may be there."""
+    lines = defaultdict(set)
+    for f, n in table_callers(g, files):
+        for table, at in g.uses[f].tables.items():
+            if n in at and (not table or same(commands_beside(table), rel)):
+                lines[f].add(n)
+    return sorted((f, n) for f, at in lines.items() for n in at)
 
 
 def unmade(g: Graph, frozen_paths: list[str]) -> list[Unmade]:
@@ -854,6 +1126,18 @@ UNFOLLOWED = ("an include the kit can't follow: write its path out (or as a plai
               "text)")
 
 
+def is_commands_file(f: Path) -> bool:
+    """The commands file write_plain_table() writes beside the tables, known by its name and its first line: a file of
+    that name that a person wrote is an ordinary file."""
+    if f.name != COMMANDS_FILE:
+        return False
+    try:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            return bool(COMMANDS_LINE.match(fh.readline()))
+    except OSError:
+        return False
+
+
 @dataclass
 class PaperFile:
     path: Path                # resolved
@@ -862,6 +1146,7 @@ class PaperFile:
     writers: list = field(default_factory=list)   # the pipeline files that write it
     note: str | None = None   # its header names a script the pipeline doesn't run
     kept: bool = False        # cleared by release_ok: or by % release-ok: on an include line
+    commands: bool = False    # the commands file write_plain_table() writes: no table in it
 
 
 @dataclass
@@ -920,7 +1205,8 @@ def paper_included(project: Path, cfg: dict, paper: Path, doc=None) -> PaperResu
     for f in sorted(set(doc.files) | set(doc.graphics)):
         if f in roots or f in kit or (f.suffix == ".tex" and f in parents):
             continue                                    # manuscript: a section, or a float around a body
-        x = PaperFile(f, rel_of(f), [(r, n) for q, n in doc.included_at.get(f, []) if (r := rel_of(q))])
+        x = PaperFile(f, rel_of(f), [(r, n) for q, n in doc.included_at.get(f, []) if (r := rel_of(q))],
+                      commands=is_commands_file(f))
         if x.rel is not None:
             x.kept = x.rel in ok or any(cleared(q, n) for q, n in x.at)
         files.append(x)
@@ -932,8 +1218,12 @@ def paper_included(project: Path, cfg: dict, paper: Path, doc=None) -> PaperResu
 def paper_writers(g: Graph, run: list[str], texts: dict[str, str], params: dict[str, str], f: Path,
                   rel: str) -> tuple[list, str | None]:
     """The pipeline files that write a paper file, and a note when its header names a script the pipeline
-    doesn't run."""
+    doesn't run. The commands file names no script: commands_writers() finds its writers."""
     run = set(run)
+    if is_commands_file(f):
+        by = sorted({p for p, _ in commands_writers(g, run, rel)})
+        how = "writes a table in its folder with" if table_callers(g, run) else "calls"
+        return by, (None if by else f"no pipeline file {how} {TABLE_CALL}(), which writes it")
     if f.suffix == ".tex":
         try:
             first = f.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0]
@@ -948,9 +1238,16 @@ def paper_writers(g: Graph, run: list[str], texts: dict[str, str], params: dict[
     return sorted(by), None
 
 
+def kits_plain_tables(rel: str, text: str) -> bool:
+    """The kit's plain_tables file, whose strings are words of a table's layout and the name of its commands file."""
+    return rel.rsplit("/", 1)[-1] in PLAIN_TABLES.values() and kits_table_file(rel, text)
+
+
 def naming(g: Graph, texts: dict[str, str], params: dict[str, str], files, f: Path, rel: str) -> list:
     """(file, line) where one of these files names a paper file: quotes its name or stem (not a script's name; R
-    and Python), or quotes a parameter whose value names it."""
+    and Python), or quotes a parameter whose value names it. The kit's plain_tables file names none: it quotes words
+    such as "line" and the name of its own commands file."""
+    files = [p for p in files if not kits_plain_tables(p, texts.get(p, ""))]
     quoted = re.compile(r"[\"'](?:[^\"'\n]*/)?" + re.escape(f.stem) + r"(?:\.(?!(?:R|r|py|sh)[\"'])\w+)?[\"']")
     out = {(p, n) for p in files if p in g.stmts for n, c in g.stmts[p] if quoted.search(c)}
     users = [n for n, v in params.items() if same(v.removeprefix("./"), rel)]
@@ -978,6 +1275,10 @@ def paper_unmade(project: Path, cfg: dict, texts: dict[str, str], g: Graph, para
     out = []
     for x in found.files:
         if x.rel is None or x.writers or x.kept:
+            continue
+        if x.commands:
+            out.append(Unmade(x.rel, [("paper", 0)], commands_writers(g, others, x.rel), x.note,
+                              kind="commands"))
             continue
         try:
             prose = x.path.suffix == ".tex" and not TABLE_TEX.search(x.path.read_text(encoding="utf-8",

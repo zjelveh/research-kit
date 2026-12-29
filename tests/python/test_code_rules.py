@@ -37,16 +37,17 @@ def shown(rel, text, **more):
 def test_the_rule_file_holds_every_rule_and_the_default_lists():
     rules = code_rules.kit_rules()
     checked = [r["id"] for r in rules["rules"] if r["checked"] == "commit"]
-    assert checked == ["history", "commented", "suffix", "settings", "description", "nesting"]
+    assert checked == ["history", "commented", "suffix", "settings", "description", "nesting", "markup"]
     assert {r["checked"] for r in rules["rules"]} == {"commit", "review"}
     assert all(r["text"] and r["source"] and r["name"] for r in rules["rules"])
     assert rules["short_forms"] == ["se", "sd", "ci", "id", "n", "ols", "iv", "fe", "pre", "post", "x", "y", "i",
                                     "j", "k"]
     assert rules["settings_words"] == ["day", "week", "month", "quarter", "year"]
     assert rules["frequency_codes"] == ["D", "W", "M", "MS", "ME", "Q", "QS", "QE", "Y", "YS", "YE", "A", "AS"]
-    assert rules["version_suffixes"] == ["_v<number>", "_new", "_old", "_tmp", "_final", "_fixed", "_bak"]
+    assert rules["version_suffixes"] == ["_v<number>", "_new", "_old", "_tmp", "_final", "_bak"]
     assert [code_rules.label(k) for k in code_rules.KINDS] == [
-        "comment history", "commented-out code", "version suffix", "settings word", "missing description", "nesting"]
+        "comment history", "commented-out code", "version suffix", "settings word", "missing description", "nesting",
+        "table LaTeX"]
 
 
 def test_a_broken_rule_file_is_an_error(tmp_path, monkeypatch):
@@ -265,14 +266,14 @@ def test_rule2_an_allowed_comment_passes():
 
 def test_rule3_python_names_first_defined_with_a_suffix_are_refused():
     py = (DESCRIBED_PY + "# Fit.\ndef fit_v2(x_old, *, tol_TMP=0):\n    return x_old\n\n\n"
-          "data_final = load()\ndf['rate_new'] = 1\ndf = df.assign(rate_fixed=1)\nfor row_bak in rows:\n    pass\n"
+          "data_final = load()\ndf['rate_new'] = 1\ndf = df.assign(rate_old=1)\nfor row_bak in rows:\n    pass\n"
           "model_original = 1\nmodified = 2\nfit_v2b = 3\n")
     assert of("suffix", "a.py", py) == [3, 3, 3, 7, 8, 9, 10]
 
 
 def test_rule3_r_names_first_defined_with_a_suffix_are_refused():
     r = (DESCRIBED_R + "# Fit.\nfit.v2 <- function(x_old, tol.TMP = 0) x_old\ndata.final <- read()\n"
-         "df$rate_new <- 1\ndt[, rate_tmp := 1]\nd <- mutate(d, share_fixed = a / b)\n"
+         "df$rate_new <- 1\ndt[, rate_tmp := 1]\nd <- mutate(d, share_old = a / b)\n"
          "d <- dplyr::transmute(d, x_bak = 1)\nsq <- \\(y_v3) y_v3^2\nmodel_original <- 1\n")
     assert of("suffix", "a.R", r) == [3, 3, 3, 4, 5, 6, 7, 8, 9]
 
@@ -280,6 +281,15 @@ def test_rule3_r_names_first_defined_with_a_suffix_are_refused():
 def test_rule3_a_named_argument_or_an_equals_sign_is_no_definition():
     r = DESCRIBED_R + "fit <- estimate(\n  data_final = d\n)\nx_new = 3\nf(x_new <- 2)\n"
     assert of("suffix", "a.R", r) == []
+
+
+def test_rule3_a_name_that_ends_in_fixed_passes():
+    """Mostly a word of the subject: a price held fixed, fixed effects. In a comment, "fixed the bug" is history."""
+    py = DESCRIBED_PY + "price_fixed = 1\n\n\n# The effects.\ndef effects_fixed(town_fixed):\n    return town_fixed\n"
+    r = DESCRIBED_R + "price_fixed <- 1\neffects.fixed <- 2\nd$town_fixed <- 3\n"
+    assert found("a.py", py) == [] and found("a.R", r) == []
+    assert of("suffix", "a.py", py.replace("price_fixed", "price_final")) == [2]
+    assert of("history", "a.R", r + "# We fixed the bug in the prices.\n") == [5]
 
 
 def test_rule3_old_names_fixed_names_and_moved_functions_pass(tmp_path):
@@ -323,7 +333,7 @@ def test_rule3_a_moved_or_renamed_functions_new_names_are_read():
 
 
 def test_rule3_a_question_that_ends_like_a_suffix_passes():
-    py = DESCRIBED_PY + "is_new = 1\nis_final = 2\nhas_fixed = 3\nwas_old = 4\nARE_TMP = 5\nis_data_new = 6\nthis_new = 7\n"
+    py = DESCRIBED_PY + "is_new = 1\nis_final = 2\nhas_bak = 3\nwas_old = 4\nARE_TMP = 5\nis_data_new = 6\nthis_new = 7\n"
     assert of("suffix", "a.py", py) == [7, 8]
     r = DESCRIBED_R + "is.new <- 1\nwere_bak <- 2\nis.data.final <- 3\n"
     assert of("suffix", "a.R", r) == [4]
@@ -648,6 +658,401 @@ def test_rule6_the_escape_goes_on_the_opener():
     assert of("nesting", "a.R", r) == []
 
 
+# -- rule 7: table LaTeX ----------------------------------------------------------------------------------------------
+
+def typed(value):
+    """A value as a string's text in R or Python, with its backslashes and line breaks escaped."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n")
+
+
+@pytest.mark.parametrize("value", [
+    "\\toprule", "\\midrule", "\\bottomrule", "\\cmidrule(lr){2-3}", "\\hline", "\\cline{2-3}", "\\addlinespace[2pt]",
+    "\\multicolumn{2}{c}{Rate}", "\\multirow{2}{*}{Town}", "\\makecell{a}", "\\begin{tabular}{lc}",
+    "\\begin{tabular*}{5cm}{lc}", "\\begin{tabularx}{5cm}{lX}", "\\begin{tabulary}{5cm}{lL}", "\\begin{longtable}{lc}",
+    "\\begin{table}[t]", "\\begin{table*}", "\\begin{sidewaystable}", "\\begin{threeparttable}",
+    "a \\\\\\midrule", "\\\\\n\\midrule\nb"])
+def test_rule7_a_string_with_a_table_command_is_refused(value):
+    assert of("markup", "a.py", f'{DESCRIBED_PY}x = "{typed(value)}"\n') == [2]
+    assert of("markup", "a.R", f'{DESCRIBED_R}x <- "{typed(value)}"\n') == [2]
+    if "\n" not in value:
+        assert of("markup", "a.py", f"{DESCRIBED_PY}x = r'{value}'\n") == [2]
+        assert of("markup", "a.R", f'{DESCRIBED_R}x <- r"({value})"\n') == [2]
+
+
+@pytest.mark.parametrize("value", [
+    "\\\\toprule", "\\\\begin\\{tabular", "\\\\\\\\hline", "$R^2$", "$R^2$ & $N$", "\\begin{figure}", "\\begin{center}",
+    "\\end{tabular}", "\\toprules", "toprule", "\\textbf{Rate}", "\\\\", "Fisher & Sons", "Fisher & Sons \\\\ Leeds",
+    "\\begin{tablenotes}", "a & b \\\\\\\\", "Fisher \\& Sons \\\\", "y &= a + b x \\\\",
+    "y &\\sim N(0, 1) \\\\", "x &\\approx 2 \\\\"])
+def test_rule7_search_patterns_math_and_other_latex_pass(value):
+    """Two backslashes in the value search for a command, and print none."""
+    assert of("markup", "a.py", f'{DESCRIBED_PY}x = "{typed(value)}"\n') == []
+    assert of("markup", "a.R", f'{DESCRIBED_R}x <- "{typed(value)}"\n') == []
+
+
+def test_rule7_an_r_strings_escapes_are_decoded():
+    assert code_rules.r_value(r'"a\\b\n\t\"\x41\u00e9\u{e9}\U0001F600\101"') == 'a\\b\n\t"A\u00e9\u00e9\U0001F600A'
+    assert code_rules.r_value(r"""'it\'s'""") == "it's"
+    assert code_rules.r_value(r'r"---(a\\b)---"') == "a\\\\b"
+    assert code_rules.r_value(r'"\UFFFFFFFF"') == "\ufffd"                       # no such character: R refuses it
+
+
+def test_rule7_comments_docstrings_and_roxygen_pass():
+    py = ('"""Reads the \\\\toprule and \\\\hline of a table."""\n\n\ndef rows(t):\n    """Splits at \\\\midrule."""\n'
+          '    return t  # as \\hline does\n\n\nclass Table:\n    """A \\\\begin{tabular} read."""\n')
+    assert of("markup", "a.py", py) == []
+    r = "# Reads a table.\n#' Splits at \\hline.\nrows <- function(t) t # \"\\\\toprule\"\n"
+    assert of("markup", "a.R", r) == []
+
+
+def test_rule7_each_line_of_a_long_string_with_a_command_is_named():
+    body = "\n".join(["Rates.", "\\\\begin{tabular}{lc}", "begin and \\\\begin{center}", "\\\\toprule", "x"])
+    assert of("markup", "a.py", f'{DESCRIBED_PY}x = """{body}"""\n') == [3, 5]
+    assert of("markup", "a.R", f'{DESCRIBED_R}x <- "{body}"\n') == [3, 5]
+    assert of("markup", "a.py", f'{DESCRIBED_PY}x = """{body}"""\n', lines={2, 4, 5}) == [5]
+    py = DESCRIBED_PY + 'x = (\n    "\\\\toprule"\n    " a"\n    "\\\\midrule"\n)\n'
+    assert of("markup", "a.py", py) == [3, 5]
+    assert of("markup", "a.py", py, lines={4}) == []
+
+
+def test_rule7_an_f_strings_parts_and_a_format_template_are_read():
+    assert of("markup", "a.py", DESCRIBED_PY + 'x = f"\\\\begin{{tabular}}{{{spec}}}"\n') == [2]
+    assert of("markup", "a.py", DESCRIBED_PY + 'x = f"""\n{rows}\n\\\\bottomrule"""\n') == [4]
+    assert of("markup", "a.py", DESCRIBED_PY + 'x = "\\\\begin{{tabular}}{{{}}}".format(spec)\n') == [2]
+
+
+@pytest.mark.parametrize("line", [
+    'row = " & ".join(cells) + " \\\\\\\\"', "row = ' & '.join(cells) + r' \\\\'", 'row = f"{a} & {b} \\\\\\\\"',
+    'row = f"{a} & {b} \\\\\\\\\\n"', 'row = f"{a} & {b} \\\\\\\\[2pt]"', 'row = f"{a} & {b} \\\\\\\\[{gap}]"',
+    'row = f"{a} & {b} \\\\tabularnewline"', 'out.write("a & b \\\\\\\\ [2pt] \\n")',
+    'rows = [" & ".join(r) + "\\\\\\\\" for r in table]', 'row = f"{\' & \'.join(cells)} \\\\\\\\"',
+    'row = "%s & %s \\\\\\\\\\n" % (a, b)', 'row = "&".join(cells) + "\\\\\\\\"', 'row = " &".join(cells) + "\\\\\\\\"',
+    'row = f"{a}&{b:.2f}\\\\\\\\"'])
+def test_rule7_a_python_row_built_by_hand_is_refused(line):
+    assert of("markup", "a.py", f"{DESCRIBED_PY}{line}\n") == [2]
+
+
+@pytest.mark.parametrize("line", [
+    'row <- paste0(paste(cells, collapse = " & "), " \\\\\\\\")', 'row <- paste(a, "&", b, " & ", "\\\\\\\\")',
+    'row <- sprintf("%s & %s \\\\\\\\", a, b)', 'cat(a, " & ", b, "\\\\\\\\\\n")', 'cat("a & b \\\\\\\\[2pt]")',
+    'row <- paste0(a, " & ", b, "\\\\\\\\[", gap, "]")', 'row <- paste0(a, " & ", b, "\\\\tabularnewline\\n")',
+    'row <- paste0(a, r"( & )", b, r"(\\\\)")', 'row <- cells |> paste(collapse = " & ") |> paste0("\\\\\\\\")',
+    'rows <- vapply(d, \\(r) paste0(paste(r, collapse = " & "), "\\\\\\\\"), "")', 'cat(label, "&", a, "\\\\\\\\\\n")',
+    'row <- paste0(paste(cells, collapse = "&"), "\\\\\\\\")', 'row <- sprintf("%s&%.3f\\\\\\\\", a, b)',
+    'cat("Low&", paste(cells, collapse = " &"), "\\\\\\\\\\n")'])
+def test_rule7_an_r_row_built_by_hand_is_refused(line):
+    assert of("markup", "a.R", f"{DESCRIBED_R}{line}\n") == [2]
+
+
+def test_rule7_a_rows_strings_are_read_one_statement_at_a_time():
+    py = DESCRIBED_PY + 'pair = " & ".join(names)\nend = "\\\\\\\\"\n'
+    assert of("markup", "a.py", py) == []
+    assert of("markup", "a.py", DESCRIBED_PY + 'if " & " in name:\n    end = "\\\\\\\\"\n') == []
+    assert of("markup", "a.R", DESCRIBED_R + 'pair <- paste(a, b, sep = " & ")\nend <- "\\\\\\\\"\n') == []
+    assert of("markup", "a.R", DESCRIBED_R + 'f <- function(a) {\n  a <- " & "\n  "\\\\\\\\"\n}\n') == []
+    py = DESCRIBED_PY + 'row = (\n    " & ".join(cells)\n    + "\\\\\\\\"\n)\n'
+    assert of("markup", "a.py", py) == [3]
+    assert of("markup", "a.py", py, lines={4}) == [4]                 # the row's end is new, and makes it a row
+    assert of("markup", "a.py", py, lines={2, 5}) == []
+
+
+@pytest.mark.parametrize("line", [
+    "stargazer(m1, m2)", 'stargazer::stargazer(m, type = "latex")', "stargazer(m, type = text)", "x <- xtable(d)",
+    "texreg(list(m))", "texreg::texreg(m)", "esttex(m)", "gt::as_latex(t)", "etable(m, tex = TRUE)",
+    "etable(m, file = path)", "fixest::etable(m, tex = is_tex)", 'kable(d, "latex")', 'kbl(d, format = "latex")',
+    'd |> kbl("latex", booktabs = TRUE)', 'd %>% knitr::kable(format = "latex")', 'modelsummary(m, output = "latex")',
+    'modelsummary(m, "latex_tabular")', 'modelsummary(m, output = "rates.tex")', "modelsummary(m, output = path)",
+    'modelsummary(m, out = param_path("rates_file"))', 'msummary(m, "rates.tex")', 'm |> msummary("latex")',
+    'datasummary(a ~ b, d, "latex")', 'datasummary_skim(d, output = "x.tex")', 'datasummary_balance(~t, d, path)',
+    'datasummary_crosstab(a ~ b, data = d, output = "latex")', 'datasummary_df(d, "x.TEX")',
+    'datasummary_correlation(d, output = "latex")', 'gtsave(t, "rates.tex")', "gtsave(t, filename = path)",
+    'save_tt(t, "rates.tex")', "t |> save_tt(path)", 'save_tt(t, "latex")',
+    'stargazer(m, type = "text", out = "rates.tex")', 'stargazer(m, type = "html", out = path)',
+    'stargazer(m, type = "text", out = c("rates.txt", "rates.tex"))',
+    'stargazer(m, type = "text", out = param_path("rates_file"))',
+    'gtsave(t, param_path("table_png"))', 'gtsave(t, file.path("out.dir", name))', 'gtsave(t, paste0(name, ".", ext))',
+    'gtsave(t, if (tex) "rates.tex" else "rates.html")', 'gtsave(t, sub("html", "tex", "rates.html"))',
+    'gtsave(t, if (draft) "rates.html" else path)', 'gtsave(t, sprintf("%s.tex", name))',
+    'modelsummary(m, output = if (html) "html" else "markdown")',
+    'modelsummary(m, output = if (html) "rates.html" else "latex")', 'save_tt(t, paste0("rates_v1.2", ending))'])
+def test_rule7_an_r_call_that_writes_a_latex_table_is_refused(line):
+    assert of("markup", "a.R", f"{DESCRIBED_R}{line}\n") == [2]
+
+
+@pytest.mark.parametrize("line", [
+    'stargazer(m, type = "text")', 'stargazer(m, type = "text", out = "rates.txt")',
+    'stargazer(m, type = "html", out = NULL)',
+    'stargazer(m, type = "html", out = file.path(folder, "rates.html"))', 'gtsave(t, file.path(folder, "rates.html"))',
+    'gtsave(t, paste0(name, ".png"))', 'gtsave(t, here::here("out", "rates.png"))',
+    't |> save_tt(paste0(name, ".docx"))',
+    'gtsave(t, sprintf("%s.html", name))', 'gtsave(t, glue::glue("{name}.html", name = "rates"))',
+    'modelsummary(m, output = file.path(folder, "rates.docx"))', 'msummary(m, paste0(name, ".html"))',
+    'datasummary_skim(d, output = here("rates.html"))', "library(xtable)", "screenreg(list(m))",
+    "etable(m)", "etable(m, tex = FALSE)", "etable(m, digits = 2)", "kable(d)", 'kable(d, "html")',
+    "kbl(d, format = latex)", 'kable(d, caption = "latex")', "modelsummary(m)", 'modelsummary(m, output = "gt")',
+    'modelsummary(m, "rates.html")',
+    'modelsummary(m, output = "latex_rates.html")', 'msummary(m, "markdown")', "modelsummary(m, output = NULL)",
+    'datasummary(a ~ b, d)', 'datasummary_skim(d, output = "rates.docx")', "datasummary_correlation_format(x, fmt)",
+    'gtsave(t, "rates.html")', 'save_tt(t, "rates.png")', "save_tt(t, overwrite = TRUE)", "d$xtable(1)",
+    "xtable <- function(d) d", "x <- stargazer"])
+def test_rule7_an_r_call_that_writes_no_latex_passes(line):
+    assert of("markup", "a.R", f"{DESCRIBED_R}{line}\n") == []
+
+
+@pytest.mark.parametrize("line", [
+    "d.to_latex()", "d.style.format(precision=2).to_latex(path)", "Stargazer([m1, m2])", "stargazer.Stargazer([m])",
+    "m.summary().as_latex()", 'tabulate(d, headers, "latex_booktabs")', 'tabulate(d, tablefmt="latex")',
+    'tabulate.tabulate(d, tablefmt="latex_raw")', 'etable([m], type="tex")', 'pf.etable([m], "tex")'])
+def test_rule7_a_python_call_that_writes_a_latex_table_is_refused(line):
+    assert of("markup", "a.py", f"{DESCRIBED_PY}x = {line}\n") == [2]
+
+
+@pytest.mark.parametrize("line", [
+    "d.to_html()", "to_latex(d)", "d.to_latex", "m.summary().as_text()", 'tabulate(d, tablefmt="github")',
+    "tabulate(d)",
+    "tabulate(d, tablefmt=kind)", "etable([m])", 'etable([m], type="md")', "etable([m], type=kind)", "tabulate(*rows)"])
+def test_rule7_a_python_call_that_writes_no_latex_passes(line):
+    assert of("markup", "a.py", f"{DESCRIBED_PY}x = {line}\n") == []
+
+
+@pytest.mark.parametrize("line", [
+    r'found = "\\toprule" in text', r'found = r"\toprule" not in text', r'found = line == "\\hline"',
+    r'found = "\\hline" != line', r'found = line in ("\\toprule", "\\midrule")', r'found = a < b == "\\hline"',
+    r'found = f"\\begin{{tabular}}{{{spec}}}" in text', r'found = "\\begin{tabular}{" + spec + "}" in text',
+    r'n = text.count("\\midrule")', r'n = text.find("\\midrule")', r'n = text.index("\\midrule")',
+    r'body = text.split("\\midrule")[1].rsplit("\\bottomrule", 1)[0]', r'head = text.partition("\\midrule")[0]',
+    r'found = line.startswith(("\\toprule", "\\hline")) or line.endswith("\\hline")',
+    r'line = line.removeprefix("\\toprule").removesuffix("\\hline")', r'text = text.replace("\\toprule", "")',
+    r'raise ValueError("no \\toprule in the table")', r'raise ValueError("no \\toprule in {}".format(path)) from None',
+    r'assert found, f"no \\toprule in {path}"', r'warnings.warn(f"no \\toprule in {path}")',
+    r'cells = row.removesuffix(r"\\").split(" & ")', r'cells = row.rstrip("\\\\").split(sep=" & ")',
+    r'rows = [line.replace("\\\\", "").split(" & ") for line in lines if " & " in line]'])
+def test_rule7_python_that_searches_a_finished_table_passes(line):
+    assert of("markup", "a.py", f"{DESCRIBED_PY}{line}\n") == []
+
+
+@pytest.mark.parametrize("line", [
+    r'text = text.replace("@head", "\\toprule")', r'text = text.replace("\\hline", "\\toprule")',
+    r'top = "\\toprule" if n == 1 else ""', r'top = n == 1 and "\\toprule"', r'text = "\\toprule @".replace("@", body)',
+    r'text = "\\toprule".join(parts)', r'found = (top := "\\toprule") in text', r'n = lines.count(added("\\toprule"))',
+    r'lines.insert(0, "\\toprule")', r'print("\\toprule", sep="")', r'assert out.write("\\toprule")',
+    r'out.warn("\\toprule")', r'found = "\\toprule" < text', r'tops = {"\\toprule": 1}', r'n = index("\\toprule")',
+    r'row = " & ".join(cells).replace("@", "") + "\\\\"', r'row = row.replace("@", " & ") + r" \\"',
+    r'row = row.replace(" @ ", " & ").replace("\\\\", "") + "\\\\"'])
+def test_rule7_python_that_writes_a_string_beside_a_search_is_refused(line):
+    assert of("markup", "a.py", f"{DESCRIBED_PY}{line}\n") == [2]
+
+
+@pytest.mark.parametrize("line", [
+    r'x <- gsub("\\toprule", "", tex, fixed = TRUE)',
+    r'x <- tex |> sub(pattern = "\\toprule", replacement = "", fixed = TRUE)',
+    r'n <- sum(grepl("\\begin{tabular}", readLines(f), fixed = TRUE))',
+    r'x <- strsplit(tex, "\\midrule", fixed = TRUE)[[1]]',
+    r'x <- tex |> strsplit("\\midrule", fixed = TRUE)',
+    r'at <- regexpr(paste0("\\begin{tabular}{", spec), tex, fixed = TRUE)',
+    r'n <- str_count(tex, fixed("\\midrule"))', r'x <- stringr::str_remove_all(tex, stringr::fixed("\\midrule"))',
+    r'found <- startsWith(line, "\\toprule") | endsWith(line, "\\hline")', r'found <- line == "\\hline"',
+    r'found <- "\\hline" != line', r'rows <- lines[!lines %in% c("\\toprule", "\\midrule")]',
+    r'found <- "\\hline" %in% lines',
+    r'stop("no \\toprule in ", path)', r'warning(sprintf("no \\toprule in %s", path), call. = FALSE)',
+    r'stopifnot("no \\toprule in the table" = any(found))',
+    r'cells <- strsplit(sub("\\\\", "", row, fixed = TRUE), " & ", fixed = TRUE)',
+    r'cells <- row |> str_remove("\\\\") |> str_split(" & ")',
+    r'x <- str_replace_all(x, c("\\\\" = "", " & " = " and "))'])
+def test_rule7_r_that_searches_a_finished_table_passes(line):
+    assert of("markup", "a.R", f"{DESCRIBED_R}{line}\n") == []
+
+
+@pytest.mark.parametrize("line", [
+    r'x <- gsub("@head", "\\toprule", tex, fixed = TRUE)', r'x <- gsub("\\hline", "\\toprule", tex, fixed = TRUE)',
+    r'x <- sub(replacement = "\\toprule", "@", tex, fixed = TRUE)', r'x <- tex |> sub(pattern = "@", "\\toprule")',
+    r'top <- if (n == 1) "\\toprule" else ""', r'n == "\\toprule" |> writeLines(path)', r'n %in% "\\toprule" %>% cat()',
+    r'grepl(top <- "\\toprule", tex, fixed = TRUE)', r'grepl("\\toprule" |> added(), tex)',
+    r'n %in% added("\\toprule")',
+    r'x <- str_replace(tex, fixed("@"), "\\toprule")', r'x <- str_replace_all(tex, c("@" = "\\toprule"))',
+    r'stopifnot(added("\\toprule"))', r'd$stop("\\toprule")', r'message("\\toprule")', r'tops <- c("\\toprule" = 1)',
+    r'x <- str_c("a & b ", "\\\\")', r'row <- paste0(sub("@", " & ", row, fixed = TRUE), "\\\\")',
+    r'row <- gsub(" @ ", " & ", row, fixed = TRUE) |> paste0("\\\\")'])
+def test_rule7_r_that_writes_a_string_beside_a_search_is_refused(line):
+    assert of("markup", "a.R", f"{DESCRIBED_R}{line}\n") == [2]
+
+
+def test_rule7_a_calls_finding_is_on_its_name_or_its_first_added_line():
+    py = DESCRIBED_PY + "x = (\n    d.head()\n    .to_latex(\n        path,\n        index=False,\n    )\n)\n"
+    assert of("markup", "a.py", py) == [4]
+    assert of("markup", "a.py", py, lines={3}) == []
+    assert of("markup", "a.py", py, lines={6}) == [6]
+    r = DESCRIBED_R + 'x <- d |>\n  kbl(\n    booktabs = TRUE,\n    format = "latex"\n  )\n'
+    assert of("markup", "a.R", r) == [3]
+    assert of("markup", "a.R", r, lines={5}) == [5] and of("markup", "a.R", r, lines={2}) == []
+
+
+def test_rule7_a_line_gives_one_finding():
+    r = DESCRIBED_R + 'x <- paste("\\\\toprule", " & ", "\\\\midrule", "\\\\\\\\")\n'
+    assert found("a.R", r) == [(2, "markup")]
+
+
+def test_rule7_the_escape_covers_the_statement_it_ends():
+    py = DESCRIBED_PY + 'x = [\n    "\\\\toprule",\n    "\\\\midrule",\n]  # allowed: a long table over several pages\n'
+    assert of("markup", "a.py", py) == []
+    assert of("markup", "a.py", py.replace("allowed", "literal")) == [3, 4]
+    r = DESCRIBED_R + 'x <- c(\n  "\\\\toprule",\n  "\\\\midrule"\n) # allowed: a long table over several pages\n'
+    assert of("markup", "a.R", r) == []
+
+
+@pytest.mark.parametrize("rel,line", [
+    ("a.py", r'marks = {r"\\": r"\textbackslash{}", "&": r"\&", "%": r"\%"}'),
+    ("a.R", r'marks <- c("\\\\" = "\\\\textbackslash{}", "&" = "\\\\&", "%" = "\\\\%")'),
+    ("a.py", r'pairs = [("\\", "\\\\"), ("&", "\\&"), ("~", "\\textasciitilde{}")]'),
+    ("a.py", r'marks = ["&", "%", "\\\\"]'), ("a.R", r'marks <- c("&", "%", "\\\\")')])
+def test_rule7_a_list_of_the_marks_to_escape_is_no_row(rel, line):
+    """The & and the backslashes are what is looked for; they are printed nowhere."""
+    described = DESCRIBED_PY if rel == "a.py" else DESCRIBED_R
+    assert of("markup", rel, f"{described}{line}\n") == []
+    rows = (['rows = {"&".join(cells): "\\\\\\\\"}', 'gap, end = " & ", " \\\\\\\\"',
+             'row = "".join(["a", "&", "\\\\\\\\"])'] if rel == "a.py" else
+            ['rows <- c("Rate & " = "\\\\\\\\", b = a)', 'row <- c(a, "&", "\\\\\\\\")', 'cat("&", "\\\\\\\\")'])
+    for row in rows:
+        assert of("markup", rel, f"{described}{row}\n") == [2], row
+
+
+LONG = {"a.py": DESCRIBED_PY + 'x = joined(\n    f"""\\\\toprule\n{town} rates\n\\\\bottomrule""",\n'
+                               '    "\\\\hline",\n)\n',
+        "a.R": DESCRIBED_R + 'x <- joined(\n  "\\\\toprule\nTown rates\n\\\\bottomrule",\n  "\\\\hline"\n)\n'}
+
+
+@pytest.mark.parametrize("rel", ["a.py", "a.R"])
+def test_rule7_inside_a_long_string_the_message_says_where_the_exceptions_comment_goes(rel):
+    """A comment at the end of a line inside a string is part of the string. After the string's closing quotes it covers
+    the string's lines, also where the statement goes on."""
+    where = "; an exception's comment goes after the closing quotes"
+    texts = shown(rel, LONG[rel])
+    assert [t.split(":")[1] for t in texts] == ["3", "5", "6"]
+    assert texts[0].endswith("(/kit:tables)" + where) and not any(where in t for t in texts[1:])
+    assert of("markup", rel, LONG[rel].replace("toprule", "toprule # allowed: a long table")) == [3, 5, 6]
+    assert of("markup", rel, LONG[rel].replace('bottomrule""",', 'bottomrule""",  # allowed: a long table')
+              .replace('bottomrule",', 'bottomrule",  # allowed: a long table')) == [6]
+
+
+@pytest.mark.parametrize("name", ["plain_tables", "tex_tables"])
+def test_rule7_the_kits_own_table_files_pass_and_a_projects_file_of_that_name_doesnt(name):
+    for suffix, line in ((".py", 'RULE = "\\\\toprule"\n'), (".R", 'RULE <- "\\\\toprule"\n')):
+        rel = f"analysis/lib/{name}{suffix}"
+        assert of("markup", rel, "# The paper's tables, written by research-kit.\n" + line) == []
+        assert of("markup", rel, "# The paper's tables.\n" + line) == [2]
+    assert of("markup", "analysis/lib/other.py", '# As research-kit does.\nRULE = "\\\\toprule"\n') == [2]
+
+
+# a function with table LaTeX, one without, a method and a nested function; the added lines are the last rule's
+DRAWS_PY = """# The town tables.
+
+
+def draw(rows):
+    top = "\\\\toprule"
+    return [top, *rows]
+
+
+def count(rows):
+    return len(rows)
+
+
+class Table:
+    def head(self):
+        return "\\\\toprule"
+
+    def size(self):
+        return 2
+
+
+def outer(rows):
+    def inner(row):
+        return row + "\\\\hline"
+
+    return [inner(r) for r in rows]
+"""
+DRAWS_R = """# The town tables.
+draw <- function(rows) {
+  top <- "\\\\toprule"
+  c(top, rows)
+}
+count <- function(rows) length(rows)
+"""
+
+
+def grown(text, line):
+    """The text with a \\bottomrule put after the line that contains `line`, and that new line's number."""
+    rows = text.split("\n")
+    k = next(i for i, row in enumerate(rows) if line in row)
+    indent = rows[k][:len(rows[k]) - len(rows[k].lstrip())]
+    more = 'end = "\\\\bottomrule"' if "def " in text else 'end <- "\\\\bottomrule"'
+    return "\n".join(rows[:k + 1] + [indent + more] + rows[k + 1:]), k + 2
+
+
+@pytest.mark.parametrize("rel,text,line", [
+    ("a.py", DRAWS_PY, 'top = "'), ("a.py", DRAWS_PY.replace('return "\\\\toprule"', 'x = "\\\\toprule"'), "x = "),
+    ("a.py", DRAWS_PY.replace("    return [inner", "    rows = rows[1:]\n    return [inner"), "rows = rows[1:]"),
+    ("a.R", DRAWS_R, "top <-")])
+def test_rule7_a_function_that_had_table_latex_may_get_more(rel, text, line):
+    after, n = grown(text, line)
+    assert of("markup", rel, after, lines={n}, before=[text]) == []
+    assert of("markup", rel, after, lines={n}) == [n]
+    quiet = text.replace("toprule", "textbf").replace("hline", "textbf")
+    assert of("markup", rel, after, lines={n}, before=[quiet]) == [n]              # it had none before
+    assert of("markup", rel, after, lines={n}, before=[quiet, text]) == []          # in a merge, one parent had it
+    assert of("markup", rel, after, lines={n}, before=[text, quiet]) == []
+
+
+def test_rule7_a_function_that_starts_writing_table_latex_is_refused():
+    for rel, text, line in (("a.py", DRAWS_PY.replace("return len(rows)", "n = len(rows)\n    return n"), "n = len"),
+                            ("a.py", DRAWS_PY.replace("return 2", "x = 2\n        return x"), "x = 2"),
+                            ("a.R", DRAWS_R.replace("length(rows)\n", "{\n  n <- length(rows)\n  n\n}\n"),
+                             "n <- length")):
+        after, n = grown(text, line)
+        assert of("markup", rel, after, lines={n}, before=[text]) == [n]
+
+
+def test_rule7_code_outside_functions_is_one_unit():
+    for rel, assign in (("a.py", "="), ("a.R", "<-")):
+        text = f'# The town tables.\ntop {assign} "\\\\toprule"\nx {assign} 1\n'
+        after = text + f'end {assign} "\\\\bottomrule"\n'
+        assert of("markup", rel, after, lines={4}, before=[text]) == []
+        assert of("markup", rel, after, lines={4}, before=[text.replace("toprule", "textbf")]) == [4]
+    py = '# The town tables.\ntop = "\\\\toprule"\n\n\n# The end.\ndef end():\n    return "\\\\bottomrule"\n'
+    assert of("markup", "a.py", py, lines={7}, before=[py.replace("bottomrule", "textbf")]) == [7]
+    assert of("markup", "a.py", py, lines={2}, before=[py.replace("toprule", "textbf")]) == [2]
+
+
+def test_rule7_an_escape_in_the_old_text_still_makes_it_old_table_code():
+    before = DRAWS_R.replace('"\\\\toprule"', '"\\\\toprule" # allowed: a long table')
+    after, n = grown(before, "top <-")
+    assert of("markup", "a.R", after, lines={n}, before=[before]) == []
+
+
+@pytest.mark.parametrize("rel,text,old,new", [("a.py", DRAWS_PY, "def draw(", "def draw_towns("),
+                                              ("a.py", DRAWS_PY, "def head(", "def heading("),
+                                              ("a.R", DRAWS_R, "draw <-", "draw_towns <-")])
+def test_rule7_a_moved_or_renamed_function_that_had_table_latex_passes(rel, text, old, new):
+    other = "b" + rel[1:]
+    names = {"def draw(": "draw", "def head(": "Table.head", "draw <-": "draw"}
+    gone = code_rules.gone([(other, text, "")])
+    assert names[old] in gone.markup and "count" in gone.names and "count" not in gone.markup
+    span = [b for b in code_rules.near_copy.bodies(rel, text) if b.name == names[old]][0]
+    moved = set(range(span.line, span.end + 1))
+    assert of("markup", rel, text, lines=moved, gone=gone) == []                     # moved
+    renamed = text.replace(old, new)
+    assert of("markup", rel, renamed, lines=moved, gone=gone) == []                  # moved and renamed
+    gone = code_rules.gone([(rel, text, renamed)])
+    assert of("markup", rel, renamed, lines=moved, before=[text], gone=gone) == []   # renamed in its file
+    plain = text.replace("toprule", "textbf")
+    gone = code_rules.gone([(other, plain, "")])
+    assert len(of("markup", rel, text, lines=moved, gone=gone)) == 1                 # what left had no table LaTeX
+
+
+def test_rule7_can_be_left_out():
+    src = code_rules.read("a.R", DESCRIBED_R + 'x <- "\\\\toprule"\ny_new <- 1\n')
+    assert [f.kind for f in code_rules.findings(src, markup=False)] == ["suffix"]
+
+
 # -- escapes: the whole statement, and the messages -------------------------------------------------------------------
 
 def test_an_escape_covers_the_statement_it_ends():
@@ -743,3 +1148,11 @@ def test_each_message_names_the_rule_and_what_to_do():
         "in, what comes out and the units"]
     assert shown("a.py", DESCRIBED_PY + DEEP_PY)[-1] == (
         "a.py:8: nesting: a sixth level opens here: move the inner part into a function of its own")
+
+
+def test_rule7s_messages_say_what_to_do():
+    fix = ": build a plain table and its layout, and let write_plain_table() write the LaTeX (/kit:tables)"
+    r = DESCRIBED_R + 'x <- "\\\\begin{tabular}{lc}"\ny <- paste(a, " & ", b, "\\\\\\\\")\nstargazer(m)\n'
+    assert shown("a.R", r) == ["a.R:2: table LaTeX: \\begin{tabular} in a string" + fix,
+                               "a.R:3: table LaTeX: a table row built by hand" + fix,
+                               "a.R:4: table LaTeX: stargazer() can write a LaTeX table here" + fix]

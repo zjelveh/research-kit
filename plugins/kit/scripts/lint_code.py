@@ -18,8 +18,10 @@ A new library function may not be a near copy of another library function (near_
 an argument does for both, unless its definition line ends in `# distinct: <reason>`.
 The code rules (code_rules.py, code rules spec §3) are checked on the same lines: history in comments, commented-out
 code, version suffixes and nesting, with `# allowed: <reason>` for a real exception; settings words, with
-`# literal: <reason>`; and a description for each new script and function. An escape covers the whole statement it
-ends (in R, never the lines inside the statement's { blocks, and after a definition's closing } only its own line).
+`# literal: <reason>`; and a description for each new script and function. Table LaTeX (`# allowed: <reason>`) is
+refused in the languages whose plain_tables file the project's library has, and --all counts it in every project. An
+escape covers the whole statement it ends (in R, never the lines inside the statement's { blocks, and after a
+definition's closing } only its own line).
 Formatting (code_format.py, code rules spec §4), in a project with the formatter's settings at its top folder: a new
 file must be what Air (R) or ruff (Python) makes of it, and so must a changed file that was formatted before (in a
 merge, in either parent; a moved file is read at its old path), and an R file Air can't parse is refused. A file not
@@ -58,8 +60,8 @@ import near_copy  # noqa: E402
 import pipeline  # noqa: E402
 from code_scan import (ARCHIVE_DIRS, CODE_SUFFIXES, DATE, ENTRY_POINTS, FILE_EXT, R_ASSIGN, R_DEF,  # noqa: E402
                        R_STRING, classify, code_files, depth_change, git_names, in_scope, kits_reader,
-                       library_folders, lines_of, literals, own_path, parse_python, r_file, split_comment,
-                       top_level_definitions)
+                       kits_table_file, library_folders, lines_of, literals, own_path, parse_python,
+                       plain_table_languages, r_file, split_comment, top_level_definitions)
 from kitlib import CONFIG_REL, KitError, find_project, git, load_config  # noqa: E402
 
 ALLOWED_NUMBERS = {0, 1, 2, 100}
@@ -214,11 +216,12 @@ def param_calls(rel: str, text: str) -> list[tuple[int, str]]:
 def lint_text(rel: str, text: str, cls: str, lines: set[int] | None, pipe: dict, expl: dict,
               hints: dict, old_defs: set[str] = frozenset(), listed_run_all: bool = False,
               before: list[str] | tuple = (), moved: code_rules.Gone = code_rules.Gone(),
-              lists: code_rules.Lists | None = None) -> list[str]:
+              lists: code_rules.Lists | None = None, markup: bool = True) -> list[str]:
     """Findings, as `file:line: message`, for the given lines of one code file (all when lines is None).
     A function the file already defined before (old_defs) may be edited. listed_run_all: research.yml's
     run_all: names this file. before: the file's earlier texts, none for a new file; moved: the functions that left
-    other files in the change; lists: the code rules' lists for the project (None: the kit's)."""
+    other files in the change; lists: the code rules' lists for the project (None: the kit's); markup: whether the
+    rule on table LaTeX applies."""
     if cls in ("test", "archive"):
         return []
     package = rel.startswith("pkg/")
@@ -251,7 +254,7 @@ def lint_text(rel: str, text: str, cls: str, lines: set[int] | None, pipe: dict,
         out += [f"{rel}:{n}: defines {name}() in a pipeline script: the paper's code goes in the library, and the "
                 "script calls it" for n, name in top_level_definitions(rel, text)
                 if (lines is None or n in lines) and name not in ENTRY_POINTS and name not in old_defs]
-    return out + [f.show(rel) for f in code_rules.findings(src, lines, before, moved, lists)]
+    return out + [f.show(rel) for f in code_rules.findings(src, lines, before, moved, lists, markup)]
 
 
 def near_copies(texts: dict[str, str], new: dict[str, set[int] | None], old: dict[str, set[str]],
@@ -259,16 +262,18 @@ def near_copies(texts: dict[str, str], new: dict[str, set[int] | None], old: dic
     """Findings for the new library functions in `new` (lines None: every function in the file), each against
     its closest match among the library functions in `texts`. A function is new when its definition line is
     added and its file didn't define its name before (`old`), and it didn't just leave its place in the library
-    as it was in `before` (moved to another file, or renamed with no other edit). Of two new near copies, only
-    the later one is checked, so `# distinct:` goes on that one."""
+    as it was in `before` (moved to another file, or renamed with no other edit). The kit's two table files have
+    no new functions: a project's own writer may have functions close to theirs, and merging the two is no advice for
+    a kit file. Of two new near copies, only the later one is checked, so `# distinct:` goes on that one."""
     funcs = [b for rel, text in sorted(texts.items()) for b in near_copy.bodies(rel, text)]
     here = {(b.file, b.name) for b in funcs}
     gone = [b for rel, text in sorted((before or {}).items()) for b in near_copy.bodies(rel, text)
             if (b.file, b.name) not in here]
     gone_names, gone_tokens = {b.name for b in gone}, {tuple(b.tokens) for b in gone}
-    fresh = [b for b in funcs if b.file in new and (new[b.file] is None or b.line in new[b.file])
-             and b.name not in old.get(b.file, set()) and b.name not in gone_names
-             and tuple(b.tokens) not in gone_tokens]
+    kits = {rel for rel, text in texts.items() if kits_table_file(rel, text)}
+    fresh = [b for b in funcs if b.file in new and b.file not in kits
+             and (new[b.file] is None or b.line in new[b.file]) and b.name not in old.get(b.file, set())
+             and b.name not in gone_names and tuple(b.tokens) not in gone_tokens]
     order = {id(b): (b.file, b.line) for b in fresh}
     out = []
     for b in fresh:
@@ -593,6 +598,7 @@ def precommit(project: Path) -> list[str]:
     out = list(problems)
     staged = staged_lines(project)
     lists = code_rules.lists(cfg)
+    plain = plain_table_languages(project, cfg, library)
     moved = moved_functions(project, cfg, ["--cached"], "HEAD")
     fmt = Formatting(project, staged=True)
     for f, s in sorted(staged.items()):
@@ -607,7 +613,8 @@ def precommit(project: Path) -> list[str]:
             lines = set.intersection(*narrowed) if narrowed else lines
         if lines:
             out += lint_text(f, text if text is not None else _git_text(project, "show", f":{f}"), cls, lines, pipe,
-                             expl, hints, s.old, f in cfg.get("run_all", []), s.before, moved, lists)
+                             expl, hints, s.old, f in cfg.get("run_all", []), s.before, moved, lists,
+                             code_format.language(f) in plain)
     new = {f: s.lines for f, s in staged.items()
            if s.lines and in_scope(f, cfg) and classify(f, library) == "library"}
     if new:
@@ -757,10 +764,11 @@ def _leaving(project: Path, cfg: dict, library: list[str], params: dict[str, str
 
 
 
-def changed(project: Path, files: list[str], base: str | None = "HEAD") -> list[str]:
+def changed(project: Path, files: list[str], base: str | None = "HEAD", everywhere: bool = False) -> list[str]:
     """Findings on the lines of these files that changed since `base`, committed or not, and in the whole of a
     file that base lacks. base None checks the files whole. The parameter files' own problems are left to
-    the caller (kit_params.load), so that they are reported once."""
+    the caller (kit_params.load), so that they are reported once. everywhere: count table LaTeX in a project without
+    the kit's plain_tables file too, as the backlog does."""
     cfg = load_config(project)
     library = library_folders(project, cfg)
     pipe, expl, _ = kit_params.load(project)
@@ -773,6 +781,7 @@ def changed(project: Path, files: list[str], base: str | None = "HEAD") -> list[
             raise KitError(f"--base {base} is not a commit or tree in {project}")
         base = None                                   # no commit yet: everything is new
     lists = code_rules.lists(cfg)
+    plain = set(code_format.TOOLS) if everywhere else plain_table_languages(project, cfg, library)
     moved = moved_functions(project, cfg, [base], base) if base is not None else code_rules.Gone()
     fmt = Formatting(project, staged=False)
     for f in files:
@@ -797,7 +806,7 @@ def changed(project: Path, files: list[str], base: str | None = "HEAD") -> list[
             out += found
             lines = set.intersection(*narrowed) if narrowed else lines
         out += lint_text(rel, text, cls, lines, pipe, expl, hints, old, rel in cfg.get("run_all", []), before, moved,
-                         lists)
+                         lists, code_format.language(rel) in plain)
         if cls == "library" and lines != set():
             new[rel], olds[rel] = lines, old
     if new:
@@ -894,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
             for note in kit_params.foreign(project):
                 print(f"note: {note}", file=sys.stderr)
         if a.all:
-            print("\n".join(changed(project, a.all, base=None)) or "code gate: nothing found")
+            print("\n".join(changed(project, a.all, base=None, everywhere=True)) or "code gate: nothing found")
             return 0
         if a.precommit:
             found = precommit(project)
@@ -924,9 +933,9 @@ def main(argv: list[str] | None = None) -> int:
                        "repeated); if neither fits, stop and ask.")
         if any(code_rule(f) for f in found):
             remedy += (" For a code rule (comment history, commented-out code, version suffix, settings word, missing "
-                       "description, nesting), change the line as its finding says (/kit:code, \"Comments and "
-                       "names\"). A real exception ends the line with `# allowed: <reason>`, or `# literal: <reason>` "
-                       "for a settings word.")
+                       "description, nesting, table LaTeX), change the line as its finding says (/kit:code, "
+                       "\"Comments and names\"). A real exception ends the line with `# allowed: <reason>`, or "
+                       "`# literal: <reason>` for a settings word.")
         if any(NOT_FORMATTED in f for f in found):
             remedy += (" For a file that is not formatted, run kit format <file>, which lays it out by the project's "
                        "settings, then stage the file again.")

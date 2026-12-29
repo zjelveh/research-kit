@@ -21,7 +21,7 @@ rules:
     checked: commit
   - id: suffix
     name: version suffix
-    text: A new name has no version suffix (_v2, _new, _old, _tmp, _final, _fixed, _bak). A variant is an argument or a
+    text: A new name has no version suffix (_v2, _new, _old, _tmp, _final, _bak). A variant is an argument or a
       parameter, and git keeps the old version. A question such as is_new may stay.
     source: The kit's rule of one definition per concept (/kit:code).
     checked: commit
@@ -43,6 +43,13 @@ rules:
     text: No line is more than five levels deep. The inner part becomes a function of its own.
     source: Ye, Ran, Xu and Zhou (2026, arXiv 2605.13280), who find excessive complexity the most frequent readability
       problem in code written by language models.
+    checked: commit
+  - id: markup
+    name: table LaTeX
+    text: In a project with the kit's plain_tables file, new code contains no table LaTeX. A function builds a plain
+      table and its layout, and write_plain_table() writes the LaTeX.
+    source: Table functions in the kit's projects that picked, rounded and typeset the numbers in one place, so that a
+      wrong number could be found only by reading the LaTeX.
     checked: commit
   - id: describes
     name: what a description says
@@ -89,4 +96,4 @@ settings_words: ["day", "week", "month", "quarter", "year"]
 # anchor after them (2W, W-SUN, Q-DEC).
 frequency_codes: ["D", "W", "M", "MS", "ME", "Q", "QS", "QE", "Y", "YS", "YE", "A", "AS"]
 # The endings a new name may not have, in any case; in R a dot works like the underscore.
-version_suffixes: ["_v<number>", "_new", "_old", "_tmp", "_final", "_fixed", "_bak"]
+version_suffixes: ["_v<number>", "_new", "_old", "_tmp", "_final", "_bak"]

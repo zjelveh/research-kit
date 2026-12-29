@@ -24,8 +24,10 @@ import fnmatch
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 from collections import defaultdict
@@ -119,6 +121,9 @@ class Ctx:
     excluded: set                 # release_exclude: tracked files it matches
     baselines: set
     paper: Path | None
+    numbers: dict                 # the tables' plain numbers in HEAD (plain_numbers): file -> a pipeline file writes it
+    remade: set                   # those at the path where a pipeline file writes them now
+    in_the_way: set               # HEAD's other CSVs at such a path, where write_plain_table() stops
     raw: dict = field(default_factory=dict)
 
     def lines(self, rel: str) -> list[str]:
@@ -225,6 +230,9 @@ def left_out(rel: str, ctx: Ctx) -> str | None:
         return f"{rel}, replaced by the package's README"
     if rel in ctx.excluded:
         return "release_exclude:"
+    if rel in ctx.numbers:
+        return (f"{PurePosixPath(rel).parent}/, the tables' plain numbers" if ctx.numbers[rel] else
+                "plain numbers no pipeline file writes")
     return None
 
 
@@ -238,6 +246,53 @@ def release_excluded(project: Path, globs: list[str]) -> set[str]:
                              "-z"))                           # HEAD's files too, though the index dropped them
     finally:
         os.unlink(fh.name)
+
+
+def plain_numbers(project: Path, params: dict[str, str], g: pipeline.Graph, run: list[str], head: set[str],
+                  frozen_paths: list[str], paper: Path) -> tuple[dict[str, bool], set[str], set[str]]:
+    """HEAD's files with a table's plain numbers (plain tables spec section 4), each with whether a pipeline file writes
+    it; those at the path where a pipeline file writes them now; and the other CSVs at such a path. A CSV has plain
+    numbers when it has the line of a plain table's columns, in any folder, since a script can override the setting.
+    A pipeline file writes one with the name of a table it writes. One no pipeline file writes is named in a note.
+    Every other CSV is an ordinary file, as is a frozen one."""
+    csvs = {f for f in head if f.endswith(".csv")} - set(frozen_paths)
+    if pipeline.NUMBERS_FOLDER not in params or not csvs:      # a project without the kit's plain_tables file
+        return {}, set(), set()
+    root = str(project.resolve())
+    line = f"^{','.join(pipeline.NUMBERS_COLUMNS)}$"
+    proc = subprocess.run(["git", "-C", str(project), "grep", "-l", "-z", "-e", line, "HEAD", "--", "*.csv"],
+                          capture_output=True)
+    if proc.returncode > 1:                             # 1: no file has the line
+        raise KitError(f"git grep failed in {project}: {proc.stderr.decode('utf-8', 'replace').strip()}")
+    found = {os.fsdecode(x).removeprefix("HEAD:") for x in proc.stdout.split(b"\0")} & csvs
+    callers = {f for f, _ in pipeline.table_callers(g, run)}
+    sure = {n for f in callers for n in g.uses[f].sure}
+    now = {f for f in found if f in sure or any(fnmatch.fnmatchcase(f, n) for n in sure if "*" in n)}
+    unknown = defaultdict(set)         # a script that writes a table whose path the text doesn't give -> its folder
+    for f in callers:
+        if "" in g.uses[f].tables and len(g.uses[f].folders) == 1:
+            unknown[PurePosixPath(f).name] |= set(g.uses[f].folders)
+    if unknown and found - now:        # the table's file names the script
+        tables = [(project / f, f) for f in head if f.endswith(".tex")]
+        tables += [(t, t.relative_to(paper).as_posix()) for t in paper.rglob("*.tex")]
+        for t, rel in tables:
+            if not ARCHIVE_DIRS & set(rel.lower().split("/")):
+                now |= {pipeline.numbers_file(t.name, x, root) for x in unknown.get(table_script(t), ())} & found
+    made = set(now)
+    if params[pipeline.NUMBERS_FOLDER]:
+        names = {PurePosixPath(t).stem for f in callers for t in g.uses[f].tables if t}
+        made |= {f for f in found if PurePosixPath(f).stem in names}
+    return {f: f in made for f in sorted(found)}, now, (csvs - found) & sure
+
+
+def table_script(table: Path) -> str | None:
+    """The script a table file's first line names."""
+    try:
+        with open(table, encoding="utf-8", errors="replace") as fh:
+            m = WRITER_HEADER.match(fh.readline())
+    except OSError:
+        return None
+    return m.group(1).strip() if m else None
 
 
 def context(project: Path) -> Ctx:
@@ -255,11 +310,13 @@ def context(project: Path) -> Ctx:
     g = pipeline.graph(texts, starts or [], library, params, numbers, str(project.resolve()))
     run = sorted(f for f in g.run if g.cls.get(f) not in ("test", "archive"))
     paper = project / cfg["paper_dir"]
+    frozen_paths = [e["path"] for e in frozen.load(project)]
     return Ctx(project, cfg, library, head, texts, params, pipe, starts, g, run,
-               [e["path"] for e in frozen.load(project)], inputs.load(project)[0], cfg.get("release_ok", {}),
+               frozen_paths, inputs.load(project)[0], cfg.get("release_ok", {}),
                release_excluded(project, cfg.get("release_exclude", [])),
                {v["baseline"] for v in cfg.get("lint", {}).values() if isinstance(v, dict) and "baseline" in v},
-               paper if (paper / ".git").exists() else None)
+               paper if (paper / ".git").exists() else None,
+               *plain_numbers(project, params, g, run, head, frozen_paths, paper))
 
 
 # --- 1 and 3: the tree and the results ---------------------------------------------------------------------------
@@ -282,7 +339,14 @@ def results(ctx: Ctx, out: Audit) -> None:
             out.lines[RESULTS].append(f"{f}{where}: in the paper, but outside the project and the paper clone, so "
                                       "the package can't hold it: move it into the paper")
             continue
-        if by and f.suffix == ".tex" and not x.kept:
+        if f.name == pipeline.COMMANDS_FILE and not x.commands and (
+                over := pipeline.commands_writers(ctx.g, by, rel)):
+            out.lines[RESULTS].append(f"{rel}{where}: not the kit's file, so {pipeline.TABLE_CALL}() ({over[0][0]}:"
+                                      f"{over[0][1]}), which writes its own file of that name there, stops: rename "
+                                      "this file, take \\tabnotes and \\starlegend out of it, and load both in the "
+                                      "manuscript")
+            continue
+        if by and f.suffix == ".tex" and not x.kept and not x.commands:
             try:
                 body = f.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -303,7 +367,7 @@ def results(ctx: Ctx, out: Audit) -> None:
             out.included[rel] = doc.included_at.get(f, [])
             continue
         prose = ""
-        if f.suffix == ".tex":
+        if f.suffix == ".tex" and not x.commands:
             try:
                 prose = "" if TABLE_TEX.search(f.read_text(encoding="utf-8", errors="replace")) else (
                     "; or, if it is part of the text, add it to lint.paper.globs in .claude/research.yml so the kit "
@@ -591,7 +655,8 @@ def data(ctx: Ctx, out: Audit, said: set) -> None:
         if secrets(rows[n - 1] if 0 < n <= len(rows) else v) or secrets(f'{p} = "{v}"'):
             continue                                    # a credential: Leaks names it, by place only
         out.lines[DATA].append(f"{params_rel}:{n}: {p} = {v} is on this machine only: "
-                               + path_fix(v, "in its comment line", p, ctx))
+                               + ("name a folder inside the project, or '' to write no plain numbers"
+                                  if p == pipeline.NUMBERS_FOLDER else path_fix(v, "in its comment line", p, ctx)))
         said.add((params_rel, n))
     out.lines[DATA] += inputs.maker_problems(   # a declared input's maker (input makers spec): no line is cleared
         ctx.project, ctx.cfg, ctx.library, ctx.texts, ctx.inputs, ctx.params,
@@ -625,10 +690,46 @@ def contents(ctx: Ctx, out: Audit) -> None:
         if not at:
             continue
         rel = pipeline.resolve(ctx.project, at[0][0], name)
+        if rel in ctx.numbers:
+            continue                                    # below
         if rel in ctx.head and rel not in seen and (rule := left_out(rel, ctx)) and not ok_file(ctx, rel, name):
             seen.add(rel)
             out.lines[CONTENTS].append(f"{rel}: read by {at[0][0]}:{at[0][1]}, but the package leaves it out "
                                        f"({rule}): move it, or change release_exclude:")
+    for rel, (gap, f, n) in numbers_read(ctx).items():
+        may, delete = ("may be ", "delete it if the script doesn't read it; otherwise ") if gap else ("", "")
+        out.lines[CONTENTS].append(f"{rel}: {may}read by {f}:{n}, but the package leaves it out "
+                                   f"({left_out(rel, ctx)}): {delete}read the table's results instead, or the plain "
+                                   "numbers where a pipeline file writes them")
+    for rel in sorted(ctx.in_the_way):
+        out.lines[CONTENTS].append(f"{rel}: not a table's plain numbers, so {pipeline.TABLE_CALL}(), which writes them "
+                                   f"there, stops: rename this file, or change {pipeline.NUMBERS_FOLDER} in "
+                                   f"{kit_params.PIPELINE}")
+
+
+def numbers_read(ctx: Ctx) -> dict[str, tuple[bool, str, int]]:
+    """The plain numbers a pipeline file reads that no pipeline file writes at their path now -> the first read, as
+    (by a path with a gap in their folder, such as a loop's; file; line). A read is by name or through a parameter."""
+    left = [f for f in ctx.numbers if f not in ctx.remade and not ok_file(ctx, f)]
+    if not left:
+        return {}
+    reads = [(name, f, n) for name, at in pipeline.readers_of(ctx.g).items() if name not in ctx.ok for f, n in at]
+    for f in ctx.run:                                  # a name that is all gap ({name}.csv) is no data name
+        reads += [(name, f, n) for n, c in ctx.g.stmts.get(f, ()) if pipeline.READ.search(c)
+                  for s in pipeline.literals(c) if (name := pipeline.TEMPLATE.sub("*", s)).endswith("/*.csv")]
+    reads += [(name, *at) for name, at in pipeline_reads(ctx).items() if name in left]
+    found = defaultdict(list)
+    for name, f, n in reads:
+        if ctx.cleared(f, n):
+            continue
+        rel = pipeline.resolve(ctx.project, f, name)
+        folder = posixpath.dirname(rel)
+        for x in left:
+            if x == rel:
+                found[x].append((False, f, n))
+            elif "*" in rel and "*" not in folder and folder == posixpath.dirname(x) and fnmatch.fnmatchcase(x, rel):
+                found[x].append((True, f, n))
+    return {x: min(found[x]) for x in sorted(found)}
 
 
 def ok_file(ctx: Ctx, rel: str, name: str | None = None) -> bool:
@@ -936,6 +1037,10 @@ def notes(ctx: Ctx, out: Audit) -> None:
         items = [f"{t} ({k} files)" if t.endswith("/") else t for t, k in sorted(unused.items())]
         out.notes.append(f"kept, but no pipeline file runs or reads them (add working material to "
                          f"release_exclude:): {shown(items)}")
+    read = numbers_read(ctx)
+    if unmade := [f for f, made in ctx.numbers.items() if not made and f not in read]:
+        out.notes.append(f"plain numbers no pipeline file writes with {pipeline.TABLE_CALL}(), left out of the package: "
+                         f"{shown(unmade)}: delete the file, or have the run-all run the script that writes the table")
     made = made_tracked(ctx)
     if made:
         out.notes.append(f"{len(made)} tracked file{'s' if len(made) > 1 else ''} the pipeline makes, which the "
@@ -948,6 +1053,9 @@ def unused_files(ctx: Ctx) -> list[str]:
     used = set(ctx.g.run) | kit_files_used(ctx)
     for name, at in pipeline.readers_of(ctx.g).items():
         used.add(pipeline.resolve(ctx.project, at[0][0], name))
+    for f in ctx.run:                       # a .tex file given to a library function that writes a table may be read
+        u = ctx.g.uses.get(f, pipeline.Uses())
+        used |= {pipeline.resolve(ctx.project, f, name) for name in u.tables if name and name not in u.writes}
     for v in ctx.params.values():
         used.add(v.removeprefix("./"))
     lib = tuple(x.rstrip("/") + "/" for x in ctx.library)
@@ -988,8 +1096,8 @@ def pipeline_reads(ctx: Ctx) -> dict[str, tuple[str, int]]:
 
 def made_tracked(ctx: Ctx) -> list[str]:
     """The tracked data files the pipeline writes (strict writes only), which the rerun deletes first."""
-    strict = {m for f in ctx.run if f in ctx.g.uses for m in ctx.g.uses[f].writes}
-    return sorted(f for f in ctx.head if pipeline.DATA.search(f) and not left_out(f, ctx)
+    strict = {m for f in ctx.run if f in ctx.g.uses for m in ctx.g.uses[f].writes if m not in ctx.g.uses[f].sure}
+    return sorted(f for f in ctx.head if pipeline.DATA.search(f) and not left_out(f, ctx)      # plain numbers are left out
                   and any(pipeline.same(m, f) for m in strict))
 
 

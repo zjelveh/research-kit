@@ -9,6 +9,12 @@ the root that inputs numbers.tex and the most tables. --main names it (a path in
 one file. The engine is the manuscript's % !TEX program line, else the clone's latexmkrc, else lualatex for a
 preamble with \\directlua or luacode and xelatex for one that loads fontspec, else pdflatex.
 
+A path may be a draft float in a scratch folder: its caption, the \\input of its table (as the manuscript writes it) and
+its notes. When the preamble defines neither \\tabnotes nor \\starlegend, the wrapper has the text of the
+table_commands.tex that write_plain_table() writes beside a table, and a warning says that the manuscript doesn't load
+the file. The file is the one beside a table the draft inputs, else beside the draft itself, else in the paper's tables
+folder.
+
 The wrapper in DIR holds the manuscript's preamble with endfloat disabled, an empty page style and the table. It
 compiles without shell escape from the manuscript's folder, with that folder and the clone's root on TEXINPUTS,
 and each page becomes DIR/<table>-<page>.png; it warns when there is more than one page or the table is taller than
@@ -30,7 +36,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lint_numbers  # noqa: E402
 import lint_tables  # noqa: E402
-from check_bib import INPUT_RE  # noqa: E402
+import pipeline  # noqa: E402
+from check_bib import DEF_RE, INPUT_RE  # noqa: E402
 from kitlib import KitError, find_project, load_config, paper_folders  # noqa: E402
 
 ENGINES = ("pdflatex", "xelatex", "lualatex")
@@ -48,6 +55,11 @@ DPI = "150"                          # literal: image resolution for looking at 
 TIMEOUT = 300                        # literal: seconds one compile may take
 RERUN = re.compile(r"Rerun to get|Table widths have changed|Rerun LaTeX")
 UNSAFE = re.compile(r"[%#{}\\~^$&]")
+COMMANDS = re.compile(r"\\(?:tabnotes|starlegend)(?![A-Za-z])")     # what table_commands.tex defines
+INPUT_COMMANDS = re.compile(r"\\(?:input|include)\b[^\n]*\btable_commands\b")   # a manuscript that loads the file
+LOADED = "kit render: table commands defined"                      # the log's line when the wrapper defines them
+MISSING = "kit render: not defined: "                              # its line for a command the preamble doesn't define
+UNDEFINED = re.compile(r"^! Undefined control sequence\.\n.*(\\[A-Za-z]+)[ \t]*$", re.M)
 TOO_TALL = re.compile(r"Float too large for page by ([\d.]+pt)")
 
 
@@ -180,6 +192,33 @@ def first_error(log: Path) -> str:
     return "no error line in the log"
 
 
+def inputs_of(table: Path, preamble: str, here: Path, paper: Path) -> list[Path]:
+    """The files a table's file inputs, found as LaTeX finds them (from the manuscript's folder, then the clone's root),
+    with a path macro of the preamble (\\papertables in a talk) written out."""
+    macros = dict(DEF_RE.findall(preamble_files(preamble, here, paper)))
+    plain, out = lint_tables.without_comments(table.read_text(encoding="utf-8", errors="replace")), []
+    for m in INPUT_RE.finditer(plain):
+        name = re.sub(r"\\([A-Za-z]+)", lambda d: macros.get(d.group(1), d.group(0)), m.group(1) or m.group(2)).strip()
+        out += [f for d in (here, paper) for f in (d / f"{name}.tex", d / name) if f.is_file()][:1]
+    return out
+
+
+def undefined_command(log: Path, ms: Path, table: Path, load: str) -> str | None:
+    """What to do when the compile stopped at \\tabnotes or \\starlegend; None when it stopped elsewhere. load: the
+    \\input name of the commands file, from the manuscript."""
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    m = UNDEFINED.search(text)
+    if not m or not COMMANDS.fullmatch(missing := m.group(1)):
+        return None
+    other = "\\starlegend" if missing == "\\tabnotes" else "\\tabnotes"
+    if MISSING + other[1:] not in text:
+        return (f"{ms.name} defines {other} but not {missing}, which {table.name} uses: write {missing} beside "
+                f"{other}, or take {other} out and have the preamble \\input{{{load}}}, which defines both")
+    return (f"{ms.name} doesn't define {missing}, which {table.name} uses, and no {pipeline.COMMANDS_FILE} that "
+            f"{pipeline.TABLE_CALL}() wrote, which defines it, is beside the table or in the tables folder: run the "
+            f"script that writes the table, or define {missing} in the preamble")
+
+
 def render(project: Path, out: Path, name: str, main: str | None = None, engine: str = "auto") \
         -> tuple[list[Path], list[str]]:
     """The page images, and warnings about what they may not show."""
@@ -201,6 +240,25 @@ def render(project: Path, out: Path, name: str, main: str | None = None, engine:
     if body is None:
         raise KitError(f"{ms}: no \\begin{{document}}")
     preamble = text[:body[0]]
+    loads = INPUT_COMMANDS.search(lint_tables.without_comments(text))
+    folder = paper_folders(project, cfg, paper)[-1]
+    inputs = inputs_of(table, preamble, ms.parent, paper)
+    beside = [*(f.parent for f in inputs), table.parent, folder]
+    commands = next((d / pipeline.COMMANDS_FILE for d in beside
+                     if pipeline.is_commands_file(d / pipeline.COMMANDS_FILE)), None)
+    # after \\begin{document}, where what the preamble leaves for it is defined too
+    load = ""
+    uses = any(COMMANDS.search(lint_tables.without_comments(f.read_text(encoding="utf-8", errors="replace")))
+               for f in (table, *inputs))
+    if uses:
+        load = "".join(f"\\ifdefined\\{c}\\else\\typeout{{{MISSING}{c}}}\\fi\n" for c in ("tabnotes", "starlegend"))
+    if commands is not None:
+        load += ("\\ifdefined\\tabnotes\\else\\ifdefined\\starlegend\\else\\typeout{" + LOADED + "}\n"
+                 + commands.read_text(encoding="utf-8").rstrip("\n") + "\n\\fi\\fi\n")
+    # the name the manuscript inputs it by: a draft outside the clone gets its file in the tables folder
+    at = commands.resolve() if commands is not None and inside(commands.resolve(), paper) else \
+        folder / pipeline.COMMANDS_FILE
+    load_name = Path(os.path.relpath(at, ms.parent)).with_suffix("").as_posix()
     program = engine_of(engine, text, preamble, paper, ms.parent)
     if shutil.which(program) is None:
         raise KitError(f"no {program} on PATH")
@@ -212,8 +270,8 @@ def render(project: Path, out: Path, name: str, main: str | None = None, engine:
     path = table.as_posix()
     (out / f"{job}.tex").write_text(
         "\\PassOptionsToPackage{disable}{endfloat}\n" + preamble.rstrip("\n") + "\n\\begin{document}\n"
-        "\\pagestyle{empty}\n\\input{" + (f'"{path}"' if " " in path else path) + "}\n\\end{document}\n",
-        encoding="utf-8")
+        "\\pagestyle{empty}\n" + load + "\\input{" + (f'"{path}"' if " " in path else path)
+        + "}\n\\end{document}\n", encoding="utf-8")
     old = os.environ.get("TEXINPUTS", "").strip(os.pathsep)
     env = dict(os.environ, TEXINPUTS=os.pathsep.join([str(ms.parent), str(paper), *([old] if old else []), ""]),
                MISSFONT_LOG=str(out / "missfont.log"))   # kpathsea writes it in the current folder otherwise
@@ -228,9 +286,10 @@ def render(project: Path, out: Path, name: str, main: str | None = None, engine:
             raise KitError(f"{program} ran past {TIMEOUT} seconds (log: {log})") from None
         pdf = out / f"{job}.pdf"
         if done.returncode != 0 or not pdf.is_file():
-            hint = "; if the paper compiles with another engine (Overleaf's setting), pass --engine" \
-                if engine == "auto" else ""
-            raise KitError(f"{program} failed: {first_error(log)} (log: {log}){hint}")
+            hint = undefined_command(log, ms, table, load_name)
+            if hint is None and engine == "auto":
+                hint = "if the paper compiles with another engine (Overleaf's setting), pass --engine"
+            raise KitError(f"{program} failed: {first_error(log)} (log: {log})" + (f"; {hint}" if hint else ""))
         if not (log.is_file() and RERUN.search(log.read_text(encoding="utf-8", errors="replace"))):
             break
     if shutil.which("pdfcrop"):
@@ -250,6 +309,10 @@ def render(project: Path, out: Path, name: str, main: str | None = None, engine:
     text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
     warnings += [f"the table is taller than the page by {m.group(1)}: the image cuts it off (a smaller font, a "
                  "landscape page, or a split)" for m in TOO_TALL.finditer(text)]
+    if LOADED in text and uses and not loads:
+        warnings.append(f"{ms.name} doesn't load {pipeline.COMMANDS_FILE}, which defines \\tabnotes and "
+                        f"\\starlegend: this image has them, but {ms.name} won't compile with this table until its "
+                        f"preamble has \\input{{{load_name}}}")
     return images, warnings
 
 

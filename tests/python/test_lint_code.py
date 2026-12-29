@@ -526,6 +526,35 @@ def test_the_backlog_counts_each_function_with_an_earlier_copy(project, capsys):
     assert "near copy 2," in capsys.readouterr().out.splitlines()[0]              # 3 alike: 2 findings
 
 
+KIT_R = "# The paper's tables as plain data, written by research-kit.\n"
+
+
+@pytest.mark.parametrize("name", ["plain_tables.R", "tex_tables.R"])
+def test_the_kits_table_files_may_copy_a_library_function(project, capsys, name):
+    """Adding the kit's file beside a project's own writer isn't refused; a new project function that copies one of
+    the kit's is."""
+    stage(project, "analysis/R/lib.R", "load <- function() 1\n" + POOL_R)
+    git(project, "commit", "-q", "-m", "pool")
+    stage(project, f"analysis/R/{name}", KIT_R + POOL_COPY_R)
+    assert gate(project, capsys) == (0, "")
+    assert lint_code.main(["--project", str(project), "--files", f"analysis/R/{name}"]) == 0
+    capsys.readouterr()
+    stage(project, f"analysis/R/{name}", POOL_COPY_R)                      # the project's own file of that name
+    code, out = gate(project, capsys)
+    assert code == 1 and f"analysis/R/{name}:2: pool_strict() is a near copy of pool()" in out
+
+
+def test_a_new_function_that_copies_one_of_the_kits_table_files_is_blocked(project, capsys):
+    stage(project, "analysis/R/tables/plain_tables.R", KIT_R + POOL_COPY_R)
+    stage(project, "analysis/R/a_pool.R", POOL_R)                           # in the same commit
+    code, out = gate(project, capsys)
+    assert code == 1 and "analysis/R/a_pool.R:2: pool() is a near copy of pool_strict() " \
+        "(analysis/R/tables/plain_tables.R:3), 100% alike" in out
+    git(project, "commit", "-q", "--no-verify", "-m", "both")
+    assert lint_code.main(["--project", str(project), "--all"]) == 0
+    assert "near copy 1)" in capsys.readouterr().out.splitlines()[0]        # once, at the project's function
+
+
 def test_a_finding_that_names_a_file_that_is_not_utf8_is_shown(project, capsys):
     import os
     odd = os.fsdecode(b"analysis/R/r\xe9g.R")
@@ -898,3 +927,158 @@ def test_the_projects_settings_words_count(tmp_path, capsys):
     assert code == 1 and out.splitlines() == [
         "analysis/run.R:2: settings word: 'semester' sets a unit of time: put it in the parameter file and read it "
         "with param()"]
+
+
+# -- rule 7, table LaTeX, and its switch: the kit's plain_tables file in the library -----------------------------------
+
+KIT_PY = "# The paper's tables as plain data, written by research-kit.\n"
+TOP_R = '# Draws the towns.\ntop <- "\\\\toprule"\n'
+TOP_PY = '# Draws the towns.\ntop = "\\\\toprule"\n'
+MARKUP = ("table LaTeX: \\toprule in a string: build a plain table and its layout, and let write_plain_table() write the "
+          "LaTeX (/kit:tables)")
+
+
+def files_mode(p, capsys, *files):
+    code = lint_code.main(["--project", str(p), "--files", *files])
+    return code, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("on,rel,text,off,other", [
+    ("plain_tables.R", "analysis/draw.R", TOP_R, "analysis/draw.py", TOP_PY),
+    ("plain_tables.py", "analysis/draw.py", TOP_PY, "analysis/draw.R", TOP_R)])
+def test_table_latex_is_refused_in_the_languages_with_the_kits_file(project, capsys, on, rel, text, off, other):
+    stage(project, rel, text)
+    stage(project, off, other)
+    assert gate(project, capsys) == (0, "")
+    assert files_mode(project, capsys, rel, off) == (0, "code gate: nothing found\n")
+    write(project / "analysis" / "R" / "tables" / on, KIT_PY)                 # on disk, below a library folder
+    code, out = gate(project, capsys)
+    assert code == 1 and out == f"{rel}:2: {MARKUP}\n"
+    assert files_mode(project, capsys, rel, off) == (1, f"{rel}:2: {MARKUP}\n")
+
+
+@pytest.mark.parametrize("rel,text", [
+    ("analysis/plain_tables.R", KIT_R), ("analysis/R/tests/plain_tables.R", KIT_R),
+    ("analysis/R/_archive/plain_tables.R", KIT_R), ("analysis/R/tex_tables.R", KIT_R),
+    ("analysis/R/plain_tables.R", "# The project's own tables.\n")])
+def test_a_plain_tables_file_outside_the_library_or_not_the_kits_leaves_the_rule_off(project, capsys, rel, text):
+    write(project / rel, text)
+    stage(project, "analysis/draw.R", TOP_R)
+    assert gate(project, capsys) == (0, "")
+
+
+def test_the_library_may_name_the_file_itself(project, capsys):
+    write(project / "analysis" / "plain_tables.R", KIT_R)
+    cfg = project / ".claude" / "research.yml"
+    cfg.write_text(cfg.read_text().replace("library: [analysis/R]", "library: [analysis/R, analysis/plain_tables.R]"))
+    stage(project, "analysis/draw.R", TOP_R)
+    assert gate(project, capsys)[0] == 1
+
+
+def test_the_remedy_names_the_rule_and_the_kits_own_files_pass(project, capsys):
+    stage(project, "analysis/R/plain_tables.R", KIT_R + 'RULE <- "\\\\toprule"\n')
+    stage(project, "analysis/R/tex_tables.R", KIT_R + 'RULE <- "\\\\midrule"\n')
+    assert gate(project, capsys) == (0, "")
+    stage(project, "analysis/draw.R", TOP_R)
+    assert lint_code.main(["--project", str(project), "--precommit"]) == 1
+    out, err = capsys.readouterr()
+    assert out == f"analysis/draw.R:2: {MARKUP}\n"
+    assert "missing description, nesting, table LaTeX)" in err and "`# allowed: <reason>`" in err
+    assert lint_code.main(["--project", str(project), "--files", "analysis/draw.R"]) == 1
+    assert "`# allowed: <reason>`" in capsys.readouterr().err
+
+
+def test_the_backlog_counts_table_latex_in_every_project(project, capsys):
+    stage(project, "analysis/draw.R", TOP_R)
+    stage(project, "analysis/draw.py", TOP_PY)
+    git(project, "commit", "-q", "-m", "tables, before the rule")
+    assert lint_code.main(["--project", str(project), "--all"]) == 0
+    assert "table LaTeX 2" in capsys.readouterr().out.splitlines()[0]
+    assert lint_code.main(["--project", str(project), "--all", "analysis/draw.R", "analysis/draw.py"]) == 0
+    assert capsys.readouterr().out == f"analysis/draw.R:2: {MARKUP}\nanalysis/draw.py:2: {MARKUP}\n"
+    assert lint_code.main(["--project", str(project), "--files", "analysis/draw.R", "--base", "none"]) == 0
+
+
+def test_tests_and_archived_files_may_have_table_latex(project, capsys):
+    stage(project, "analysis/R/plain_tables.R", KIT_R)
+    stage(project, "tests/test_draw.R", TOP_R)
+    stage(project, "analysis/draw_archive/_archive/draw.R", TOP_R)
+    write(project / "analysis" / "draw_archive" / "_archive" / ".renvignore", "*\n")
+    git(project, "add", "-A")
+    assert gate(project, capsys) == (0, "")
+
+
+DRAW_R = '# Draws the towns.\ndraw <- function(rows) {\n  top <- "\\\\toprule"\n  c(top, rows)\n}\n'
+DRAW_PY = '# Draws the towns.\n\n\ndef draw(rows):\n    top = "\\\\toprule"\n    return [top, *rows]\n'
+MORE = {".R": ("  c(top, rows)", '  end <- "\\\\bottomrule"\n  c(top, rows, end)'),
+        ".py": ("    return [top, *rows]", '    end = "\\\\bottomrule"\n    return [top, *rows, end]')}
+
+
+@pytest.fixture(params=[("draw", ".R", DRAW_R, "draw <-", "draw_towns <-"),
+                        ("draw", ".py", DRAW_PY, "def draw(", "def draw_towns(")], ids=["r", "python"])
+def drawn(request, project):
+    """A project with the kit's file and an old library function with table LaTeX: (suffix, its text, the text with
+    more table LaTeX in it, a renaming)."""
+    _, suffix, text, old, new = request.param
+    write(project / "analysis" / "R" / f"plain_tables{suffix}", KIT_R)
+    write(project / "analysis" / "R" / f"draw{suffix}", text)
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "the towns")
+    return suffix, text, text.replace(*MORE[suffix]), (old, new)
+
+
+def test_an_old_table_function_may_be_edited_moved_and_renamed(project, capsys, drawn):
+    suffix, text, more, renaming = drawn
+    rel = f"analysis/R/draw{suffix}"
+    stage(project, rel, more)
+    assert gate(project, capsys) == (0, "")
+    assert files_mode(project, capsys, rel)[0] == 0
+    stage(project, rel, text.replace(*renaming))                              # renamed in its file
+    assert gate(project, capsys) == (0, "")
+    git(project, "rm", "-q", "-f", rel)
+    lead = "".join(f"# Line {i} of a long description, so that git sees a new file.\n" for i in range(9))
+    stage(project, f"analysis/R/towns{suffix}", lead + more)                    # moved to a new file, with more in it
+    assert gate(project, capsys) == (0, "")
+    assert files_mode(project, capsys, f"analysis/R/towns{suffix}")[0] == 0
+    stage(project, f"analysis/R/towns{suffix}", lead + text.replace(*renaming))  # moved and renamed
+    assert gate(project, capsys) == (0, "")
+
+
+def test_a_new_function_and_one_that_starts_writing_table_latex_are_refused(project, capsys, drawn):
+    suffix, text, more, renaming = drawn
+    rel = f"analysis/R/draw{suffix}"
+    count = {".R": ("# Counts the towns.\ncount <- function(rows) {\n  length(rows)\n}\n", "  length(rows)",
+                    '  c("\\\\hline", length(rows))'),
+             ".py": ("\n\n# Counts the towns.\ndef count(rows):\n    return len(rows)\n", "    return len(rows)",
+                     '    return ["\\\\hline", len(rows)]')}[suffix]
+    stage(project, rel, text + count[0].replace(*count[1:]))                    # a new function
+    code, out = gate(project, capsys)
+    assert code == 1 and out.count("table LaTeX") == 1 and "\\hline in a string" in out
+    stage(project, rel, text + count[0])
+    git(project, "commit", "-q", "-m", "count")
+    stage(project, rel, more + count[0].replace(*count[1:]))                    # an old one that had none
+    code, out = gate(project, capsys)
+    assert code == 1 and out.count("table LaTeX") == 1 and "\\hline in a string" in out
+    assert files_mode(project, capsys, rel) == (1, out)
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_in_a_merge_the_function_may_have_had_table_latex_in_either_parent(project, capsys, ours):
+    plain = DRAW_R.replace('"\\\\toprule"', '"the top"')
+    write(project / "analysis" / "R" / "plain_tables.R", KIT_R)
+    write(project / "analysis" / "R" / "draw.R", plain)
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "no table LaTeX yet")
+    git(project, "checkout", "-q", "-b", "other")
+    first, second = (DRAW_R, plain + "# The end of theirs.\n") if ours else (plain + "# The end of ours.\n", DRAW_R)
+    write(project / "analysis" / "R" / "draw.R", second)
+    git(project, "commit", "-q", "--no-verify", "-am", "theirs")
+    git(project, "checkout", "-q", "main")
+    write(project / "analysis" / "R" / "draw.R", first)
+    git(project, "commit", "-q", "--no-verify", "-am", "ours")
+    git(project, "merge", "-q", "--no-ff", "--no-commit", "-X", "ours", "other")
+    stage(project, "analysis/R/draw.R", DRAW_R.replace(*MORE[".R"]))            # a line new to both parents
+    assert gate(project, capsys) == (0, "")
+    stage(project, "analysis/R/draw.R", DRAW_R.replace("draw <-", "sketch <-").replace(*MORE[".R"]) + plain)
+    code, out = gate(project, capsys)
+    assert code == 1 and "\\bottomrule in a string" in out                      # another function, in neither parent

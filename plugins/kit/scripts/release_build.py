@@ -305,7 +305,8 @@ def part_software(ctx: release.Ctx, read) -> str:
 def tracked_data(ctx: release.Ctx) -> list[tuple[str, str]]:
     """(file, its first reader) for the tracked data files the pipeline reads (as the audit counts a read) and no
     code writes."""
-    written = [m for f in ctx.g.uses for m in ctx.g.uses[f].loose]
+    # a table's plain numbers are left out already; another file that a name of theirs matches is data
+    written = [m for u in ctx.g.uses.values() for m in u.loose if m not in u.numbers]
     out = []
     for rel, (f, n) in release.pipeline_reads(ctx).items():
         if rel in ctx.head and not release.left_out(rel, ctx) and rel not in release.KIT_DATA and \
@@ -436,6 +437,10 @@ def label_of(ctx: release.Ctx, a: release.Audit, rel: str) -> str:
 
 
 def writer_at(ctx: release.Ctx, writer: str, rel: str) -> str:
+    """The writer and the line where it names the result; for the commands file, which no script names, the line of its
+    first call to write_plain_table() for a table in that folder."""
+    if pipeline.is_commands_file(ctx.project / rel) and (at := pipeline.commands_writers(ctx.g, [writer], rel)):
+        return f"{writer}:{at[0][1]}"
     stem = re.escape(PurePosixPath(rel).stem)
     users = [n for n, v in ctx.params.items() if pipeline.same(v.removeprefix("./"), rel)]
     pats = [re.compile(r"[\"'](?:[^\"'\n]*/)?" + stem + r"(?:\.\w+)?[\"']")] + \
