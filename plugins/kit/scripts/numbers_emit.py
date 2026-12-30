@@ -1,4 +1,4 @@
-"""Emit a paper's numbers (research-kit languages spec §5.1; numbers without the kit spec §4).
+"""Emit a paper's numbers (research-kit).
 
 make_numbers.py loads this file by path and calls emit_numbers(entries) once. Under the kit's numbers_build.py
 (KIT_NUMBERS_OUT set), it hands the entries to the builder, which keeps the claims ledger. Run on its own, as the
@@ -174,7 +174,7 @@ def _default_mode() -> int:
 
 
 def _write_alone(rows: list[tuple[str, str, str]]) -> None:
-    """This script's block of numbers.tex, written without the kit (spec §4)."""
+    """This script's block of numbers.tex, written without the kit."""
     if _EMITTED:
         raise NumbersEmitError("emit_numbers was called twice in one run")
     _EMITTED.append(True)

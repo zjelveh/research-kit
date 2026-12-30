@@ -1,15 +1,16 @@
 # Replication
 
-This page covers how the kit audits a project for release, builds the replication package and reruns it from a clean copy. Back to the [front page](../README.md).
+This page covers how the kit audits a project for release, builds the replication package, has a second Claude read it, and reruns it from a clean copy. Back to the [front page](../README.md).
 
 ## `/kit:release`
 
-Use `/kit:release` before a submission, or to see how far a project is from a release. It lists what stands in the way of a replication package, one line each with its fix, and helps fix them with your approval. Then it builds the package and reruns it.
+Use `/kit:release` before a submission, or to see how far a project is from a release. It lists what stands in the way of a replication package, one line each with its fix, and helps fix them with your approval. Then it builds the package, has a second Claude read it, and reruns it.
 
 | Step | Command | What it does |
 |---|---|---|
 | [Audit](#the-audit) | `kit release.py audit` | Lists every reason the project can't be released yet |
 | [Build](#the-build) | `kit release.py build --out <dir>` | Writes the package to a new folder outside the project |
+| [Fresh reader](#the-fresh-reader) | `kit release.py read <package>` | A second Claude reads the package and lists what it can't follow |
 | [Check](#the-check) | `kit release.py check <package>` | Reruns the package from a clean copy and compares its tables and numbers with the paper's |
 
 ## The audit
@@ -23,6 +24,7 @@ Use `/kit:release` before a submission, or to see how far a project is from a re
 | The results | Each table and figure the manuscript includes that no pipeline script writes, and a `numbers.tex` that doesn't come from the standalone emitter |
 | The data | Files the pipeline reads that the package wouldn't hold (not tracked, made, frozen or declared), and paths that exist only on this machine |
 | The package's contents | Files the pipeline runs or reads that the package would leave out |
+| The comments | Decision numbers, plans and notes that a replicator can't look up, and dates and approvals |
 | The environment | R packages missing from `renv.lock` or from a source a replicator can't reach, and Python modules no lockfile records |
 | The parameter reader | An older copy of the kit's reader |
 | Leaks | Credentials (named by file and line, never by value), home folder paths and email addresses |
@@ -63,6 +65,7 @@ Rules for the build:
 
 - It refuses while the audit lists anything or `REPLICATION.md` has a section to fill.
 - `--draft` builds anyway and lists what to fix at the README's top, except for a credential.
+- It leaves out references in brackets in comments, such as `(D-125)`, and checks that the code is still the same. `<dir>.comments.txt`, beside the package, lists each changed comment before and after.
 - Before anything is written, every file is scanned for credentials, home folder paths and email addresses. The scan covers file names too, files inside `.gz` and `.zip` archives, and big text files in chunks.
 - What the scan can't read, such as binary files, is listed for you to check by hand.
 - A run-all that takes arguments names them in `run_all_args:` in `.claude/research.yml`.
@@ -75,6 +78,22 @@ The README comes from `REPLICATION.md` in the project, which you own and commit.
 |---|---|
 | Software, inputs, programs, instructions, outputs | The kit, from the project's files |
 | Overview, rights and licences, data citations, runtime and hardware | You |
+
+## The fresh reader
+
+`kit release.py read <package>` starts a second Claude that hasn't worked on the project. It gets the package's code, settings and README and the paper's LaTeX source, and no other file. It reads each script that the paper's results come from, and writes a report in `notes/reviews/` with:
+
+- one sentence on what each script does, for you to compare with what the script should do;
+- each place where it couldn't tell what the code does or why, with the file and line.
+
+| What it reports | Example |
+|---|---|
+| A choice with no reason | A cutoff of 30, and no comment on why 30 |
+| A term nobody explains | A sample called "core stores" in the code, which neither the code nor the paper defines |
+| A number that doesn't match the paper | A comment that says Table 3 about the paper's Table 4 |
+| The code and the paper disagree | Stores weighted by sales in the paper, and no weights in the code |
+
+The reader can be wrong, so Claude checks each place before it shows you the list. The reader doesn't see the data or run the code. It uses your Claude plan, and Claude asks you before it starts.
 
 ## The check
 

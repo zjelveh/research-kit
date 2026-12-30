@@ -231,12 +231,12 @@ def _blank(text: str, a: int, b: int) -> str:
     return text[:a] + re.sub(r"[^\n]", " ", text[a:b]) + text[b:]
 
 
-def without_skipped(plain: str) -> str:
-    """Comment-free text with what LaTeX never typesets blanked too: \\iffalse up to its \\fi (or \\else), and the
-    raw environments the number lint skips (verbatim, comment, lstlisting, ...)."""
+def without_skipped(plain: str, envs=lint_numbers.RAW_ENVS) -> str:
+    """Comment-free text with what LaTeX never typesets blanked too: \\iffalse up to its \\fi (or \\else), and these
+    environments, by default the raw ones the number lint skips (verbatim, comment, lstlisting, ...)."""
     out = plain
     for m in _BEGIN_END.finditer(plain):
-        if m.group(1) == "begin" and m.group(2) in lint_numbers.RAW_ENVS:
+        if m.group(1) == "begin" and m.group(2) in envs:
             e = re.compile(rf"\\end[ \t]*\{{{re.escape(m.group(2))}\}}").search(plain, m.end())
             out = _blank(out, m.start(), e.end() if e else len(plain))
     conditionals = lint_numbers.TEX_CONDITIONALS | lint_numbers._declared_conditionals(plain)

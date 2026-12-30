@@ -1,4 +1,4 @@
-# The project's parameters, written by research-kit (code spec section 2). Code never types a number, date or path.
+# The project's parameters, written by research-kit. Code never types a number, date or path.
 # After source() of this file, param("name") reads them from analysis/params.yml, the pipeline's, or from
 # analysis/explore/params.yml, for quick questions. The files are found from this file's own place, or else from the
 # project folder above the working folder, so a script may run from any folder. A missing analysis/params.yml is an

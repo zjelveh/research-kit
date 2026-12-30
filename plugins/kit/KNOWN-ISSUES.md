@@ -192,6 +192,8 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - **Deep nesting in R without braces.** The check counts braces.
 - **A replacement in a regular expression,** such as `gsub("ROWS", "\\\\midrule", text)`, where the backslashes are doubled.
 - **Table LaTeX put together from pieces,** such as `"\\" + "midrule"`, or a row whose `&` and `\\` are set in different statements.
+- **A note's file name without its folder,** such as `window-design.md`. The release audit lists it, since it knows which files the package leaves out.
+- **A section number without "plan" or "spec",** such as "§5.2", since it can be the paper's own section.
 
 ### Refused although legitimate (end the line with `# allowed: <reason>`, or reword it)
 
@@ -204,6 +206,8 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - **An old table function renamed and edited in one commit.** The table LaTeX rule reads it as new. Rename it in one commit and edit it in the next.
 - **A table function that a merge moves to another file,** when only the branch being merged has it.
 - **A dictionary of regular expressions** with `&` in one and `\\` in another, which reads as a table row.
+- **A plan that isn't the authors' own,** such as "treatment plan §2".
+- **A reference whose brackets open on one line and close on the next.** Put them on one line.
 
 ## Layout check (`code_format.py`)
 
@@ -317,6 +321,7 @@ The gate blocks a new library function that is 95% or more alike another library
 - **Environment:** R packages from `library()`, `require()` and `pkg::`; Python modules from top-level imports, judged third-party when they are neither in the standard library nor a name among the project's files; `uv.lock` is only checked for locking something besides the project.
 - **Some ways of calling `write_plain_table()` aren't seen:** through a library class's method, a lambda or `partial()` in the library, or a module loaded by its path. The audit then says that no pipeline file writes `table_commands.tex`, and a note says the same of the table's plain numbers. Call it through an ordinary library function, or clear the line with `release_ok:`.
 - **A script that writes tables to two numbers folders:** the audit can't tell which folder each table's numbers go to, so a script that reads one of those CSVs gets a line. When the path is right, clear it with `# release-ok:`.
+- **References are found in code, settings and text files up to 1 MB.** In a longer file they aren't.
 
 ## Release build (`release.py build`)
 
@@ -327,6 +332,17 @@ The gate blocks a new library function that is 95% or more alike another library
 - **The package is scanned before it is written:** the build reads every file it will write (from git, the working copy, or its own texts), scans it, and writes only when the scan has passed; a stop (`SIGTERM`, `SIGHUP`, Ctrl-C) removes the folder it was writing, and a folder an earlier build left (`.<out>.building-*`) is removed, and named, at the next build; a line a draft lists for a file outside the project (its absolute path) is printed as the audit has it, a home folder written `~/`.
 - **Run switches** (`release.json`) are the variables a run-all reads by name (`Sys.getenv`, `os.environ`, `$VAR` in a shell run-all other than its own); one read in a step, or through a variable name, isn't listed.
 - **A draft takes a result HEAD of the paper clone lacks from the working copy**, and says so; a release build refuses it first (the audit's tree line).
+- **Brackets are left out of R, Python and YAML files only.** In another file, such as a shell script, the audit lists the reference, and you take it out by hand.
+- **A comment can read badly without its brackets.** `<out>.comments.txt` has each changed comment before and after.
+
+## Fresh reader (`release.py read`)
+
+- **It can miss a term** that it thinks it understands, and it can be wrong about a place. Check each place against the code and the paper.
+- **Its sentence on a script doesn't show that it understood the script.** Compare the sentence with what the script should do.
+- **It sees no data and runs no code,** so it can't tell whether a comment about the data is true.
+- **People's names in comments** are left to the reader. The audit doesn't look for them.
+- **Hidden files** (`.Rprofile`, `.github/`) aren't given to it.
+- **A script with a space in its name** isn't read. The audit lists it as a file the paper doesn't use.
 
 ## Release check (`release.py check`)
 

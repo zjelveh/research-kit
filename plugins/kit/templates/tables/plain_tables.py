@@ -1,4 +1,4 @@
-"""The paper's tables as plain data, written by research-kit's plain tables file (plain tables spec); the project owns
+"""The paper's tables as plain data, written by research-kit's plain tables file; the project owns
 this file and may edit it. A library function returns a table's numbers with their layout, and a driver writes them:
 
     style = plain_table_style(param, param_path)      # the table_* settings in analysis/params.yml

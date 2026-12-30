@@ -729,3 +729,115 @@ def test_the_dataset_list_has_a_file_that_only_looks_like_a_loops_plain_numbers(
     assert build(p, tmp_path / "pkg") == 0, capsys.readouterr().out
     text = (tmp_path / "pkg" / "README.md").read_text()
     assert f"`{weights}`" in text and "table_main.csv" not in text
+
+
+# --- the comments (release reader spec 3.5) ---------------------------------------------------------------------------
+CITED = MAKE_FIG + "x = 1  # by month (D-012)\n\n\ndef f():\n    \"\"\"By county (docs/a.md, section 2).\"\"\"\n"
+CITED_PARAMS = PARAMS + "# The share (D-013)\nshare: 0.5\n"
+
+
+def test_the_package_leaves_brackets_of_references_out_and_the_project_keeps_them(tmp_path, capsys):
+    p = ready(tmp_path, code={"analysis/make_fig.py": CITED, "analysis/params.yml": CITED_PARAMS})
+    (p / "analysis" / "make_fig.py").chmod(0o755)
+    subprocess.run(["git", "-C", str(p), "commit", "-qam", "run it"], check=True)
+    out = tmp_path / "pkg"
+    assert build(p, out) == 0, capsys.readouterr().out
+    fig = (out / "analysis" / "make_fig.py")
+    assert fig.read_text() == CITED.replace(" (D-012)", "").replace(" (docs/a.md, section 2)", "")
+    assert fig.stat().st_mode & 0o100
+    assert (out / "analysis" / "params.yml").read_text() == CITED_PARAMS.replace(" (D-013)", "")
+    assert (p / "analysis" / "make_fig.py").read_text() == CITED
+    assert subprocess.run(["git", "-C", str(p), "status", "--porcelain"], capture_output=True, text=True).stdout == ""
+    text = capsys.readouterr().out
+    assert "references left out of 3 comment lines in 2 files" in text
+    assert (tmp_path / "pkg.comments.txt").read_text() == (
+        "analysis/make_fig.py:4\n  was: x = 1  # by month (D-012)\n  is:  x = 1  # by month\n\n"
+        'analysis/make_fig.py:8\n  was: """By county (docs/a.md, section 2)."""\n  is:  """By county."""\n\n'
+        "analysis/params.yml:9\n  was: # The share (D-013)\n  is:  # The share\n")
+
+
+def test_release_json_has_the_scripts_in_run_order_and_the_brackets_left_out(tmp_path, capsys):
+    p = ready(tmp_path, code={"analysis/make_fig.py": CITED, "analysis/old/unused.yml": "a: 1\n"})
+    out = tmp_path / "pkg"
+    assert build(p, out) == 0, capsys.readouterr().out
+    rec = json.loads((out / "release.json").read_text())
+    assert "analysis/params.yml" in rec["settings"] and "analysis/old/unused.yml" not in rec["settings"]
+    assert (out / "analysis" / "old" / "unused.yml").is_file()
+    assert rec["references_left_out"] == {"analysis/make_fig.py": 2}
+    assert rec["scripts"][:4] == ["analysis/run_all.py", "analysis/make_table.py", "analysis/make_fig.py",
+                                  "analysis/numbers/make_numbers.py"]
+    assert "analysis/params.py" in rec["scripts"] and len(set(rec["scripts"])) == len(rec["scripts"])
+
+
+def test_nothing_to_leave_out_writes_no_list(tmp_path, capsys):
+    p = ready(tmp_path)
+    assert build(p, tmp_path / "pkg") == 0, capsys.readouterr().out
+    assert not (tmp_path / "pkg.comments.txt").exists()
+    assert json.loads((tmp_path / "pkg" / "release.json").read_text())["references_left_out"] == {}
+
+
+def test_a_list_that_is_there_already_stops_the_build(tmp_path, capsys):
+    p = ready(tmp_path, code={"analysis/make_fig.py": CITED})
+    write(tmp_path / "pkg.comments.txt", "mine\n")
+    assert build(p, tmp_path / "pkg") == 2 and not (tmp_path / "pkg").exists()
+    assert "pkg.comments.txt exists" in "".join(capsys.readouterr())
+    assert (tmp_path / "pkg.comments.txt").read_text() == "mine\n"
+
+
+def test_a_reference_in_the_readmes_source_or_an_inputs_reason_stops_a_release(tmp_path, capsys):
+    p = ready(tmp_path / "a", readme=FILLED + "\nThe window follows D-012.\n")
+    assert build(p, tmp_path / "a" / "pkg") == 1
+    assert '"D-012": a replicator can\'t look it up' in capsys.readouterr().out
+    p = with_input(tmp_path / "b")
+    inputs_yml = next(f for f in p.rglob("inputs.yml"))
+    inputs_yml.write_text(inputs_yml.read_text().replace("every case", "every case, as D-013 has it"))
+    subprocess.run(["git", "-C", str(p), "commit", "-qam", "why"], check=True)
+    assert build(p, tmp_path / "b" / "pkg") == 1
+    assert '"D-013"' in capsys.readouterr().out
+
+
+def test_a_reference_in_the_source_of_a_number_stops_a_release_and_is_in_a_drafts_list(tmp_path, capsys):
+    numbers = NUMBERS.replace("src=analysis/s.csv", "src=analysis/s.csv (D-015)")
+    p = ready(tmp_path, paper={"generated/numbers.tex": numbers}, code={"analysis/make_fig.py": MAKE_FIG + "# As D-015\n"})
+    assert build(p, tmp_path / "pkg", "--draft") == 0, capsys.readouterr().out
+    head = (tmp_path / "pkg" / "README.md").read_text().split("\n\n")[0]
+    assert 'numbers_sources.md: "D-015"' in head and 'analysis/make_fig.py:4: "D-015"' in head
+    write(p / "analysis" / "make_fig.py", MAKE_FIG)
+    subprocess.run(["git", "-C", str(p), "commit", "-qam", "say it"], check=True)
+    assert build(p, tmp_path / "pkg2") == 1
+    assert 'numbers_sources.md: "D-015"' in capsys.readouterr().out
+
+
+def test_the_last_commits_own_lines_stop_a_release(tmp_path, capsys, monkeypatch):
+    """The audit reads the files on disk, and the build the last commit's."""
+    p = ready(tmp_path, code={"analysis/make_fig.py": MAKE_FIG + "# D-012 sets it\n"})
+    monkeypatch.setattr(release, "comments", lambda ctx, out: None)
+    assert build(p, tmp_path / "pkg") == 1 and not (tmp_path / "pkg").exists()
+    assert 'analysis/make_fig.py:4: "D-012"' in capsys.readouterr().out
+
+
+def test_the_kits_copies_other_folders_and_r_that_r_cannot_read_go_in_as_they_are(tmp_path, capsys):
+    cited = "# By month (D-012)\nx <- 1\n"
+    copy = (PLUGIN_ROOT / "templates/params/params.py").read_text() + "# By month (D-012)\n"
+    code = {"analysis/params.py": copy, "renv/activate.R": cited, ".github/a.R": cited, "analysis/b.R": "\ufeff" + cited,
+            "analysis/c.R": cited}
+    p = ready(tmp_path, code=code)
+    assert build(p, tmp_path / "pkg", "--draft") == 0, capsys.readouterr().out
+    got = {f: (tmp_path / "pkg" / f).read_text(encoding="utf-8") for f in code if (tmp_path / "pkg" / f).exists()}
+    assert got == {**{f: code[f] for f in got}, "analysis/c.R": "# By month\nx <- 1\n"} and "renv/activate.R" in got
+    assert json.loads((tmp_path / "pkg" / "release.json").read_text())["references_left_out"] == {"analysis/c.R": 1}
+
+
+def test_a_draft_lists_what_a_replicator_cannot_follow(tmp_path, capsys):
+    p = ready(tmp_path, code={"analysis/make_fig.py": MAKE_FIG + "# D-012 sets it\n"})
+    assert build(p, tmp_path / "pkg", "--draft") == 0, capsys.readouterr().out
+    head = (tmp_path / "pkg" / "README.md").read_text().split("\n\n")[0]
+    assert head.count('"D-012"') == 1 and "analysis/make_fig.py:4" in head
+
+
+def test_code_that_would_differ_stops_a_draft_too(tmp_path, capsys, monkeypatch):
+    import release_comments
+    p = ready(tmp_path, code={"analysis/make_fig.py": CITED})
+    monkeypatch.setattr(release_comments.Reader, "without", lambda self, text: text.replace("month", "x\ny = 2"))
+    assert build(p, tmp_path / "pkg", "--draft") == 2
+    assert "an error in the kit" in "".join(capsys.readouterr()) and not (tmp_path / "pkg").exists()

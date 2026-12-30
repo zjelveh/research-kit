@@ -40,9 +40,10 @@ import yaml
 import near_copy
 from code_scan import kits_table_file, lines_of, parse_python
 from kitlib import KitError
+from references import Reader
 
 RULES_FILE = Path(__file__).resolve().with_name("code_rules.yml")
-KINDS = ("history", "commented", "suffix", "settings", "description", "nesting", "markup")
+KINDS = ("history", "reference", "commented", "suffix", "settings", "description", "nesting", "markup")
 LISTS = ("short_forms", "settings_words", "frequency_codes", "version_suffixes")
 RULE_KEYS = {"id", "name", "text", "source", "checked"}
 LEVELS = 5                                      # how deep a line may be
@@ -54,12 +55,16 @@ MAX_PARSES = 300                                # tries to finish a statement ov
 ALLOWED = re.compile(r"(?:^|#)\s*allowed:\s*\S")
 LITERAL = re.compile(r"(?:^|#)\s*literal:\s*\S")
 TYPED = re.compile(r"\bliteral:\s*\S")
-MARKERS = {"allowed": ALLOWED, "literal": LITERAL, "typed": TYPED}
+RELEASE = re.compile(r"(?:^|#)\s*release-ok:\s*\S")
+MARKERS = {"allowed": ALLOWED, "literal": LITERAL, "typed": TYPED, "release-ok": RELEASE}
+ESCAPE_MARK = re.compile(r"(?:^|#)\s*(?:allowed|release-ok):|\b(?:literal|distinct):")   # its reason is read by itself
 REASON = re.compile(r"(?:(?:^|#)\s*allowed|\bliteral|\bdistinct):.*", re.S)   # an escape and its reason, to the end
 ESCAPE_REASON = re.compile(r"(?:(?:^|#)\s*(allowed)|\b(literal)):\s*(\S.*)")
 F_STRING = (getattr(tokenize, "FSTRING_START", None), getattr(tokenize, "FSTRING_END", None))   # from Python 3.12
 CODING = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+")          # Python's encoding line (PEP 263)
 HEADER = re.compile(r"#\s*(Question|Date|Commit):")
+PACKAGE_LIST = re.compile(r"# /// [A-Za-z0-9-]+\s*$")            # the first line of a Python script's package list
+HELP = ("description", "epilog", "usage", "help")               # arguments whose text is only shown as help
 WRAPPED = re.compile(r"\s*# {2,}\S")                  # a header line's further lines
 
 # rule 1: history. A date written with a month name ("January 1, 2016") describes the data, so only ISO dates count,
@@ -150,6 +155,12 @@ R_ESCAPE = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u\{?([0-9A-Fa-f]{1,4})\}?|U\{?(
                       r"|([0-7]{1,3})|(.))", re.S)
 R_CONTROL = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
 
+REFERENCE_FIX = ("\"{ref}\" goes in round brackets of its own, right after the reason and on the same line: "
+                 "\"the later start dates (D-125)\"")
+NEEDED_FIX = "\"{ref}\" is in brackets, but the comment needs it: write the comment so that it makes sense without them"
+HELP_FIX = "\"{ref}\" would be in the function's help page: put it in a comment inside the function, after the reason"
+PROGRAM_FIX = "\"{ref}\" is on a line that a program reads: put it in a comment above, after the reason"
+DOCSTRING_FIX = "\"{ref}\" is in a docstring that the code or a test reads: put it in a comment, after the reason"
 HISTORY_FIX = "\"{hit}\" belongs in the commit message, not in a comment"
 COMMENTED_FIX = "delete it, since git keeps the old version, or write it as a sentence"
 SUFFIX_FIX = "{name}: name it for what it is, and make a variant an argument or a parameter"
@@ -220,6 +231,7 @@ class Lists:
     unit: re.Pattern                # a settings word, alone or after a number ("month", "2 weeks")
     code: re.Pattern                # a pandas frequency code, with a number before or an anchor after ("2W", "Q-DEC")
     timed: re.Pattern               # a number and a settings word ("60 days")
+    references: Reader   # what counts as a reference to a decision, a plan or a note
 
 
 def lists(cfg: dict | None = None) -> Lists:
@@ -235,7 +247,8 @@ def lists(cfg: dict | None = None) -> Lists:
                  re.compile(rf"_(?:{ends})$", re.I), re.compile(rf"[_.](?:{ends})$", re.I),
                  re.compile(rf"\s*(?:\d+(?:\.\d+)?\s*)?(?:{words})s?\s*", re.I),
                  re.compile(rf"\d*(?:{codes})(?:-[A-Za-z]+)?"),
-                 re.compile(rf"\s*\d+(?:\.\d+)?\s*(?:{words})s?\s*", re.I))
+                 re.compile(rf"\s*\d+(?:\.\d+)?\s*(?:{words})s?\s*", re.I),
+                 Reader(own.get("reference_marks", [])))
 
 
 # -- findings ---------------------------------------------------------------------------------------------------------
@@ -292,19 +305,20 @@ def added_lines(before: str, after: str) -> set[int]:
 
 def findings(src: Source, lines: set[int] | None = None, before: list[str] | tuple = (), moved: Gone = Gone(),
              lst: Lists | None = None, markup: bool = True) -> list[Finding]:
-    """The seven rules' findings in one file, on the lines given (None: every line). before: the file's earlier texts
-    ([] for a new file); moved: the functions that left other files in the same change; markup: whether rule 7
-    applies."""
+    """The commit rules' findings in one file, on the lines given (None: every line). before: the file's earlier texts
+    ([] for a new file); moved: the functions that left other files in the same change; markup: whether the
+    rule on table LaTeX applies."""
     lst = lst or lists()
     added = (lambda n: True) if lines is None else lines.__contains__
     allowed = src.escaped("allowed")
-    out = [*_history(src, added), *_commented(src, added, allowed), *_suffixes(src, added, before, moved, lst),
-           *_descriptions(src, lines, before, moved, allowed), *_nesting(src, added),
-           *(_markup(src, added, before, moved) if markup else [])]
+    out = [*_history(src, added, lst.references), *_commented(src, added, allowed),
+           *_suffixes(src, added, before, moved, lst), *_descriptions(src, lines, before, moved, allowed),
+           *_nesting(src, added), *(_markup(src, added, before, moved) if markup else [])]
     out = [f for f in out if f.line not in allowed]
     literal = src.escaped("literal")
     out += [Finding(n, "settings", SETTINGS_FIX.format(value=v)) for n, v in _settings(src, added, lst)
             if n not in literal]
+    out += _references(src, added, lst.references)
     return sorted(dict.fromkeys(out), key=lambda f: (f.line, KINDS.index(f.kind), f.text))
 
 
@@ -340,7 +354,7 @@ class Source:
     """One file's text as the rules read it; made by read()."""
 
     def __init__(self, rel: str, text: str, quick: bool = False):
-        self.rel, self.text, self.python = rel, text, rel.endswith(".py")
+        self.rel, self.text, self.python, self.quick = rel, text, rel.endswith(".py"), quick
         self.body = text.removeprefix("\ufeff")
         self.lines = lines_of(self.body)
         self.comments: dict[int, Comment] = {}
@@ -477,12 +491,45 @@ def _read_python(src: Source) -> bool:
         if lg.colon:
             src.openers.add(lg.last)
     for node in ast.walk(src.tree):
-        if (doc := _docstring(node)) is not None:
+        if (doc := docstring_of(node)) is not None:
             src.docstrings.append((doc.lineno, (ast.get_source_segment(src.body, doc) or "").split("\n")))
     return True
 
 
-def _docstring(node) -> ast.Constant | None:
+def reads_docstrings(tree: ast.Module) -> tuple[bool, bool]:
+    """Whether code shows a docstring as a program's help, and whether it uses one in another way."""
+    shown = {id(k.value) for n in ast.walk(tree) if isinstance(n, ast.Call) for k in n.keywords if k.arg in HELP}
+    reads = [id(n) in shown for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in ("__doc__", "getdoc")
+             or isinstance(n, ast.Attribute) and n.attr in ("__doc__", "getdoc")
+             or isinstance(n, ast.Constant) and n.value == "__doc__"]
+    return any(reads), not all(reads)
+
+
+def fixed_docstrings(src: Source) -> set[int]:
+    """The first lines of the docstrings whose text must stay as it is: all of them when the code reads one for more
+    than a program's help, and those with an example that a test can run (`>>>`)."""
+    used = src.tree is not None and reads_docstrings(src.tree)[1]
+    return {first for first, rows in src.docstrings if used or any(">>>" in row for row in rows)}
+
+
+def program_lines(src: Source) -> set[int]:
+    """The comment lines that a program reads, whose text must stay as it is: the `#!` line, and in Python the line
+    with the file's encoding and the package list, from `# /// script` to `# ///`."""
+    out, start = {1} if src.lines and src.lines[0].startswith("#!") else set(), None
+    for n, line in enumerate(src.lines if src.python else (), 1):
+        if n <= 2 and CODING.match(line):                         # Python reads it in the first two lines
+            out.add(n)
+        if start is None:
+            start = n if PACKAGE_LIST.match(line) else None
+        elif line.rstrip() == "# ///":
+            out.update(range(start, n + 1))
+            start = None
+        elif not line.startswith("#"):
+            start = None
+    return out
+
+
+def docstring_of(node) -> ast.Constant | None:
     if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body \
             and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) \
             and isinstance(node.body[0].value.value, str):
@@ -591,16 +638,49 @@ def history_hit(text: str) -> str | None:
     return min(hits, key=lambda m: m.start()).group() if hits else None
 
 
-def _history(src: Source, added) -> list[Finding]:
-    out = []
+def _history(src: Source, added, reader: Reader) -> list[Finding]:
+    return [Finding(n, "history", HISTORY_FIX.format(hit=hit)) for n, hit in history_lines(src, reader) if added(n)]
+
+
+def history_lines(src: Source, reader: Reader) -> list[tuple[int, str]]:
+    """(line, the first piece of history) for each comment line and docstring row that has one. The text of a reference
+    isn't read: a plan's file name often has a date in it."""
+    rows = [(n, c.text[1:] if c.roxygen else c.text) for n, c in src.comments.items() if n not in src.header_lines]
+    rows += [(n, row) for first, doc in src.docstrings for n, row in enumerate(doc, first)]
+    return [(n, hit) for n, row in rows if (hit := history_hit(reader.rest(_without_reason(row))))]
+
+
+# -- a reference to a decision, a plan or a note -----------------------------------------------------------------------
+
+def comment_parts(text: str) -> list[tuple[int, int]]:
+    """A comment's text in parts that are read one by one, as (start, end): what it says, and the reason after the
+    mark of an exception (`allowed:`, `literal:`)."""
+    m = ESCAPE_MARK.search(text)
+    return [(0, m.start()), (m.end(), len(text))] if m else [(0, len(text))]
+
+
+def _references(src: Source, added, reader: Reader) -> list[Finding]:
+    """A reference that isn't in brackets of its own after the reason. An exception clears a line, but not a reference
+    in the exception's own reason. A quick question's script is exempt: a package leaves it out."""
+    if src.quick:
+        return []
+    cleared, out = src.escaped("allowed") | src.escaped("release-ok"), []
+    programs, fixed = program_lines(src), fixed_docstrings(src)
+
+    def find(n: int, text: str, stays: str) -> None:
+        """stays: the advice for text that the build can't change, in which brackets don't help."""
+        hits = [r.text for r in reader.references(text)] if stays else reader.problems(text)
+        if hits:
+            advice = stays or (NEEDED_FIX if f"({hits[0]})" in text else REFERENCE_FIX)
+            out.append(Finding(n, "reference", advice.format(ref=hits[0])))
     for n, c in src.comments.items():
-        if added(n) and n not in src.header_lines:
-            if hit := history_hit(_without_reason(c.text[1:] if c.roxygen else c.text)):
-                out.append(Finding(n, "history", HISTORY_FIX.format(hit=hit)))
+        for k, (a, b) in enumerate(comment_parts(c.text) if added(n) else ()):
+            if k or n not in cleared:
+                find(n, c.text[a:b], HELP_FIX if c.roxygen else PROGRAM_FIX if n in programs else "")
     for first, rows in src.docstrings:
         for n, row in enumerate(rows, first):
-            if added(n) and (hit := history_hit(_without_reason(row))):
-                out.append(Finding(n, "history", HISTORY_FIX.format(hit=hit)))
+            if added(n) and n not in cleared:
+                find(n, row, DOCSTRING_FIX if first in fixed else "")
     return out
 
 
@@ -885,7 +965,7 @@ def _python_unit_args(call: ast.Call) -> list[ast.expr]:
 def _python_settings(tree: ast.Module, lst: Lists) -> list[tuple[int, str]]:
     """A string that is only a number and a settings word, outside docstrings and labels; and a settings word or a
     frequency code at a listed function's unit argument."""
-    docs = {id(d) for n in ast.walk(tree) if (d := _docstring(n)) is not None}
+    docs = {id(d) for n in ast.walk(tree) if (d := docstring_of(n)) is not None}
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
     labels = {id(x) for c in calls for k in c.keywords if k.arg in LABELS for x in ast.walk(k.value)}
     labels |= {id(x) for c in calls if _python_call_name(c) in PY_LABEL_CALLS
@@ -1008,7 +1088,7 @@ def _functions(src: Source):
             if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name != "main" and \
                     not (fn.name.startswith("__") and fn.name.endswith("__")):
                 top = min([d.lineno for d in fn.decorator_list] + [fn.lineno])
-                yield name, fn.lineno, top, _docstring(fn) is not None, bodies.get((name, fn.lineno))
+                yield name, fn.lineno, top, docstring_of(fn) is not None, bodies.get((name, fn.lineno))
 
 
 def _undescribed_script(src: Source, allowed: set[int]) -> int | None:
@@ -1016,7 +1096,7 @@ def _undescribed_script(src: Source, allowed: set[int]) -> int | None:
     encoding line), unless an escape is on that line or on the file's first comment; else None."""
     rows = src.lines
     k = opening(rows, src.python)
-    doc = _docstring(src.tree) if src.python else None
+    doc = docstring_of(src.tree) if src.python else None
     for n in range(k + 1, len(rows) + 1):
         if not rows[n - 1].strip():
             continue
@@ -1152,7 +1232,7 @@ def _python_strings(tree: ast.Module) -> list[list[tuple[str, int, int]]]:
     """Each statement's strings as (value, first line, last line), an f-string's parts among them; docstrings, the
     strings of a search, and the marks a text is escaped for left out: a dictionary's keys without a letter or a digit,
     and a list or a tuple of nothing but such strings. The statements inside a block are statements of their own."""
-    skip = {id(d) for n in ast.walk(tree) if (d := _docstring(n)) is not None}
+    skip = {id(d) for n in ast.walk(tree) if (d := docstring_of(n)) is not None}
     out: dict[int, list] = {}
     todo = [(tree, 0)]
     while todo:

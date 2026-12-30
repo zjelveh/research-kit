@@ -1,9 +1,9 @@
-"""Check the files the paper starts from against analysis/inputs.yml (research-kit; declared inputs spec §4).
+"""Check the files the paper starts from against analysis/inputs.yml (research-kit).
 
 Run it from the project root, before the pipeline: python analysis/check_inputs.py. Each entry's path is its
 param's value in analysis/params.yml, read through the project's parameter reader. It names every input that is
 missing, or whose size or SHA-256 differs from the version accepted, and exits 1; with all matching it exits 0. A
-folder entry (one with `files:`, folder inputs spec) is checked file by file against its listing in
+folder entry (one with `files:`) is checked file by file against its listing in
 analysis/inputs/<param>.sha256. A replicator runs it after obtaining the files; the run-all script runs it first.
 Standard library only.
 """
@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 KEYS = ("param", "made_by", "why", "access", "sha256", "bytes", "accepted")
-OPTIONAL = ("files",)  # a folder entry's patterns (folder inputs spec §1)
+OPTIONAL = ("files",)  # a folder entry's patterns
 TEXT = ("made_by", "why", "access")
 MARKER = "# research-kit check_inputs: folder entries"  # a copy without this line can't read a folder entry
 LISTINGS = "inputs"  # literal: the listings' folder, beside the manifest (analysis/inputs/)
@@ -107,7 +107,7 @@ def parse(text: str, where: str = WHERE) -> list[dict]:
     return entries
 
 
-# --- folder entries: the walk, the match and the listing (folder inputs spec §1) ----------------------------------
+# --- folder entries: the walk, the match and the listing ----------------------------------------------------------
 
 
 def patterns(text: str) -> list[str]:

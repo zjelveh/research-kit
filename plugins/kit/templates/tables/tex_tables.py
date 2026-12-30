@@ -1,4 +1,4 @@
-"""The paper's LaTeX tables, written by research-kit's table writer (table writer spec); the project owns this
+"""The paper's LaTeX tables, written by research-kit's table writer; the project owns this
 file and may edit it. A driver builds the paper's style once and passes it to every function:
 
     style = table_style(param)                        # the table_* settings in analysis/params.yml

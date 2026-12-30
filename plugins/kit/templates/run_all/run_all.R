@@ -1,4 +1,4 @@
-# research-kit: the run-all script (/kit:code, the run-all rules). It rebuilds everything the paper uses, in order:
+# research-kit: the run-all script. It rebuilds everything the paper uses, in order:
 # the input check first (when the project declares its inputs), then each step, then the numbers scripts, which
 # write numbers.tex. Each runs as its own process from the project root, and the run stops at the first that fails.
 # The project owns this file: a new driver goes into `steps`, in order. Attach the paper before the first run
@@ -7,7 +7,7 @@
 if (!file.exists("analysis/run_all.R")) {
   stop("run_all: run this from the project root: Rscript analysis/run_all.R")
 }
-Sys.unsetenv(c("PYTHONPATH", "R_PROFILE_USER")) # So each R step starts in the project's renv, as numbers_build does.
+Sys.unsetenv(c("PYTHONPATH", "R_PROFILE_USER")) # So that each step uses only the project's own packages.
 # Runs one script, R, Python or shell, given as a path from the project root, in a process of its own. A failure stops
 # the whole run.
 run <- function(script) {

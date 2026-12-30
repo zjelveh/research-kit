@@ -79,10 +79,11 @@ def test_the_templates_loading_lines_become_the_projects_emitter(tmp_path, capsy
                                  "analysis/params.yml"]
     assert len(sh(p, "log", "--oneline").splitlines()) == before + 1 and sh(p, "status", "--porcelain") == ""
     py = (p / "analysis/numbers/make_numbers.py").read_text()
-    assert '_emit = "analysis/numbers/numbers_emit.py"  # the project\'s copy of the kit\'s emitter' in py
+    mark = "# emit_numbers() writes numbers.tex (a file from research-kit)"
+    assert f'_emit = "analysis/numbers/numbers_emit.py"  {mark}' in py
     assert "KIT_NUMBERS_EMIT" not in py and "It also runs on its own from the project root" in py
     r = (p / "analysis/numbers/make_numbers.R").read_text()
-    assert r.startswith("# Computes") and 'source("analysis/numbers/numbers_emit.R") # the project' in r
+    assert r.startswith("# Computes") and f'source("analysis/numbers/numbers_emit.R") {mark}' in r
     assert "KIT_NUMBERS_EMIT" not in r and "It also runs on its own" in r
     assert (p / "analysis/numbers/numbers_emit.py").read_bytes() == (SCRIPTS / "numbers_emit.py").read_bytes()
     assert (p / "analysis/params.yml").read_text().endswith(

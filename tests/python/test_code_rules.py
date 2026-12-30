@@ -37,7 +37,7 @@ def shown(rel, text, **more):
 def test_the_rule_file_holds_every_rule_and_the_default_lists():
     rules = code_rules.kit_rules()
     checked = [r["id"] for r in rules["rules"] if r["checked"] == "commit"]
-    assert checked == ["history", "commented", "suffix", "settings", "description", "nesting", "markup"]
+    assert checked == ["history", "reference", "commented", "suffix", "settings", "description", "nesting", "markup"]
     assert {r["checked"] for r in rules["rules"]} == {"commit", "review"}
     assert all(r["text"] and r["source"] and r["name"] for r in rules["rules"])
     assert rules["short_forms"] == ["se", "sd", "ci", "id", "n", "ols", "iv", "fe", "pre", "post", "x", "y", "i",
@@ -46,8 +46,8 @@ def test_the_rule_file_holds_every_rule_and_the_default_lists():
     assert rules["frequency_codes"] == ["D", "W", "M", "MS", "ME", "Q", "QS", "QE", "Y", "YS", "YE", "A", "AS"]
     assert rules["version_suffixes"] == ["_v<number>", "_new", "_old", "_tmp", "_final", "_bak"]
     assert [code_rules.label(k) for k in code_rules.KINDS] == [
-        "comment history", "commented-out code", "version suffix", "settings word", "missing description", "nesting",
-        "table LaTeX"]
+        "comment history", "reference", "commented-out code", "version suffix", "settings word", "missing description",
+        "nesting", "table LaTeX"]
 
 
 def test_a_broken_rule_file_is_an_error(tmp_path, monkeypatch):
@@ -174,6 +174,67 @@ def test_rule1_escape_reasons_are_not_read():
 def test_rule1_an_allowed_comment_passes_and_only_added_lines_count():
     assert of("history", "a.py", DESCRIBED_PY + "# Extract of 2026-11-30  # allowed: names the file\n") == []
     assert of("history", "a.R", DESCRIBED_R + "# Previously the mean.\nx <- 1\n", lines={3}) == []
+
+
+def test_a_plan_with_a_date_in_its_name_passes_in_brackets_after_the_reason():
+    comment = "# The window ends in June (docs/specs/2031-03-02-window.md, section 3; plan Task 2)\n"
+    assert found("a.py", DESCRIBED_PY + comment) == [] and found("a.R", DESCRIBED_R + comment + "x <- 1\n") == []
+
+
+def test_history_beside_a_plan_is_still_found():
+    comment = "# The window ends in June, as approved (docs/specs/2031-03-02-window.md)\n"
+    assert found("a.py", DESCRIBED_PY + comment) == [(2, "history")]
+
+
+# -- the rule on references --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("comment", [
+    "D-125", "(D-125)", "D-125: later start dates", "The window of D-125.", "See docs/specs/2031-03-02-window.md.",
+    "The window ends in June (D-125: as the counties asked)", "literal: (D-125)", "literal: as D-125 has it",
+    "allowed: the window of D-125", "The window. allowed: x # release-ok: the window of D-125"])
+def test_a_reference_outside_brackets_of_its_own_is_refused(comment):
+    assert of("reference", "a.py", f"{DESCRIBED_PY}x = 1  # {comment}\n") == [2]
+    assert of("reference", "a.R", f"{DESCRIBED_R}x <- 1 # {comment}\n") == [2]
+
+
+@pytest.mark.parametrize("comment", [
+    "The window ends in June (D-125).", "literal: the window's length (D-125)", "Table 3 has the same window.",
+    "The window of D-125.  # allowed: a form's name", "The window of D-125.  # release-ok: a form's name",
+    "Counts by county/state/year."])
+def test_a_reference_in_brackets_or_cleared_passes(comment):
+    assert of("reference", "a.py", f"{DESCRIBED_PY}x = 1  # {comment}\n") == []
+    assert of("reference", "a.R", f"{DESCRIBED_R}x <- 1 # {comment}\n") == []
+
+
+def test_the_advice_for_brackets_that_the_comment_needs():
+    text = "# Reads the counts.\n# The county the person lives in (D-012)\n# As D-013 says\nx = 1\n"
+    needed, bare = [f.text for f in code_rules.findings(code_rules.read("a.py", text)) if f.kind == "reference"]
+    assert "the comment needs it" in needed and "goes in round brackets" in bare
+
+
+def test_the_rule_on_references_reads_docstrings_and_an_exception_after_one_clears_it():
+    py = '"""Builds the panel (D-125).\n\nD-126 sets the window."""\nx = 1\n'
+    assert of("reference", "a.py", py) == [3]
+    assert of("reference", "a.py", py.replace('window."""', 'window."""  # allowed: a form\'s name')) == []
+
+
+def test_a_reference_in_an_r_help_comment_is_refused_in_brackets_too():
+    r = "#' Fit the model (D-125).\n#' @export\nfit <- function(d) d\n"
+    assert found("a.R", r) == [(1, "reference")]
+    assert "help page" in shown("a.R", r)[0]
+
+
+def test_only_added_lines_count_and_quick_questions_are_exempt():
+    r = DESCRIBED_R + "# D-125\nx <- 1\n"
+    assert of("reference", "a.R", r, lines={3}) == [] and of("reference", "a.R", r, lines={2}) == [2]
+    quick = "# Question: Does D-125 apply?\n# Date: 2031-03-02\n# D-126\nx <- 1\n"
+    assert of("reference", "a.R", quick, quick=True) == []
+
+
+def test_a_projects_own_marks_count():
+    r = DESCRIBED_R + "# The window of R-005\nx <- 1\n"
+    assert of("reference", "a.R", r) == []
+    assert of("reference", "a.R", r, cfg={"code": {"reference_marks": ["R-"]}}) == [2]
 
 
 # -- rule 2: commented-out code ---------------------------------------------------------------------------------------

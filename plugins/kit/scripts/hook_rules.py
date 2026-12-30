@@ -573,8 +573,8 @@ def new_code(a: Action) -> list:
 
 
 def code_rules_broken(a: Action) -> list:
-    """Rule 9 (code rules spec §7.1): an edit of an R or Python file the commit check reads that adds a line one of the
-    seven code rules refuses. The file after the edit is compared with the file before it, with the commit check's own
+    """Rule 9 (code rules spec §7.1): an edit of an R or Python file the commit check reads that adds a line one of its
+    code rules refuses. The file after the edit is compared with the file before it, with the commit check's own
     functions (code_rules.py, which reads no parameter file and no pipeline). An edit that leaves Python unparsable,
     or R with a string that never closes or brackets that don't pair up, gives nothing: it is often half made. A
     function the edit renames is the old one, as in the commit check. Only this file is read, so a function moved here

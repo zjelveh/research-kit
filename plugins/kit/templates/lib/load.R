@@ -1,4 +1,4 @@
-# The paper's R library, loaded by research-kit's loader (code spec section 4): every .R file in this folder, in
+# The paper's R library, loaded by research-kit's loader: every .R file in this folder, in
 # name order, except test files (test_*.R, test-*.R) and this file. Library files hold definitions only, so the
 # order doesn't matter: R looks up the names in a function's body when the function is called. A script sources
 # analysis/params.R first, then this file, each by its path from the script's working folder. This file finds

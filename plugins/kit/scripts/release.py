@@ -10,6 +10,9 @@
                                    the clean rerun (release spec §5; release_check.py): the package copied outside
                                    any repo, its results deleted, the packages restored, each run-all run, and
                                    numbers.tex and the tables compared with the paper's
+  release.py read PACKAGE [--project P] [--model M] [--resume DIR] [--timeout MIN]
+                                   the fresh reader (release reader spec §3.6; release_read.py): a second Claude,
+                                   with only the package and the paper, lists each place it can't follow
 
 Everything is read from text and git, nothing is run. A line about a credential names its file, line and kind,
 never its value. A false line is cleared, with the user's approval, by ending its code line with
@@ -36,25 +39,28 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_inputs  # noqa: E402
+import cleanup_read  # noqa: E402
 import code_format  # noqa: E402
 import frozen  # noqa: E402
 import inputs  # noqa: E402
 import kit_params  # noqa: E402
 import pipeline  # noqa: E402
+import references  # noqa: E402
+import release_comments  # noqa: E402
 from code_map import is_label  # noqa: E402
-from code_scan import ARCHIVE_DIRS, READER_FILES, git_names, library_folders, lines_of  # noqa: E402
+from code_scan import ARCHIVE_DIRS, READER_FILES, git_names, library_folders, lines_of, own_path  # noqa: E402
 from kitlib import PLUGIN_ROOT, KitError, find_project, load_config  # noqa: E402
 from numbers_emit import HEADER as NUMBERS_HEADER  # noqa: E402
 from pipeline import MARKUP, OK_LINE, TABLE_TEX, WRITER_HEADER  # noqa: E402
 
-TREE, RUN_ALL, RESULTS, DATA, CONTENTS, ENV, READER, LEAKS = (
-    "The tree", "The run-all", "The results", "The data", "The package's contents", "The environment",
+TREE, RUN_ALL, RESULTS, DATA, CONTENTS, COMMENTS, ENV, READER, LEAKS = (
+    "The tree", "The run-all", "The results", "The data", "The package's contents", "The comments", "The environment",
     "The parameter reader", "Leaks")
-HEADINGS = (TREE, RUN_ALL, RESULTS, DATA, CONTENTS, ENV, READER, LEAKS)
+HEADINGS = (TREE, RUN_ALL, RESULTS, DATA, CONTENTS, COMMENTS, ENV, READER, LEAKS)
 VANILLA = re.compile(r"--vanilla\b")
 SHOWN = 8                                  # names listed in a grouped line before "and N more"
 WORKING_TOP = (".claude", "slides")        # the kit's working material, at the top (release spec §3), any case
-WORKING_ANY = ("docs", "notes", "state")   # and at any depth
+WORKING_ANY = references.FOLDERS            # docs, notes and state, at any depth
 WORKING_FILES = ("claude.md", "agents.md")
 REPLACED = ("readme.md", "replication.md")  # the package's README replaces them
 CREDENTIAL_FILES = re.compile(r"(?i)^(?:\.renviron|\.netrc|\.pypirc|\.npmrc|\.envrc|id_rsa.*|id_ed25519.*|id_ecdsa.*|"
@@ -739,6 +745,44 @@ def ok_file(ctx: Ctx, rel: str, name: str | None = None) -> bool:
     return name in ctx.ok or any(rel == k or rel.endswith("/" + k) for k in keys if k)
 
 
+# --- the comments ---------------------------------------------------------------------------------------------------
+
+def reference_reader(ctx: Ctx) -> references.Reader:
+    """What counts as a reference in this project: the kit's and its own marks, and the tracked files the package
+    leaves out."""
+    return references.Reader(ctx.cfg.get("code", {}).get("reference_marks", []),
+                             release_comments.only_left_out(ctx.head, lambda f: left_out(f, ctx) is not None))
+
+
+def aside(ctx: Ctx) -> set[str]:
+    """The packaged files that the paper's pipeline doesn't run or read, tests among them."""
+    return {*unused_files(ctx), *(f for f in ctx.head if ctx.g.cls.get(f) == "test" or "/tests/" in f"/{f}")}
+
+
+def comment_lines(ctx: Ctx, found: dict[str, release_comments.FileRead]) -> list[str]:
+    """What to fix in the packaged files' comments and printed text (release reader spec §3.4)."""
+    return release_comments.said({rel: f for rel, f in found.items() if not ok_file(ctx, rel)}, aside(ctx), shown_path)
+
+
+def comments(ctx: Ctx, out: Audit) -> None:
+    reader, found = reference_reader(ctx), {}
+    for rel in sorted(ctx.head):
+        path = ctx.project / rel
+        if left_out(rel, ctx) or not own_path(rel, ctx.cfg) or not is_file(path) or path.is_symlink() \
+                or not release_comments.reads(rel, path.stat().st_size):
+            continue
+        data = path.read_bytes()
+        if not release_comments.kits_own(rel, data):
+            found[rel] = data, release_comments.read_file(rel, data, reader)
+    for rel in release_comments.same_code(found):
+        found[rel] = found[rel][0], release_comments.as_it_is(rel, found[rel][0], reader)
+    out.lines[COMMENTS] += comment_lines(ctx, {rel: f for rel, (_, f) in found.items()})
+    for rel, reason in sorted(ctx.ok.items()):
+        if hits := reader.references(str(reason)):
+            out.lines[COMMENTS].append(f".claude/research.yml: the reason for {rel} under release_ok: has "
+                                       f"\"{hits[0].text}\", and the package's README prints it: take it out")
+
+
 # --- 6: the environment -------------------------------------------------------------------------------------------
 
 def environment(ctx: Ctx, out: Audit) -> None:
@@ -829,9 +873,16 @@ SHIPPED_READERS = {"analysis/params.R": "5f9b3538acb725dc3c862f18d4fc754c1882406
                    "analysis/params.py": "286f873721c0346e06ef66ffed4764225d32b8dd4bbc912b4b93aefc479a786e"}
 
 
+def only_comments_differ(rel: str, old: bytes, new: bytes) -> bool:
+    try:
+        return cleanup_read.compare([(rel, old, new)])[0].status == "same"
+    except KitError:                                   # no R on this machine: the copy counts as another one
+        return False
+
+
 def reader(ctx: Ctx, out: Audit) -> None:
-    """A kit reader that is neither the kit's copy, laid out by the project's settings as add-params writes it, nor
-    one the kit shipped before that."""
+    """A kit reader that isn't the kit's copy, laid out by the project's settings as add-params writes it (one that
+    differs only in its comments is), nor one the kit shipped before that."""
     for rel, tmpl in (("analysis/params.R", "params.R"), ("analysis/params.py", "params.py")):
         path = ctx.project / rel
         if not path.is_file():
@@ -851,7 +902,7 @@ def reader(ctx: Ctx, out: Audit) -> None:
         except KitError as e:
             out.lines[READER].append(f"{rel}: not compared with the kit's copy: {e}")
             continue
-        if text != kit.encode("utf-8"):
+        if text != kit.encode("utf-8") and not only_comments_differ(rel, text, kit.encode("utf-8")):
             out.lines[READER].append(f"{rel} is an older kit copy (a package has no .claude/ to find the project "
                                      "by): run scaffold.py add-params to refresh it")
 
@@ -1135,6 +1186,7 @@ def run_audit(project: Path) -> tuple[Ctx, Audit]:
     run_all(ctx, out)
     data(ctx, out, said)
     contents(ctx, out)
+    comments(ctx, out)
     environment(ctx, out)
     reader(ctx, out)
     leaks(ctx, out, said)
@@ -1171,6 +1223,13 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--work", type=Path, help="a new folder outside any git repo (default: beside the package)")
     c.add_argument("--link-inputs", action="store_true",
                    help="link the declared inputs file by file instead of copying them (for inputs too big to copy)")
+    d = sub.add_parser("read", help="have a second Claude, with only the package and the paper, list what it can't "
+                                    "follow in the code")
+    d.add_argument("package", type=Path, help="a package written by release.py build, a draft too")
+    d.add_argument("--project", type=Path, default=Path.cwd(), help="the project it was built from")
+    d.add_argument("--model", help="the reader's model (default: claude's own)")
+    d.add_argument("--resume", type=Path, help="go on with a run that stopped: its folder in notes/reviews/")
+    d.add_argument("--timeout", type=float, default=60.0, help="minutes for each group of scripts (default 60)")
     args = ap.parse_args(argv)
     try:
         project = find_project(Path(os.path.abspath(args.project)))
@@ -1180,6 +1239,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "check":
             import release_check
             return release_check.check(args.package, project, args.work, args.link_inputs)
+        if args.cmd == "read":
+            import release_read
+            return release_read.read(args.package, project, args.model, args.resume, args.timeout)
         if args.write_readme:
             import release_build
             print(release_build.write_readme(project))

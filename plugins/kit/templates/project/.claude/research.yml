@@ -1,4 +1,4 @@
-# research-kit project config (spec §4.1). Every key is required except library, run_all and reports.
+# research-kit project config. Every key is required except library, run_all and reports.
 paper_dir: paper
 paper_branch: main
 # languages: r and/or python, in the order their numbers scripts run. packages: {} when there is none.

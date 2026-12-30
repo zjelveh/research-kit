@@ -1,4 +1,4 @@
-"""The project's parameters, written by research-kit (code spec section 2).
+"""The project's parameters, written by research-kit.
 
 Code never types a number, date or path. After putting this file's folder on sys.path and `from params import
 param`, param("name") reads them from analysis/params.yml, the pipeline's, or from analysis/explore/params.yml, for

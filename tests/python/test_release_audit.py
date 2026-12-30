@@ -302,7 +302,7 @@ def test_r_packages_outside_renv_lock_and_unfetchable_sources(tmp_path):
 
 # --- 7. the parameter reader ----------------------------------------------------------------------------------------
 def test_an_older_reader_is_named(tmp_path):
-    old = (PLUGIN_ROOT / "templates" / "params" / "params.py").read_text() + "# an older version\n"
+    old = (PLUGIN_ROOT / "templates" / "params" / "params.py").read_text() + "OLDER = 1\n"
     found = lines(audit(project(tmp_path, code={"analysis/params.py": old}))[0], release.READER)
     assert found and found[0].startswith("analysis/params.py is an older kit copy") and "add-params" in found[0]
 
@@ -314,7 +314,7 @@ def test_a_reader_the_kit_shipped_before_its_copies_took_the_projects_layout_is_
     code = {"analysis/params.py": (SHIPPED / "params.py").read_text(), "analysis/params.R": (SHIPPED / "params.R")
             .read_text().replace("\n", "\r\n")}
     assert lines(audit(project(tmp_path / "a", code=code))[0], release.READER) == []
-    code = {"analysis/params.py": (SHIPPED / "params.py").read_text() + "# an older version\n"}
+    code = {"analysis/params.py": (SHIPPED / "params.py").read_text() + "OLDER = 1\n"}
     found = lines(audit(project(tmp_path / "b", code=code))[0], release.READER)
     assert found and found[0].startswith("analysis/params.py is an older kit copy")
 
@@ -332,6 +332,14 @@ def test_a_reader_laid_out_by_the_projects_own_settings_is_current(tmp_path):
     init_repo(p)
     init_repo(p / "paper")
     assert lines(audit(p)[0], release.READER) == []
+
+
+def test_a_reader_that_differs_only_in_its_comments_is_current(tmp_path):
+    kit = {rel: (PLUGIN_ROOT / "templates" / "params" / rel).read_text() for rel in ("params.py", "params.R")}
+    code = {f"analysis/{f}": t.replace("written by research-kit.", "written by research-kit (spec).")
+            for f, t in kit.items()}
+    assert "(spec)" in code["analysis/params.py"] and "(spec)" in code["analysis/params.R"]
+    assert lines(audit(project(tmp_path, code=code))[0], release.READER) == []
 
 
 def test_a_missing_formatter_is_named_instead_of_an_older_reader(tmp_path, monkeypatch):
@@ -1001,3 +1009,110 @@ def test_a_table_written_from_r_has_the_same_writers_and_plain_numbers(tmp_path)
     assert a.writers[COMMANDS_TEX] == a.writers["paper/tables/main.tex"] == ["analysis/make_table.R"]
     assert ctx.numbers == {NUMBERS_CSV: True, "analysis/table_numbers/old.csv": False}
     assert not a.count(), a.lines
+
+
+# --- the comments (release reader spec 3.4) ---------------------------------------------------------------------------
+
+def comments_of(tmp_path, code, config=PY_CONFIG, params=PARAMS):
+    return lines(audit(project(tmp_path, code=code, config=config, params=params))[0], release.COMMENTS)
+
+
+def test_each_kind_of_text_a_replicator_cannot_follow_is_one_line(tmp_path):
+    fig = MAKE_FIG + ('# D-012 sets the window\nx = 1  # as D-013 has it\nprint("the counts of D-014")\n'
+                      "# approved on 2031-03-02\ny = 2  # by month (D-015)\n")
+    a, b, c = comments_of(tmp_path, {"analysis/make_fig.py": fig})
+    assert a.startswith('analysis/make_fig.py:4, 5: "D-012", "D-013": a replicator can\'t look them up: write the ')
+    assert b == 'analysis/make_fig.py:6: "D-014" in text the code prints or saves: take it out of the text'
+    assert c.startswith('analysis/make_fig.py:7: "approved" in a comment') and "commit message" in c
+
+
+def test_brackets_the_build_leaves_out_are_no_line(tmp_path):
+    assert comments_of(tmp_path, {"analysis/make_fig.py": MAKE_FIG + "x = 1  # by month (D-012; docs/a.md)\n"}) == []
+
+
+def test_many_lines_are_cut_short(tmp_path):
+    fig = MAKE_FIG + "".join(f"# D-{n:03} sets it\n" for n in range(1, 31))
+    [line] = comments_of(tmp_path, {"analysis/make_fig.py": fig})
+    assert " 23 and 10 more lines: " in line and '"D-008" and 22 more: ' in line
+
+
+def test_settings_and_other_files_have_their_own_advice(tmp_path):
+    params = PARAMS + "# The share (D-012)\nshare: 0.5  # as D-013 has it\nlabel: 'the D-014 share'\n"
+    found = comments_of(tmp_path, {"analysis/notes.sh": "# By month (D-015)\necho a\n"}, params=params)
+    assert [x.split(": ")[0] for x in found] == ["analysis/params.yml:10", "analysis/params.yml:11",
+                                                 "analysis/notes.sh"]
+    assert "in a setting's value" in found[1] and "leave it out (release_exclude:)" in found[2]
+
+
+def test_a_shell_script_the_paper_runs_is_to_be_changed_by_hand(tmp_path):
+    code = {"analysis/run_all.sh": "# By month (D-015)\npython analysis/make_table.py\npython analysis/make_fig.py\n"
+                                   "python analysis/numbers/make_numbers.py\n", "analysis/run_all.py": None}
+    [line] = comments_of(tmp_path, code, config=PY_CONFIG + "run_all: [analysis/run_all.sh]\n")
+    assert line.startswith('analysis/run_all.sh:1: "D-015"') and "the build changes nothing in this file" in line
+
+
+def test_a_test_or_an_unused_file_is_better_left_out(tmp_path):
+    code = {"analysis/once.py": "# D-012 sets it\nprint('D-013 here')\n# approved\n",
+            "analysis/tests/test_a.py": "# D-014 sets it\n"}
+    a, b = comments_of(tmp_path, code)
+    assert a.startswith('analysis/once.py: "D-012", "D-013": ') and "leave it out (release_exclude:)" in a
+    assert b.startswith('analysis/tests/test_a.py: "D-014": ')
+
+
+def test_unused_files_of_one_folder_are_one_line(tmp_path):
+    code = {f"analysis/power/{n}.py": f"# D-01{k} sets it\n" for k, n in enumerate("abcd")}
+    [line] = comments_of(tmp_path, code)
+    assert line.startswith("analysis/power/: 4 files that the paper's pipeline doesn't run or read (a.py, b.py, c.py, "
+                           '...): "D-010", "D-011", "D-012", "D-013": a replicator can\'t look them up: leave them out')
+
+
+def test_release_ok_clears_a_file_but_not_a_reference_in_its_reason(tmp_path):
+    code = {"analysis/make_fig.py": MAKE_FIG + "# D-012 sets it\n"}
+    config = PY_CONFIG + "release_ok:\n  analysis/make_fig.py: REASON\n"
+    assert comments_of(tmp_path / "a", code, config=config.replace("REASON", "the form's own names")) == []
+    [line] = comments_of(tmp_path / "b", code, config=config.replace("REASON", "see D-013"))
+    assert '"D-013"' in line and "release_ok" in line and "README prints it" in line
+
+
+def test_a_file_named_in_a_comment_counts_when_the_package_leaves_it_out(tmp_path):
+    code = {"analysis/make_fig.py": MAKE_FIG + "# The window is in window_plan.md\n# The rows are in make_table.py\n",
+            "ideas/window_plan.md": "x\n"}
+    [line] = comments_of(tmp_path / "a", code, config=PY_CONFIG + "release_exclude: [ideas]\n")
+    assert '"window_plan.md"' in line and "make_table.py" not in line
+
+
+def test_the_kits_copies_and_a_projects_own_marks(tmp_path):
+    code = {"analysis/make_fig.py": MAKE_FIG + "# R-005 sets it\n"}
+    assert comments_of(tmp_path / "a", code) == []
+    copy = (PLUGIN_ROOT / "templates/params/params.py").read_text() + "# D-012 sets it\n"
+    assert comments_of(tmp_path / "c", {"analysis/params.py": copy}) == []
+    [line] = comments_of(tmp_path / "b", code, config=PY_CONFIG + "code:\n  reference_marks: ['R-']\n")
+    assert '"R-005"' in line
+
+
+def test_folders_that_are_not_the_projects_and_links_are_not_read(tmp_path):
+    p = project(tmp_path, code={"renv/activate.R": "# D-012 sets it\n", ".github/run.sh": "# D-013 sets it\n",
+                                "docs/plan.md": "D-014\n"})
+    (p / "analysis" / "plan.md").symlink_to("../docs/plan.md")
+    subprocess.run(["git", "-C", str(p), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(p), "commit", "-qm", "a link"], check=True)
+    assert lines(audit(p)[0], release.COMMENTS) == []
+
+
+def test_r_code_that_r_cannot_read_is_to_be_changed_by_hand(tmp_path):
+    code = {"analysis/a/x.R": "\ufeff# By month (D-012)\nx <- 1\n", "analysis/b/y.R": "# By month (D-013)\nx <- <- 1\n",
+            "analysis/b/z.R": "# By month (D-014)\nx <- 1\n"}
+    a, b = comments_of(tmp_path, code)
+    assert a.startswith('analysis/a/x.R: "D-012"') and a.endswith("(x.R: R can't read it)")
+    assert b.startswith('analysis/b/y.R: "D-013"') and b.endswith("(y.R: R can't read it)")
+
+
+def test_a_file_name_shaped_like_an_address_is_not_printed(tmp_path):
+    code = {"analysis/jane.doe@example.com.py": "# D-012 sets it\n", "analysis/b.py": "# D-013 sets it\n"}
+    [line] = comments_of(tmp_path, code)
+    assert "jane.doe" not in line and "looks like" in line
+
+
+def test_dates_in_the_parameter_files_comments_are_a_line(tmp_path):
+    [line] = comments_of(tmp_path, {}, params=PARAMS + "# The share (approved 2031-02-03)\nshare: 0.5\n")
+    assert line.startswith('analysis/params.yml:9: "approved"') and "goes in the commit message" in line

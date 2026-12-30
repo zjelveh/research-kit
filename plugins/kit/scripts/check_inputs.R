@@ -1,10 +1,10 @@
-# research-kit: check the files the paper starts from against analysis/inputs.yml (declared inputs spec §4). Base R.
+# research-kit: check the files the paper starts from against analysis/inputs.yml. Base R.
 # Run it from the project root, before the pipeline: Rscript analysis/check_inputs.R (or source() it first in the
 # run-all script). Each entry's path is its param's value in analysis/params.yml, read through analysis/params.R. It
 # names every input that is missing, or whose size or SHA-256 differs from the version accepted, and stops (exit 1);
 # with all matching it says so. SHA-256 comes from tools::sha256sum() (R 4.5 and later), else the system's sha256sum,
 # shasum or (Windows) certutil; with none of them it stops, unless run with --sizes-only, which checks sizes alone.
-# A folder entry (one with files:) is checked file by file against analysis/inputs/<param>.sha256 (folder inputs spec).
+# A folder entry (one with files:) is checked file by file against analysis/inputs/<param>.sha256.
 # research-kit check_inputs: folder entries
 local({
   here <- NULL # this file: run by Rscript --file=, or source()d
@@ -57,7 +57,7 @@ local({
     sub("[ \t]#.*$", "", t) # a plain value ends where a comment starts, as in YAML
   }
 
-  # Folder entries (folder inputs spec §1): the patterns, the walk and the match, as check_inputs.py has them.
+  # Folder entries: the patterns, the walk and the match, as check_inputs.py has them.
   split_patterns <- function(text) trimws(strsplit(text, " | ", fixed = TRUE)[[1L]])
   pattern_problem <- function(text) {
     for (pat in split_patterns(text)) {

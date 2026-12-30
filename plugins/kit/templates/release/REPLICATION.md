@@ -1,6 +1,6 @@
 # Replication package
 
-<!-- research-kit: the source of the replication package's README (release spec §4). `kit release.py build` copies
+<!-- research-kit: the source of the replication package's README. `kit release.py build` copies
 this file into the package as README.md, writes the five KIT parts from the project's files, and drops every marker.
 Write each section that opens with a fill marker, then delete the marker; a marker left stops the build. Keep each
 KIT placeholder once. -->

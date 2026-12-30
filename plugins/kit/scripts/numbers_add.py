@@ -25,8 +25,8 @@ KIT = Path(__file__).resolve().parent
 PARAM = "numbers_tex"
 COMMENT = "# The paper's numbers.tex, which the make_numbers scripts write (research-kit)"
 # The comment after the new loading line, spaced as ruff and Air space a trailing comment.
-MARK = {"python": "  # the project's copy of the kit's emitter (research-kit)",
-        "r": " # the project's copy of the kit's emitter (research-kit)"}
+MARK = {"python": "  # emit_numbers() writes numbers.tex (a file from research-kit)",
+        "r": " # emit_numbers() writes numbers.tex (a file from research-kit)"}
 # The loading lines the kit wrote, and what they become (spec §7, step 4). Air writes R's stop() in braces.
 PY_ENV = re.compile(r'^_emit = os\.environ\.get\("KIT_NUMBERS_EMIT"\)[^\n]*\n'
                     r'if not _emit:[^\n]*\n'

@@ -1,4 +1,4 @@
-"""research-kit: the run-all script (/kit:code, the run-all rules). It rebuilds everything the paper uses, in order:
+"""research-kit: the run-all script. It rebuilds everything the paper uses, in order:
 the input check first (when the project declares its inputs), then each step, then the numbers scripts, which write
 numbers.tex. Each runs as its own process from the project root, and the run stops at the first that fails.
 The project owns this file: a new driver goes into STEPS, in order. Attach the paper before the first run
@@ -11,7 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-ENV = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "R_PROFILE_USER")}  # as numbers_build does
+# So that each step uses only the project's own packages.
+ENV = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "R_PROFILE_USER")}
 
 
 def run(script: str) -> None:

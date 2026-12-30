@@ -1,4 +1,4 @@
-# The paper's tables as plain data, written by research-kit's plain tables file (plain tables spec). The project owns
+# The paper's tables as plain data, written by research-kit's plain tables file. The project owns
 # this file and may edit it. A library function returns a table's numbers with their layout. A driver builds the style
 # once, with plain_table_style(param, param_path), and writes each table with write_plain_table(table, path, style).
 # A plain table has one row per number the table prints, unrounded, and the layout says where and how each one prints.

@@ -945,9 +945,9 @@ def main(argv: list[str] | None = None) -> int:
                        "or the file is declared frozen (with the user's approval: its inputs or its run can't be "
                        "repeated); if neither fits, stop and ask.")
         if any(code_rule(f) for f in found):
-            remedy += (" For a code rule (comment history, commented-out code, version suffix, settings word, missing "
-                       "description, nesting, table LaTeX), change the line as its finding says (/kit:code, "
-                       "\"Comments and names\"). A real exception ends the line with `# allowed: <reason>`, or "
+            remedy += (" For a code rule (comment history, reference, commented-out code, version suffix, settings "
+                       "word, missing description, nesting, table LaTeX), change the line as its finding says "
+                       "(/kit:code, \"Comments and names\"). A real exception ends the line with `# allowed: <reason>`, or "
                        "`# literal: <reason>` for a settings word.")
         if any(NOT_FORMATTED in f for f in found):
             remedy += (" For a file that is not formatted, run kit format <file>, which lays it out by the project's "

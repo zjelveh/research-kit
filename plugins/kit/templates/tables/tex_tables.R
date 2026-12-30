@@ -1,4 +1,4 @@
-# The paper's LaTeX tables, written by research-kit's table writer (table writer spec). The project owns this file and
+# The paper's LaTeX tables, written by research-kit's table writer. The project owns this file and
 # may edit it. A driver builds the paper's style once from the table_* settings in analysis/params.yml, with
 # table_style(param), and passes it to every function. A table that needs one setting changed gives it as an argument,
 # as size = "scriptsize" does.

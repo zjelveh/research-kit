@@ -41,7 +41,7 @@ from kitlib import KitError, find_project, git  # noqa: E402
 # The steps of the work (spec §3.1), and the kinds of finding each takes.
 STEPS = (
     ("layout", ("not formatted",)),
-    ("comments", ("comment history", "commented-out code", "missing description")),
+    ("comments", ("comment history", "reference", "commented-out code", "missing description")),
     ("names and values", ("number", "date", "path", "settings word", "version suffix", "function", "near copy",
                           "nesting", "parameter use")),
     ("tables", ("table LaTeX",)),

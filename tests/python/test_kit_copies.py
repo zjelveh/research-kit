@@ -5,6 +5,7 @@ import pytest
 
 import code_format
 import lint_code
+import references
 import scaffold
 from build_fixture import CONFIG, git, minimal_project, write
 from kitlib import PLUGIN_ROOT
@@ -69,6 +70,13 @@ def test_a_copy_is_formatted_with_the_scaffolds_settings(tmp_path, kit, rel):
 def test_a_copy_passes_the_commit_check_as_a_new_file(tmp_path, kit, rel):
     p = project_with(tmp_path, kit, rel)
     assert lint_code.changed(p, [rel], base=None) == []
+
+
+@pytest.mark.parametrize("kit", sorted({kit for kit, _ in COPIES} | {"templates/project/analysis/params.yml"}))
+def test_a_copy_cites_no_decision_plan_or_spec(kit):
+    """A project can't edit the kit's copies, and the package's build doesn't change them."""
+    lines = (PLUGIN_ROOT / kit).read_text(encoding="utf-8").split("\n")
+    assert [r.text for line in lines for r in references.Reader().references(line)] == []
 
 
 @pytest.mark.parametrize("kit", sorted({kit for kit, _ in COPIES}))

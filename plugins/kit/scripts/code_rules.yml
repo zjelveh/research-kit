@@ -10,9 +10,15 @@ rules:
     name: comment history
     text: A comment or docstring has no history. Dates, approvals, reviews, numbered plan steps and what changed go in
       the commit message. A year in a citation, a date after "accessed", a date in the data written with its month name
-      (January 1, 2016) and a decision pointer such as D-125 may stay.
+      (January 1, 2016) and a plan's name with a date in it (the rule on references) may stay.
     source: The style rules approved for an earlier replication package, and the dated comments measured in five kit
       projects.
+    checked: commit
+  - id: reference
+    name: reference
+    text: The number of a decision or a claim (D-125), or the name of a plan, spec or note, goes in brackets after the
+      reason, on one line. A replication package leaves the brackets out, so the comment must make sense without them.
+    source: Decision numbers in the comments of the code that five papers run, which a replicator can't look up.
     checked: commit
   - id: commented
     name: commented-out code
@@ -66,6 +72,13 @@ rules:
     name: plain comments
     text: Comments are short, plain sentences, one idea each, with no chains of clauses joined by semicolons.
     source: The comments measured in five kit projects, which copy the kit's long instruction sentences.
+    checked: review
+  - id: literal_words
+    name: literal words
+    text: Comments and names use the paper's words for each sample, comparison and estimate, in their literal sense. No
+      figurative or vague phrase, and no label that only the authors use. Write "stores open on Sundays against
+      stores closed on Sundays", not "the clean comparison".
+    source: A phrase for a comparison that is all through one project's code and never in its paper.
     checked: review
   - id: people
     name: no names of people

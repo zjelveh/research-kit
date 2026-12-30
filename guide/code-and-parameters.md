@@ -116,11 +116,12 @@ The code repo's pre-commit hook flags these, on the lines a commit adds or chang
 
 ### Code rules for new code
 
-The same commit hook checks seven rules on new and changed lines:
+The same commit hook checks eight rules on new and changed lines:
 
 | Rule | What it refuses | What may stay |
 |---|---|---|
-| Comment history | A date such as 2026-12-19, an approval, a review round, a numbered plan step or "previously" in a comment | A year in a citation, a date after "accessed", a date with its month name (January 1, 2016), a decision number such as `D-125` |
+| Comment history | A date such as 2026-12-19, an approval, a review round, a numbered plan step or "previously" in a comment | A year in a citation, a date after "accessed", a date with its month name (January 1, 2016) |
+| Reference | The number of a decision or a claim, or the name of a plan, spec or note, in a comment outside brackets | A reference in brackets after the reason, such as `(D-125)`. The replication package leaves it out. |
 | Commented-out code | A comment that is code | |
 | Version suffix | A new name that ends in `_v2`, `_new`, `_old`, `_tmp`, `_final` or `_bak` | A question such as `is_new` |
 | Settings word | A unit of time that sets a calculation, such as `to_period("Q")` in Python or `floor_date(d, "month")` in R, and text such as `"60 days"` | The same text as a label |
@@ -139,6 +140,7 @@ code:
   short_forms: [gdp, hh]         # abbreviations a name may use
   fixed_names: [score_final]     # names used outside the code, such as a saved file's columns
   settings_words: [semester]     # more units of time
+  reference_marks: [R-]          # the letters before the numbers of your own records
 ```
 
 ### Layout

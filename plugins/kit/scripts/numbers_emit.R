@@ -1,4 +1,4 @@
-# research-kit: emit a paper's numbers (languages spec §5.1; numbers without the kit spec §4). Base R only.
+# research-kit: emit a paper's numbers. Base R only.
 # make_numbers.R sources this file and calls emit_numbers(entries) once. Under the kit's numbers_build.py
 # (KIT_NUMBERS_OUT set), it hands the entries to the builder, which keeps the claims ledger. Run on its own, as the
 # project's copy in analysis/numbers/, it writes this script's block of the paper's numbers.tex (the numbers_tex

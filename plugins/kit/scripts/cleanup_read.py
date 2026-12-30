@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kit_params  # noqa: E402
+from code_rules import reads_docstrings  # noqa: E402
 from code_scan import lines_of, r_file, split_comment  # noqa: E402
 from kitlib import KitError  # noqa: E402
 
@@ -30,7 +31,6 @@ ROXYGEN = re.compile(r"^\s*#'\s?(.*)")
 # The packages a script asks `uv run` for, in comments (PEP 723).
 SCRIPT_BLOCK = re.compile(r"(?m)^# /// script\s*$\n((?:#(?: .*)?\n)+?)# ///\s*$")
 BELOW = 40                                                      # literal: characters that name the code below a tag
-HELP = ("description", "epilog", "usage", "help")               # arguments whose text is only shown as help
 MODULE_NAMES = {"__file__", "__name__", "__doc__", "__builtins__", "__spec__", "__loader__", "__package__", "__path__",
                 "__annotations__", "__class__", "__qualname__", "__module__", "__debug__"}
 SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -294,15 +294,6 @@ def _docstrings(tree: ast.Module) -> dict[str, str | None]:
     return out
 
 
-def _reads_docstrings(tree: ast.Module) -> tuple[bool, bool]:
-    """Whether code shows a docstring as a program's help, and whether it uses one in another way."""
-    shown = {id(k.value) for n in ast.walk(tree) if isinstance(n, ast.Call) for k in n.keywords if k.arg in HELP}
-    reads = [id(n) in shown for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "__doc__"
-             or isinstance(n, ast.Attribute) and n.attr in ("__doc__", "getdoc")
-             or isinstance(n, ast.Name) and n.id == "getdoc"]
-    return any(reads), not all(reads)
-
-
 def _tree(data: bytes) -> ast.Module | str:
     """The file's syntax tree, or why it has none. Read as bytes, so a coding line counts."""
     try:
@@ -331,7 +322,7 @@ def _docstring_change(a: ast.Module, b: ast.Module, old: bytes, new: bytes) -> t
     pairs = [(x or "", now[k] or "") for k, x in docs.items() if k in now and x != now[k]]
     if not pairs:
         return None, ""
-    shown, uses = _reads_docstrings(b)
+    shown, uses = reads_docstrings(b)
     if not uses:
         return None, "it prints its docstring (__doc__), which changed" if shown else ""
     texts = [text.split("\n") for text in pairs[0]]

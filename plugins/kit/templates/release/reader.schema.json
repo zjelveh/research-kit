@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scripts", "places"],
+  "properties": {
+    "scripts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "what", "makes"],
+        "properties": {
+          "file": {"type": "string"},
+          "what": {"type": "string"},
+          "makes": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "places": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "text", "kind", "unclear"],
+        "properties": {
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "text": {"type": "string"},
+          "kind": {"type": "string", "enum": ["term", "reason", "reference", "vague", "name", "number", "contradiction", "wording"]},
+          "unclear": {"type": "string"}
+        }
+      }
+    }
+  }
+}

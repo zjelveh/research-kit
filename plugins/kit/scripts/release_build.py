@@ -28,7 +28,8 @@ import check_inputs
 import frozen
 import pipeline
 import release
-from code_scan import READER_FILES, lines_of
+import release_comments
+from code_scan import READER_FILES, lines_of, own_path
 from kitlib import PLUGIN_ROOT, KitError
 
 KIT_PARTS = ("software", "inputs", "programs", "instructions", "outputs")
@@ -160,8 +161,9 @@ def readme_source(ctx: release.Ctx, draft: bool) -> tuple[str | None, str, list[
     return text, SOURCE, []
 
 
-def readme_problems(text: str, name: str = SOURCE) -> list[str]:
-    """A section still to fill, and a KIT placeholder missing, repeated or unknown."""
+def readme_problems(text: str, name: str = SOURCE, reader=None) -> list[str]:
+    """A section still to fill, a KIT placeholder missing, repeated or unknown, and a reference a replicator can't
+    look up (reader: a references.Reader)."""
     out = []
     for m in FILL.finditer(text):
         n = text.count("\n", 0, m.start()) + 1
@@ -175,6 +177,9 @@ def readme_problems(text: str, name: str = SOURCE) -> list[str]:
                        "write that part")
         elif found[part] > 1:
             out.append(f"{name}: the placeholder <!-- KIT: {part} --> is there {found[part]} times: keep one")
+    for n, line in enumerate(lines_of(text), 1):
+        if reader is not None and (hits := reader.references(line)):
+            out.append(f"{name}:{n}: \"{hits[0].text}\": a replicator can't look it up: take it out")
     for part in sorted(set(found) - set(KIT_PARTS)):
         out.append(f"{name}: <!-- KIT: {part} --> is no part the kit writes ({', '.join(KIT_PARTS)})")
     return out
@@ -571,9 +576,10 @@ class Plan:
 def out_problem(out: Path, ctx: release.Ctx) -> str | None:
     if out.exists() or out.is_symlink():
         return f"{out} exists: give a new folder"
-    listing = Path(str(out) + ".unused.txt")
-    if listing.exists() or listing.is_symlink():
-        return f"{listing} exists (the build writes its list of unused files there): move it, or give another folder"
+    for end, what in ((".unused.txt", "unused files"), (".comments.txt", "changed comments")):
+        listing = Path(str(out) + end)
+        if listing.exists() or listing.is_symlink():
+            return f"{listing} exists (the build writes its list of {what} there): move it, or give another folder"
     real = Path(os.path.realpath(out))
     for what, d in (("the code repo", ctx.project), ("the paper clone", ctx.paper)):
         if d is None:
@@ -609,6 +615,49 @@ def plan_code(ctx: release.Ctx, plan: Plan) -> None:
                 plan.items.append(Item(safe_rel(path), target=target))
             else:
                 plan.left["a link to a file left out, or outside the package"] += 1
+
+
+def plan_comments(ctx: release.Ctx, plan: Plan) -> tuple[list[str], dict[str, release_comments.FileRead]]:
+    """Give each planned code and settings file the text without its brackets of references (release reader spec
+    §3.5), after checking that the code is the same. What stays to fix in the last commit's files, as the audit says
+    it, and the files that changed."""
+    reader = release.reference_reader(ctx)
+    found, items = {}, {i.rel: i for i in plan.items if i.target is None and i.repo == ctx.project
+                        and own_path(i.rel, ctx.cfg) and release_comments.reads(i.rel, i.size)}
+    with Blobs(ctx.project) as blobs:
+        for rel, item in items.items():
+            data = blobs.read(item.sha)
+            if not release_comments.kits_own(rel, data):
+                found[rel] = data, release_comments.read_file(rel, data, reader)
+    for rel in release_comments.same_code(found):
+        found[rel] = found[rel][0], release_comments.as_it_is(rel, found[rel][0], reader)
+    changed = {rel: new for rel, (_, new) in found.items() if new.changed}
+    for rel, new in changed.items():
+        items[rel].data, items[rel].size = new.data, len(new.data)
+    return release.comment_lines(ctx, {rel: new for rel, (_, new) in found.items()}), changed
+
+
+def comment_list(changed: dict[str, release_comments.FileRead]) -> str:
+    """Each comment line the package has in another form than the project, as it was and as it is."""
+    return "\n".join(f"{release.shown_path(rel)}:{n}\n  was: {a.strip()}\n  is:  {b.strip()}\n"
+                     for rel, new in sorted(changed.items()) for n, a, b in new.changed)
+
+
+def run_order(ctx: release.Ctx) -> list[str]:
+    """The packaged R, Python and shell files the paper runs: the run-alls' steps in order, what else they run, then
+    the library."""
+    lib = tuple(x.rstrip("/") + "/" for x in ctx.library)
+    steps = [s.path for s in pipeline.run_all_steps(ctx.project, ctx.texts, ctx.starts or [], ctx.library)]
+    rest = sorted(ctx.run, key=lambda f: (f.startswith(lib), f)) if lib else sorted(ctx.run)
+    return [f for f in dict.fromkeys([*(ctx.starts or []), *steps, *rest])
+            if f in ctx.head and f in ctx.run and not release.left_out(f, ctx)]
+
+
+def settings_read(ctx: release.Ctx) -> list[str]:
+    """The packaged YAML files that the paper's pipeline reads."""
+    unused = release.aside(ctx)
+    return sorted(f for f in ctx.head if f.lower().endswith((".yml", ".yaml")) and f not in unused
+                  and not release.left_out(f, ctx))
 
 
 def paper_entries(ctx: release.Ctx, a: release.Audit) -> tuple[dict, list[str]]:
@@ -689,7 +738,10 @@ def write_plan(plan: Plan, pkg: Path) -> None:
         if item.target is not None:
             continue
         if item.data is not None:
-            dest_of(item.rel).write_bytes(item.data)
+            dest = dest_of(item.rel)
+            dest.write_bytes(item.data)
+            if item.mode == "100755":
+                dest.chmod(0o755 & ~current_umask())
         elif item.src is not None:
             shutil.copyfile(item.src, dest_of(item.rel))
         else:
@@ -744,7 +796,7 @@ def kit_version() -> str:
         return "unknown"
 
 
-def release_json(ctx: release.Ctx, a: release.Audit, draft: bool = False) -> dict:
+def release_json(ctx: release.Ctx, a: release.Audit, draft: bool = False, changed: dict | None = None) -> dict:
     return {
         "format": 1,
         "draft": draft,
@@ -759,6 +811,9 @@ def release_json(ctx: release.Ctx, a: release.Audit, draft: bool = False) -> dic
         "run_alls": [{"script": ra, "args": ctx.cfg.get("run_all_args", {}).get(ra, ""),
                       "command": command(ctx, ra)} for ra in ctx.starts or []],
         "run_switches": run_switches(ctx),
+        "scripts": run_order(ctx),
+        "settings": settings_read(ctx),
+        "references_left_out": {rel: new.brackets for rel, new in sorted((changed or {}).items())},
         "inputs": [{"param": e["param"], "files": e.get("files"), "sha256": e["sha256"], "bytes": int(e["bytes"])}
                    for e in ctx.inputs],
     }
@@ -795,6 +850,15 @@ def sweep(out: Path) -> list[str]:
                 shutil.rmtree(d, ignore_errors=True)
                 gone.append(d.name)
     return gone
+
+
+def write_beside(out: Path, end: str, text: str) -> Path:
+    """A new file beside the package, never over another one or through a link."""
+    listing = Path(str(out) + end)
+    fd = os.open(listing, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return listing
 
 
 def build(project: Path, out: Path, draft: bool) -> int:
@@ -845,7 +909,8 @@ def _build(project: Path, out: Path, draft: bool) -> int:
             readme_lines.append(f"{SOURCE} was missing, so the kit wrote it from its template: write the sections "
                                 "it marks to fill, then commit it")
     elif source is not None:
-        readme_lines += readme_problems(source, "the template" if where == "the template" else SOURCE)
+        readme_lines += readme_problems(source, "the template" if where == "the template" else SOURCE,
+                                        release.reference_reader(ctx))
         if not draft and SOURCE in release.dirty(ctx.project):
             readme_lines.append(f"{SOURCE} has uncommitted changes: commit them (the build reads it from HEAD)")
     entries, link_lines = paper_entries(ctx, a)
@@ -858,14 +923,34 @@ def _build(project: Path, out: Path, draft: bool) -> int:
         return 1
     plan = Plan()
     plan_code(ctx, plan)
+    comment_lines, changed = plan_comments(ctx, plan)
     plan_results(ctx, entries, plan)
+    if (more := [line for line in comment_lines if line not in lines]) and not draft:
+        print("release: build refused: the last commit's files have references a replicator can't follow:")
+        print("\n".join(f"  {line}" for line in more))
+        return 1
+    lines += more
     found = release.Found()
     scan_plan(plan, found)                             # nothing is written until the scan has passed
     numbers_rel = PurePosixPath(ctx.cfg["numbers_tex"]).as_posix().removeprefix("./")
     numbers_text = plan.text(numbers_rel)
-    generated = {"release.json": json.dumps(release_json(ctx, a, draft), indent=2) + "\n"}
+    generated = {"release.json": json.dumps(release_json(ctx, a, draft, changed), indent=2) + "\n"}
     if numbers_text is not None:
         generated["numbers_sources.md"] = numbers_sources(numbers_text)
+    made = {"README.md": readme(ctx, a, source, plan.text, numbers_text, []),
+            "numbers_sources.md": generated.get("numbers_sources.md", "")}
+    reader = release.reference_reader(ctx)
+    named = (check_inputs.WHERE, frozen.FROZEN)   # their reasons are in the README, so said once
+    known = " ".join([*readme_lines, *(line for line in lines if line.startswith(named))])
+    late = [f"{name}: \"{r.text}\", from the text the kit writes it from (an input's or a frozen result's reason, a "
+            "table's caption, a number's source): a replicator can't look it up: take it out there"
+            for name, text in made.items() for r in dict.fromkeys(
+                r for row in lines_of(text) for r in reader.numbers(row)) if f'"{r.text}"' not in known]
+    if late and not draft:
+        print("release: build refused: the package's own files would have references a replicator can't follow:")
+        print("\n".join(f"  {line}" for line in dict.fromkeys(late)))
+        return 1
+    readme_lines += dict.fromkeys(late)
     todo = (lines + readme_lines + link_lines + places(found) + unscanned_line(found)) if draft else []
     for _ in range(3):                                 # the README, rescanned once its draft list is added
         generated["README.md"] = readme(ctx, a, source, plan.text, numbers_text,
@@ -910,12 +995,14 @@ def _build(project: Path, out: Path, draft: bool) -> int:
     if found.unscanned:
         print(f"  not scanned for leaks, the scan couldn't read them ({len(found.unscanned)}):")
         print("\n".join(f"    {release.shown_path(r)} ({why})" for r, why in found.unscanned))
+    if changed:
+        listing = write_beside(out, ".comments.txt", comment_list(changed))
+        rows = sum(len(new.changed) for new in changed.values())
+        print(f"  references left out of {rows} comment line{'s' if rows > 1 else ''} in {len(changed)} "
+              f"file{'s' if len(changed) > 1 else ''}, each as it was and as it is in {listing}")
     unused = release.unused_files(ctx)
     if unused:
-        listing = Path(str(out) + ".unused.txt")
-        fd = os.open(listing, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o666)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("".join(f"{release.shown_path(f)}\n" for f in unused))
+        listing = write_beside(out, ".unused.txt", "".join(f"{release.shown_path(f)}\n" for f in unused))
         print(f"  {len(unused)} kept files no pipeline file runs or reads (candidates for release_exclude:), listed "
               f"in {listing}")
     return 0

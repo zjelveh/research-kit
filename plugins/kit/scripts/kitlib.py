@@ -173,14 +173,16 @@ def load_config(project: Path) -> dict:
     return data
 
 
-CODE_KEYS = ("short_forms", "fixed_names", "settings_words")
+CODE_KEYS = ("short_forms", "fixed_names", "settings_words", "reference_marks")
 CODE_WORD_RE = re.compile(r"[a-z0-9]*[a-z][a-z0-9]*")
+MARK_RE = re.compile(r"[A-Za-z]{1,10}-?")
 R_NAME_RE = re.compile(r"(?:[A-Za-z]|\.(?![0-9]))[A-Za-z0-9._]*")
 
 
 def _check_code(path: Path, code) -> None:
     """The `code:` heading: a mapping with only CODE_KEYS, each a list of non-empty strings. A short form or settings
-    word is lowercase letters and digits, with at least one letter; a fixed name is an R or a Python name."""
+    word is lowercase letters and digits, with at least one letter; a fixed name is an R or a Python name; a reference
+    mark is letters, with or without a hyphen (R-)."""
     if not isinstance(code, dict):
         raise KitError(f"{path}: 'code' must be a mapping with {', '.join(CODE_KEYS)} (each a list), got {code!r}")
     for key, items in code.items():
@@ -189,7 +191,9 @@ def _check_code(path: Path, code) -> None:
         if not isinstance(items, list) or not all(isinstance(x, str) and x.strip() for x in items):
             raise KitError(f"{path}: 'code.{key}' must be a list of non-empty strings, got {items!r}")
         for x in items:
-            if key != "fixed_names" and not CODE_WORD_RE.fullmatch(x):
+            if key == "reference_marks" and not MARK_RE.fullmatch(x):
+                raise KitError(f"{path}: 'code.{key}': {x!r} is not up to ten letters, with or without a hyphen")
+            if key in ("short_forms", "settings_words") and not CODE_WORD_RE.fullmatch(x):
                 raise KitError(f"{path}: 'code.{key}': {x!r} is not lowercase letters and digits with a letter")
             if key == "fixed_names" and not (x.isidentifier() or R_NAME_RE.fullmatch(x)):
                 raise KitError(f"{path}: 'code.{key}': {x!r} is not an R or Python name")
