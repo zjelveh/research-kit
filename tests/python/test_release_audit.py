@@ -1116,3 +1116,20 @@ def test_a_file_name_shaped_like_an_address_is_not_printed(tmp_path):
 def test_dates_in_the_parameter_files_comments_are_a_line(tmp_path):
     [line] = comments_of(tmp_path, {}, params=PARAMS + "# The share (approved 2031-02-03)\nshare: 0.5\n")
     assert line.startswith('analysis/params.yml:9: "approved"') and "goes in the commit message" in line
+
+
+# --- the settings and the decisions behind them (decisions spec 3.4) --------------------------------------------------
+def test_what_waits_for_the_user_stops_a_release(tmp_path):
+    decisions = ("# Decisions\n\n### D-012 — 21 days (2031-02-03)\n**Decision:** 21 days.\n\n### D-020 — 35 days "
+                 "(2031-03-01)\n**Replaces:** D-012\n**What rested on it:**\n- branches: open, small ones\n"
+                 "**Decision:** 35 days.\n")
+    extra = ("# Loan window (D-012).\nloan_days: 21\n# Rows (proposed).\nrows_by: 'week'\n# Old.\nold: 3\n"
+             "# Seed (D-099).\nseed: 4\n# Line width (look).\nwidth: 2\n")
+    p = project(tmp_path, {"state/DECISIONS.md": decisions}, params=PARAMS + extra)
+    a, text = audit(p)
+    found = "\n".join(lines(a, release.SETTINGS))
+    assert "analysis/params.yml:12: rows_by = 'week' is proposed" in found
+    assert "setting loan_days names D-012, replaced by D-020: apply the change" in found
+    assert "D-020 leaves branches open" in found and "seed names D-099, which state/DECISIONS.md doesn't have" in found
+    assert len(lines(a, release.SETTINGS)) == 4 and "## The settings" in text
+    assert any(n.startswith("1 of 5 analysis settings name no decision") for n in a.notes)

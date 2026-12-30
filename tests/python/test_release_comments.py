@@ -111,14 +111,17 @@ def test_the_comments_and_the_values_of_a_settings_file_are_told_apart():
     assert time.monotonic() - start < 5
 
 
-def test_dates_and_approvals_in_the_comments_of_a_settings_file_are_history():
+@pytest.mark.parametrize("older", [False, True])
+def test_dates_and_approvals_in_the_comments_of_a_settings_file_are_history(older):
     header = (PLUGIN_ROOT / "templates/project/analysis/params.yml").read_text()
+    if older:                                      # the header that projects made before kit 0.26 have
+        header = header[:header.index("# relative to")] + "".join(f"{x}\n" for x in comments.OLDER_HEADER_LINES) + "\n"
     text = (f"{header}\n# The first month (approved 2031-02-03)\nfirst: '2030-01-01'\n"
             "# The last, D-012 (docs/2031-02-03-a.md)\nlast: 6 # since 2031-02-05\n"
             "# A form, 2031-02-06 (release-ok: its date)\nform: 1\n"
             "# Rates by county, accessed 2031-02-07\nrates: 'data/2031-02-08.csv'\n")
     first = len(header.split("\n")) + 1
-    assert "needs approval" in header
+    assert ("needs approval" in header) is older
     assert read("analysis/params.yml", text).history == [(first, "approved"), (first + 3, "2031-02-05")]
 
 
@@ -260,3 +263,14 @@ def test_what_passes_the_commit_check_leaves_no_reference_in_the_package(rel, co
     assert passes == (out.comments == [])
     if passes and "allowed" not in comment:
         assert not any(READER.references(line) for line in lines_of(out.data.decode()))
+
+
+def test_the_marks_of_the_projects_settings_are_left_out(tmp_path):
+    text = ("# Parameters (research-kit).\n\n# Loan window, in days (D-012).\na: 21\n# Seed (technical).\nb: 4\n"
+            "# Line width (look)\nc: 2\n# A lost card, source: the codebook (fact).\nd: 9\n# Visits (D-012) (moved).\ne: 7\n"
+            "# Unit (proposed).\nf: 'week'\n# What it may look like (look and feel).\ng: 1\n")
+    out = read("analysis/params.yml", text)
+    assert out.data.decode() == text.replace(" (D-012)", "").replace(" (technical)", "").replace(" (look)", "") \
+        .replace(" (fact)", "").replace(" (moved)", "")
+    assert "(proposed)" in out.data.decode() and not out.comments
+    assert read("other/params.yml", "# Seed (technical).\nb: 4\n").data == b"# Seed (technical).\nb: 4\n"

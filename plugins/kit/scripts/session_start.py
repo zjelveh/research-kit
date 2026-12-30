@@ -14,9 +14,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import code_format  # noqa: E402
+import decision_log  # noqa: E402
 import hook_rules  # noqa: E402
 import lint_numbers  # noqa: E402
 import codex_review  # noqa: E402
+import settings_check  # noqa: E402
 from check_state_size import allotment  # noqa: E402
 from kitlib import (PLUGIN_ROOT, GitTimeout, KitError, atomic_write, find_lit, find_project, git,  # noqa: E402
                     git_deadline, in_effect, in_linked_worktree, link_stable, load_config, load_limits, read_env)
@@ -94,8 +96,33 @@ def lint_status(project: Path, cfg: dict, gate: str, source: str, label: str) ->
     return f"numbers ({label}): ok ({count} <= {base})"
 
 
+DECISIONS_LINE, DESIGN_LINE = "DECISIONS: ", "THE DESIGN NOW: "
+NAMES_SHOWN = 3
+ASK = ". Show them to the user in your first answer"
+
+
+def decision_lines(project: Path, source: str | None) -> list[str]:
+    """What waits for the user (decisions spec §3.4) and what is wrong with "The design now", at most a line each."""
+    if not (project / decision_log.DECISIONS).is_file():
+        return []
+    found, log, lines = settings_check.now(project)
+    w, out = settings_check.waiting(found, log, lines), []
+    if w:
+        names = [s.name for s in w.proposed]
+        more = f", +{len(names) - NAMES_SHOWN} more" if len(names) > NAMES_SHOWN else ""
+        said = [f"{len(names)} proposed setting{'s' * (len(names) > 1)} ({', '.join(names[:NAMES_SHOWN])}{more})"] \
+            if names else []
+        said += [f"{len(w.to_apply)} change{'s' * (len(w.to_apply) > 1)} to apply"] if w.to_apply else []
+        said += [f"{len(w.open)} open question{'s' * (len(w.open) > 1)}"] if w.open else []
+        ask = ASK if source in ("startup", "clear") else ""
+        out.append(f"{DECISIONS_LINE}{', '.join(said)}{ask} (kit decisions.py open)")
+    if wrong := decision_log.design_problems(lines, log):
+        out.append(f"{DESIGN_LINE}{len(wrong)} to fix, first {wrong[0]} (kit decisions.py check)")
+    return out
+
+
 def is_priority(line: str) -> bool:
-    return (line.startswith("ERROR") or line.startswith("NUMBERS LINT REGRESSION")
+    return (line.startswith(("ERROR", DECISIONS_LINE, DESIGN_LINE)) or line.startswith("NUMBERS LINT REGRESSION")
             or (line.startswith("Overleaf:") and "new commits" in line))
 
 
@@ -225,6 +252,10 @@ def build_context(cwd: Path, hook_input: dict, limits: dict, rules: str | None, 
         status += code_format.status(project, list(cfg["languages"]))
     except STEP_ERRORS as e:
         status.append(f"ERROR formatting: {e}")
+    try:
+        status += decision_lines(project, hook_input.get("source"))
+    except Exception as e:      # a bug here must not cost the session its rules and state (decisions spec §3.4)
+        status.append(f"ERROR decisions: {type(e).__name__}: {e}")
     paper = project / cfg["paper_dir"]
     with git_deadline(limits["git_budget_seconds"]) as budget:
         if hook_input.get("session_id"):

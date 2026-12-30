@@ -22,6 +22,7 @@ Use `/kit:release` before a submission, or to see how far a project is from a re
 | The tree | Uncommitted changes to files the package would hold, pipeline files the last commit lacks, results not committed in the paper clone |
 | The run-all | A run-all rule broken |
 | The results | Each table and figure the manuscript includes that no pipeline script writes, and a `numbers.tex` that doesn't come from the standalone emitter |
+| The settings | Settings you haven't approved, open questions about earlier decisions, and changes a decision asks for that haven't been made |
 | The data | Files the pipeline reads that the package wouldn't hold (not tracked, made, frozen or declared), and paths that exist only on this machine |
 | The package's contents | Files the pipeline runs or reads that the package would leave out |
 | The comments | Decision numbers, plans and notes that a replicator can't look up, and dates and approvals |

@@ -35,6 +35,7 @@ import pipeline  # noqa: E402
 from code_scan import (CALL, CODE_SUFFIXES, ENTRY_POINTS, classify, code_files, kits_reader,  # noqa: E402
                        library_folders, git_names, lines_of, literals, parse_python, py_functions, r_functions,
                        split_comment)
+from kit_params import is_label  # noqa: E402
 from kitlib import CONFIG_REL, KitError, find_project, load_config  # noqa: E402
 
 REPEAT_LINES = 6
@@ -46,13 +47,6 @@ READER = re.compile(r"(?<![\w.])(?:read\.csv|read\.table|read\.dta|read_csv|read
                     r"read_rds|read_parquet|read_feather|read_dta|read_sav|read_excel|open_dataset|"
                     r"(?:pd\.|pandas\.)?read_(?:csv|parquet|feather|stata|excel|pickle|json|table|fwf|spss|hdf|sas)|"
                     r"pq\.read_table|np\.load|pickle\.load)\s*\(")
-
-
-LABELS = ("label_", "texlabel_")
-
-
-def is_label(name: str) -> bool:
-    return name.startswith(LABELS)
 
 
 @functools.lru_cache(maxsize=1)

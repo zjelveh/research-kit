@@ -48,6 +48,10 @@ COPY = ("No stored copy of {key}: store the source with /kit:lit (sources.py add
 DOWNLOAD = "You downloaded {path}. Store it now with /kit:lit (sources.py add), so the project keeps a copy."
 SEARCH = ("Searches for sources (papers, laws, court opinions, reports) go through /lit:search; the deep-research skill "
           "runs only when the user asks for it by name. If this search isn't for sources, run it again.")
+SETTING = ("A new or changed analysis setting needs a mark at the end of its comment, before the full stop: {found}. Use "
+           "(D-NNN) for the decision whose text gives this value, or (proposed) for your own choice, which the user "
+           "sees until they decide. /kit:code has the other marks. If the choice can change a result, ask the user "
+           "first. Then make the change again.")
 LAYOUT = ("Tables and figures start in /kit:tables or /kit:figures: read their idioms, agree the comparison and the "
           "message with the user, and let the user choose the idiom before drafting or changing a layout. If that's "
           "done, make the change again.")
@@ -594,6 +598,15 @@ def code_rules_broken(a: Action) -> list:
                                writes_plain_tables(a))
 
 
+def settings_unmarked(a: Action) -> list:
+    """The analysis settings that an edit of analysis/params.yml leaves new or changed without a mark (decisions spec
+    §3.2), in a project with a decisions file."""
+    if a.rel != "analysis/params.yml" or a.texts is None or not (a.project / "state" / "DECISIONS.md").is_file():
+        return []
+    import settings_check
+    return settings_check.unmarked(*a.texts, settings_check.top_folders(a.project))
+
+
 def writes_plain_tables(a: Action) -> bool:
     """Whether the library has the kit's plain_tables file for the changed file's language, the commit check's own test
     for the rule on table LaTeX. When a library folder is missing, the rule is off."""
@@ -929,6 +942,8 @@ RULES = [
     Rule("typed numbers", FILE_TOOLS, True, typed_numbers, numbers_reason, lambda f: "numbers"),
     Rule("new code file", frozenset({"Write"}), True, new_code, lambda found: CODE, lambda f: "code"),
     Rule("code rules", FILE_TOOLS, True, code_rules_broken, code_rules_reason, lambda f: f"code:{f.kind}"),
+    Rule("setting", FILE_TOOLS, True, settings_unmarked, lambda found: SETTING.format(found=", ".join(found)),
+         lambda f: "setting"),
     Rule("citation", FILE_TOOLS, True, citations, lambda found: COPY.format(key=", ".join(found)),
          lambda f: f"cite:{f}"),
     Rule("web search", frozenset({"WebSearch", "Skill"}), True, search, lambda found: SEARCH, lambda f: "search"),

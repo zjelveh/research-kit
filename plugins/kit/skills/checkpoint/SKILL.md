@@ -30,8 +30,13 @@ Update `state/CURRENT_STATE.md`. Its sections are fixed: Goal, Blocker, Next ste
 
 1. **Goal**: update only if it changed this session.
 2. **Blocker**: what stops progress now, with the exact command that reproduces it, or `None.`
-3. **Next steps**: a numbered list, first step first, concrete enough to start without rereading this conversation.
-4. **Last 3 sessions**: newest first. This session's entry is keyed by its id. If an entry with this id exists, update it in place; otherwise add it at the top:
+3. **What waits for the user**: run
+   ```
+   "${CLAUDE_PLUGIN_ROOT}/bin/kit" decisions.py --project "${CLAUDE_PROJECT_DIR}" open
+   ```
+   It lists the settings marked `(proposed)`, the changes a decision asks for that haven't been made, and the open questions about earlier decisions. For each proposed setting, show the user its value, what it means for the results and the other options, and ask. Once they approve it, replace `(proposed)` with the decision that gives the value, or write that decision first ("A decision" below); one decision may cover several settings. Without their answer the setting stays `(proposed)`: don't give it another mark. Ask the open questions too, and write each answer in its decision's list. Make the changes that need no rerun, and put the others in Next steps.
+4. **Next steps**: a numbered list, first step first, concrete enough to start without rereading this conversation.
+5. **Last 3 sessions**: newest first. This session's entry is keyed by its id. If an entry with this id exists, update it in place; otherwise add it at the top:
    ```
    ### YYYY-MM-DD — <session id>
    Done: <what was done>
@@ -40,13 +45,13 @@ Update `state/CURRENT_STATE.md`. Its sections are fixed: Goal, Blocker, Next ste
    Open threads: <what is unfinished or undecided>
    ```
    The date is the `started` date. With more than 5 commits in a repo, give the count and the 5 most recent.
-5. **Archive**: move every entry beyond the newest three to the end of `state/archive/sessions-YYYY.md` (the entry's year), oldest first. Create the file with a `# Sessions YYYY` heading if it doesn't exist.
-6. **Size**: run
+6. **Archive**: move every entry beyond the newest three to the end of `state/archive/sessions-YYYY.md` (the entry's year), oldest first. Create the file with a `# Sessions YYYY` heading if it doesn't exist.
+7. **Size**: run
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" check_state_size.py --project "${CLAUDE_PROJECT_DIR}"
    ```
    and report the size against the allotment. Exit 1 (over budget): condense the session entries and Next steps, move anything worth keeping to the archive file, tell the user what was cut, and re-run. If it can only fit by cutting the Goal, the Blocker or live next steps, stop and ask. Exit 2: stop and ask.
-7. **Sources**: run
+8. **Sources**: run
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" sources.py strays --project "${CLAUDE_PROJECT_DIR}"
    ```
@@ -56,17 +61,7 @@ Update `state/CURRENT_STATE.md`. Its sections are fixed: Goal, Blocker, Next ste
 
 Quick mode, then:
 
-1. **Decisions**: for each decision made this session, propose an entry for `state/DECISIONS.md` and add it only with approval:
-   ```
-   ### D-NNN — Title (YYYY-MM-DD)
-   **Decision:** ...
-   **Rejected:** each alternative and why
-   **Rationale:** ...
-   ```
-   NNN is the next number after the highest existing one. Then regenerate the index (never edit it by hand):
-   ```
-   "${CLAUDE_PLUGIN_ROOT}/bin/kit" decisions_index.py --project "${CLAUDE_PROJECT_DIR}"
-   ```
+1. **Decisions**: for each decision made this session that `state/DECISIONS.md` doesn't have, propose an entry and add it only with approval ("A decision" below).
 2. **Pointers**: run
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" check_pointers.py --project "${CLAUDE_PROJECT_DIR}"
@@ -85,9 +80,78 @@ Quick mode, then:
    Then report its summary line, any warning line, and the items it lists. Report only. If it exits 2, report its error line and go on: this step never stops the checkpoint.
 9. **Library**: run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" sources.py check --project "${CLAUDE_PROJECT_DIR}"` and report its lists: references without a stored copy, lost files, files that aren't in the index, files waiting in the inbox. Report only, as in step 8; `/kit:lit` has what each one asks.
 
+## A decision
+
+An entry in `state/DECISIONS.md`:
+```
+### D-NNN — Title (YYYY-MM-DD)
+**Decision:** what was chosen
+**Rejected:** each alternative and why
+**Rationale:** ...
+```
+- NNN is the next number after the highest existing one.
+- Under **Decision**, write out each value that a setting takes from it. The commit check looks for the value there.
+- A reason, or an alternative's "why", never cites the estimate an option gives. It can cite counts, sample sizes, precision, the design or other studies.
+
+After adding an entry, regenerate the index, which also marks the decisions that were replaced or changed (never edit it by hand):
+```
+"${CLAUDE_PLUGIN_ROOT}/bin/kit" decisions_index.py --project "${CLAUDE_PROJECT_DIR}"
+```
+
+If the decision gives one of the study's main facts, such as the sample or the main outcome, also propose a line for "The design now" in the project's `CLAUDE.md`.
+
+### A change of mind
+
+When the user decides differently from an earlier decision, write a new entry and leave the earlier one as it is.
+
+1. Above **Decision**, say what happens to the earlier one: `**Replaces:** D-012` when it no longer applies, or `**Changes:** D-015 (which branches count)` when only the part in brackets is different now.
+2. List what names the earlier decision:
+   ```
+   "${CLAUDE_PLUGIN_ROOT}/bin/kit" decisions.py --project "${CLAUDE_PROJECT_DIR}" rests D-012
+   ```
+3. Search the settings, the decisions, the code and the paper for what rests on it without naming it. Use the words the command suggests and your own.
+4. In one message, show the user the new entry and the whole list. For each item say whether you think it stays or changes, and why. If a line of "The design now" in `CLAUDE.md` changes, show its new wording.
+5. Write their answers above **Decision**, after the words you searched for. An item they didn't answer is `open`. If no search found an item, the list is `- none found`.
+   ```
+   **What rested on it:** searched for window, 21 days
+   - setting loan_days: changes, 35 now
+   - D-015: stays, it is about the branches
+   - design line Window: changes, 35 days
+   - the note of the second table: open, whether it gives the window
+   ```
+   The commit check refuses the entry while a setting, a decision or a design line that names the earlier decision isn't in the list.
+6. Make the changes, in this commit or later ones. Step 3 of quick mode lists the ones still to make.
+
+## Older decisions
+
+Do this once per project, with the user, when `decisions.py check` says the older decisions haven't been checked. Until then a decision that a later one replaced can still look as if it applies.
+
+1. Read every entry of `state/DECISIONS.md`, oldest first. Note which earlier decisions each one replaces or changes, including those it doesn't name.
+2. Show the user what you noted as a table, at most ten rows at a time: the earlier decision, the later one, "replaced" or "changed", and the part that changed. Mark the rows you aren't sure of. The user approves or corrects each row.
+3. In one commit:
+   - Directly below the later entry's heading, add the approved `**Replaces:**` or `**Changes:**` line, with a blank line after it. These lines need no list of what rested on the earlier decision.
+   - Below the index, add `<!-- LINKS CHECKED THROUGH D-029 -->`, with the number of the newest decision.
+   - Regenerate the index with `decisions_index.py`.
+4. Run
+   ```
+   "${CLAUDE_PLUGIN_ROOT}/bin/kit" decisions.py --project "${CLAUDE_PROJECT_DIR}" check
+   ```
+   It lists the settings and the code comments that still name a replaced decision. Name the decision that applies now. If that decision gives another value than the setting has, ask the user which is right. Settings that name no decision stay as they are until their value changes.
+5. Draft "The design now" as the first section of the project's `CLAUDE.md`, and add each line once the user approves it:
+   ```
+   ## The design now
+
+   Before you state, change or reuse a sample, a date, a window or a comparison that isn't listed here, run
+   `~/.local/share/research-kit/plugin/bin/kit decisions.py find <words>`.
+
+   - **Sample:** branches with at least 500 visits a year (D-012).
+   - **Window:** a loan counts for 35 days (D-020).
+   ```
+   It has at most ten lines: the facts about the study that a wrong assumption would damage most, such as the sample, the main dates, the comparison and the main outcome. Each line names the decision it comes from. When no decision gives a fact, ask the user and write the decision first.
+
 ## Commit
 
-Commit, in the code repo, the files this skill changed: `state/CURRENT_STATE.md`, any `state/archive/sessions-YYYY.md` it wrote, in full mode `state/DECISIONS.md` and any file a pointer fix touched, and `notes/lit/sources.csv` with `notes/lit/.gitattributes` when either changed. Never `state/.hook.log`, which git ignores. Name each path, so that other staged work stays out:
+Commit, in the code repo, the files this skill changed: `state/CURRENT_STATE.md`, any `state/archive/sessions-YYYY.md` it wrote, `state/DECISIONS.md`, `analysis/params.yml` and `CLAUDE.md` when it changed them, in full mode any file a pointer fix touched, and `notes/lit/sources.csv` with `notes/lit/.gitattributes` when either changed. Never `state/.hook.log`, which git ignores. Name each path, so that other staged work stays out:
 ```
 git -C "${CLAUDE_PROJECT_DIR}" add <paths>
 git -C "${CLAUDE_PROJECT_DIR}" commit -m "Checkpoint <YYYY-MM-DD>" -- <paths>
@@ -99,11 +163,12 @@ git -C "${CLAUDE_PROJECT_DIR}" commit -m "Checkpoint <YYYY-MM-DD>" -- <paths>
 
 ## Report
 
-End with: the checkpoint commit, what changed in each state file, the size against the allotment, the review status line from `"${CLAUDE_PLUGIN_ROOT}/bin/kit" codex_review.py --project "${CLAUDE_PROJECT_DIR}" --status`, the sources that were only in a temporary folder, and in full mode the findings from steps 1–9.
+End with: the checkpoint commit, what changed in each state file, the size against the allotment, the review status line from `"${CLAUDE_PLUGIN_ROOT}/bin/kit" codex_review.py --project "${CLAUDE_PROJECT_DIR}" --status`, the sources that were only in a temporary folder, what still waits for the user, and in full mode the findings from steps 1–9.
 
 ## Done when
 - [ ] This conversation's start record exists and matches its id, and its entry is added or updated in place.
 - [ ] Goal, Blocker (with its command) and Next steps are current.
+- [ ] The user was asked about each proposed setting and open question, and no setting lost `(proposed)` without their answer.
 - [ ] At most three session entries remain; older ones are in `state/archive/`.
 - [ ] `check_state_size.py` exits 0, and the size was reported.
 - [ ] Full mode: approved decisions added and the index regenerated; pointers, ledger, repos, promotion candidates, the hook log, environments, the code map and the library handled and reported.

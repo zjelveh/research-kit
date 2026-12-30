@@ -44,6 +44,7 @@ It lists the library's functions, with how many files call each one, the paramet
     # Commit: <short hash of the code repo's HEAD when it ran>
     ```
   - Its body calls library functions and adds only the one-off calculation. It prints its answer.
+  - When you show the user the answer, say what question each number, table or figure answers and how to read it, in a sentence or two.
   - Its one-off values (a cutoff, a year) go in `analysis/explore/params.yml`, which needs no approval.
   - Files it writes go to `analysis/explore/out/`. Before writing there, run `git -C "${CLAUDE_PROJECT_DIR}" check-ignore -q analysis/explore/out/x`. If it exits 1, stop and ask to add `analysis/explore/out/` to `.gitignore`: outputs from the data can be large or sensitive.
   - Commit the script and the explore parameters in the code repo; never its outputs.
@@ -73,7 +74,31 @@ It lists the library's functions, with how many files call each one, the paramet
   ```
   Values are numbers, single-quoted strings (dates and paths always quoted), `true` or `false`, or a one-line list of numbers only or of strings only. No comment after a value: the comment goes on the line above. Paths are relative to the project root.
 - **Reading them:** R: `source("analysis/params.R")` (by its path from the script's working folder), then `param("min_group_size")`. Python: put the project's `analysis/` folder on `sys.path`, `from params import param, param_path`, then `param("min_group_size")`. The readers find the parameter files from their own place, so a script may run from any folder in the project, and a missing `analysis/params.yml` is an error, as is an unknown name. Read a path with `param_path("analysis_data")`, which joins it to the project root, so it works from any folder; `param()` returns the path as written.
-- **Changing a pipeline value** is shown as a before/after for approval, with the scripts the map lists as its users; then say which outputs are stale and rerun them. Adding a pipeline value is shown with the code that uses it.
+- **Choosing a value.** Before you choose or change a sample, a date, a cutoff, a unit or a method, search the decisions:
+  ```
+  "${CLAUDE_PLUGIN_ROOT}/bin/kit" decisions.py --project "${CLAUDE_PROJECT_DIR}" find <words>
+  ```
+  It shows the decisions that still apply and the settings that name them. If none gives the value and the choice can change a result, ask the user: name the options and what each would mean. Then record the answer as a decision (`/kit:checkpoint`). If the work can go on meanwhile, mark your choice `(proposed)` and say so in the same message.
+- **The mark.** In a project with `state/DECISIONS.md`, the comment of a new or changed pipeline value ends with a mark, in brackets before the full stop. The commit check refuses a value without one. A value that was there before needs a mark only when it changes. File paths, labels and the kit's own `table_*` settings need none.
+
+  | Mark | When to use it |
+  |---|---|
+  | `(D-012)` | This decision gives the value. Read it first, and never name one that doesn't say it. |
+  | `(proposed)` | You chose it, and the user hasn't approved it. They see it at each session's start and each checkpoint until they do. |
+  | `(look)` | It changes only how a table or figure looks, or the words printed in it. |
+  | `(technical)` | It can't change a result by more than noise or rounding: a seed, a timeout, a column's name, a checksum. |
+  | `(fact)` | It has one right answer, such as the date a law took effect or a code in a data file. The comment says where it comes from: `source: ...`. A number taken from one study when another could have been used is a choice, so it needs a decision. |
+  | `(moved)` | The value is old, and this commit only moves it out of the code or renames it. |
+
+  ```yaml
+  # Smallest branch in the sample, in visits a year (D-012).
+  min_visits: 500
+  # Rows of the first table: one per branch size (proposed).
+  rows_by: 'size'
+  # Code for a lost card, source: the loans codebook, page 4 (fact).
+  lost_card: 9
+  ```
+- **Changing a pipeline value:** show the user the value before and after, with the scripts the map lists as its users. Then say which outputs are stale and rerun them. The value can stay under the decision it named only when that decision's text gives the new value.
 - **Design settings are parameters too,** when they are strings the check can't see: the clustering variable, the kernel, an estimator option. Put them in the pipeline file and read them with `param()`.
 - **Style is set once for the paper:** the look figures share and the `table_*` settings (`/kit:tables`). A figure or table gets its own entry only where it really differs, named for it, with a comment saying why, as an override of the paper-wide value, not a copy of every number an old script typed.
 - **Labels:** the name a variable prints under, in tables and figures alike, is a `label_<key>` parameter, plain text, under the `# Labels` heading of `analysis/params.yml`, with a comment saying exactly what the variable is (`/kit:tables`). The prefixes `label_` and `texlabel_` are for labels only. Changing a label means rerunning every table and figure driver that reads labels.
@@ -133,7 +158,7 @@ Run the map on the files you changed or added:
 ```
 It lists the typed values on the changed lines, repeats, near copies, paper outputs with several writers, and direct reads of the library's data. Fix each one the change introduced, or say why it stays. The map keeps no baseline, so judge what is new from the change's diff. The pre-commit check will block the typed values and the functions in pipeline scripts that the map listed, and a new library function that nearly copies another library function. It compares library code only and blocks from 90% alike; the map also lists scripts' functions, from 80%, for you to judge.
 
-**When a commit is blocked** with `code gate: N findings`, each line names a file and a line. For a typed value, with a hint when it is already a parameter: move it into the right parameter file, or end the line with `# literal: <reason>` when it can't be a parameter. For a function defined in a pipeline script: move it into the library and call it from the script; if the project has no library yet, stop and ask where it lives. For a near copy (`f() is a near copy of g()`): merge it into `g()` with an argument for what differs and call that; when the two give different results, stop and ask which definition is right. For a code rule (`comment history`, `reference`, `commented-out code`, `version suffix`, `settings word`, `missing description`, `nesting` or `table LaTeX`): change the line as its finding says (section 7). A real exception ends the line with `# allowed: <reason>`, or `# literal: <reason>` for a settings word. For `not formatted`: run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" format <file>` and stage it again. For `<folder>/.renvignore:1:`: add that file with the one line `*` (the finding prints the command), stage it (a commit of named paths names it too), and run `renv::snapshot()` as for retiring a script. For a parameter: a `param()` name that neither file has is added to the right file with its comment (or the typo fixed); pipeline code reads only `analysis/params.yml`, so a value it takes from the explore file moves there, with approval; package code takes the value as an argument instead of calling `param()`. A format problem in either parameter file blocks every commit until it is fixed (section 3). For `<script>:1: leaves while <reader> reads <file>`: the script made a file the pipeline still reads, and nothing left in the pipeline makes it. Ask the user which fix applies: keep the script, move the writing into a script the pipeline runs, or declare the file frozen with the printed `frozen.py add` command and stage `analysis/frozen.yml` (or, for data git can't hold, a declared input). If none fits, stop and ask. For `<file>:<line>: writes <param>'s file, a declared input`: the pipeline makes a file declared as made elsewhere; ask the user whether the input is really the pipeline's own output (then drop it from `analysis/inputs.yml`), the code writes to the wrong path, or the write is legitimate (the file is the input's maker under another name), in which case the line ends with `# input-ok: <reason>`, with approval. A string that is only an extension (`".csv"`, `"*.csv"`) is not flagged, so a name built in code is fine. Never commit with `--no-verify`.
+**When a commit is blocked** with `code gate: N findings`, each line names a file and a line. For a typed value, with a hint when it is already a parameter: move it into the right parameter file, or end the line with `# literal: <reason>` when it can't be a parameter. For a function defined in a pipeline script: move it into the library and call it from the script; if the project has no library yet, stop and ask where it lives. For a near copy (`f() is a near copy of g()`): merge it into `g()` with an argument for what differs and call that; when the two give different results, stop and ask which definition is right. For a code rule (`comment history`, `reference`, `commented-out code`, `version suffix`, `settings word`, `missing description`, `nesting` or `table LaTeX`): change the line as its finding says (section 7). A real exception ends the line with `# allowed: <reason>`, or `# literal: <reason>` for a settings word. For `not formatted`: run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" format <file>` and stage it again. For `<folder>/.renvignore:1:`: add that file with the one line `*` (the finding prints the command), stage it (a commit of named paths names it too), and run `renv::snapshot()` as for retiring a script. For a parameter: a `param()` name that neither file has is added to the right file with its comment (or the typo fixed); pipeline code reads only `analysis/params.yml`, so a value it takes from the explore file moves there, with approval; package code takes the value as an argument instead of calling `param()`. A format problem in either parameter file blocks every commit until it is fixed (section 3). For `setting <name>`: give its comment the mark it needs (section 3), and when it names a replaced decision, name the one that applies now. For a line of `state/DECISIONS.md`: finish the list of what rested on the earlier decision (`/kit:checkpoint`, "A change of mind"). For `<script>:1: leaves while <reader> reads <file>`: the script made a file the pipeline still reads, and nothing left in the pipeline makes it. Ask the user which fix applies: keep the script, move the writing into a script the pipeline runs, or declare the file frozen with the printed `frozen.py add` command and stage `analysis/frozen.yml` (or, for data git can't hold, a declared input). If none fits, stop and ask. For `<file>:<line>: writes <param>'s file, a declared input`: the pipeline makes a file declared as made elsewhere; ask the user whether the input is really the pipeline's own output (then drop it from `analysis/inputs.yml`), the code writes to the wrong path, or the write is legitimate (the file is the input's maker under another name), in which case the line ends with `# input-ok: <reason>`, with approval. A string that is only an extension (`".csv"`, `"*.csv"`) is not flagged, so a name built in code is fine. Never commit with `--no-verify`.
 
 ## 7. Comments and names
 
@@ -177,7 +202,7 @@ A cleanup changes the layout, comments, names, typed numbers and table code of t
 - [ ] The map was read before writing, and every library function and parameter that fits is used?
 - [ ] (hard rule) No typed number, date or path on a changed line, unless it ends in `# literal: <reason>`?
 - [ ] (hard rule) No function defined in a pipeline script; the drivers only read parameters, call the library and write outputs?
-- [ ] New values are in the right parameter file, each with its comment; a changed pipeline value was approved?
+- [ ] New values are in the right parameter file, each with its comment and its mark, and the user knows of each choice that can change a result?
 - [ ] A quick question is a dated explore script with its three header lines, and no script is a copy of another?
 - [ ] Every step that feeds the paper is a library function; definitions and reported quantities have tests; each sample is one function; a new driver is in the run-all script?
 - [ ] No new library function nearly copies another; what differs between them is an argument?
@@ -193,7 +218,7 @@ A cleanup changes the layout, comments, names, typed numbers and table code of t
 ## Stop and ask
 - The map's summary says `library: none`, or warns that git ignores library code.
 - `analysis/explore/out/` isn't ignored by git, and the script needs to write a file.
-- A pipeline parameter would change, or a library change would alter numbers already in the paper.
+- A choice can change a result and no decision gives it, or a library change would alter numbers already in the paper.
 - A changed definition has a user that needs the old one.
 - The project has nowhere for tests.
 - The map or the check exits 2.

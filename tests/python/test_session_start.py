@@ -580,3 +580,64 @@ def test_a_formatting_status_error_is_a_status_line(tmp_path, monkeypatch):
     p = formatting_project(tmp_path, [("air.toml", "[format]\n")])
     monkeypatch.setattr(code_format, "has_settings", lambda *a: (_ for _ in ()).throw(OSError("unreadable")))
     assert "ERROR formatting: unreadable" in build_context(p, {}, LIMITS, RULES)
+
+
+LOANS = """# Decisions
+
+<!-- BEGIN INDEX -->
+<!-- END INDEX -->
+
+### D-012 — Loans count for 21 days (2031-02-03)
+**Decision:** 21 days.
+
+### D-020 — Loans count for 35 days (2031-03-01)
+**Replaces:** D-012
+**What rested on it:** searched for window
+- branches: open, whether small ones count
+**Decision:** 35 days.
+"""
+
+
+def loans(p):
+    write(p / "state" / "DECISIONS.md", LOANS)
+    params = p / "analysis" / "params.yml"
+    write(params, params.read_text() + "\n# Loan window (D-012).\nloan_days: 21\n" +
+          "".join(f"\n# Choice {i} (proposed).\nchoice_{i}: {i}\n" for i in range(3, 7)))
+
+
+def test_what_waits_for_the_user_is_shown_first_and_asked_for_only_at_a_start(tmp_path):
+    p, _ = attached(tmp_path)
+    assert "DECISIONS:" not in build_context(p, {"source": "startup"}, LIMITS, RULES)
+    loans(p)
+    line = "DECISIONS: 4 proposed settings (choice_3, choice_4, choice_5, +1 more), 1 change to apply, 1 open question"
+    out = build_context(p, {"source": "startup"}, LIMITS, RULES)
+    assert f"{line}. Show them to the user in your first answer (kit decisions.py open)" in out
+    for source in ("resume", "compact", None):
+        assert f"{line} (kit decisions.py open)" in build_context(p, {"source": source}, LIMITS, RULES)
+
+
+def test_design_problems_take_one_line_and_the_paper_keeps_its_own(tmp_path):
+    p, _ = attached(tmp_path)
+    loans(p)
+    design = "\n## The design now\n" + "".join(f"- **Fact {i}:** loans within 21 days (D-012).\n" for i in range(12))
+    write(p / "CLAUDE.md", (p / "CLAUDE.md").read_text() + design)
+    out = build_context(p, {"source": "startup"}, LIMITS, RULES)
+    assert out.count("THE DESIGN NOW: 13 to fix, first CLAUDE.md: The design now has 12 lines") == 1
+    assert "Overleaf: up to date" in out and "code: " in out and "paper: " in out
+
+
+@pytest.mark.parametrize("broken", ["### D-001 - no dash (2031-01-01)\n", "### D-001 — A (2031-01-01)\n**Replaces:** D-002\n"
+                                    "### D-002 — B (2031-01-01)\n**Replaces:** D-001\n", "﻿### D-", "\x00"])
+def test_a_broken_decisions_file_costs_no_rules_and_no_state(tmp_path, broken):
+    p, _ = attached(tmp_path)
+    loans(p)
+    write(p / "state" / "DECISIONS.md", broken)
+    out = build_context(p, {"source": "startup"}, LIMITS, RULES)
+    assert "- fail hard" in out and "## Next steps" in out and "Overleaf: up to date" in out
+
+
+def test_a_bug_in_the_decisions_step_costs_one_line(tmp_path, monkeypatch):
+    p, _ = attached(tmp_path)
+    monkeypatch.setattr("session_start.decision_lines", lambda *a: 1 / 0)
+    out = build_context(p, {}, LIMITS, RULES)
+    assert "ERROR decisions: ZeroDivisionError" in out and "- fail hard" in out and "## Next steps" in out

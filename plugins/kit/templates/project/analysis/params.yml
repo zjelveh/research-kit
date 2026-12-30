@@ -2,5 +2,6 @@
 # read with param("name"). One `name: value` per line, with a comment line directly above saying what
 # the value is and why, and no comment after the value. Values: numbers, 'single-quoted strings' (dates
 # and paths always quoted), true or false, or a one-line [list] of numbers only or strings only. Paths are
-# relative to the project root. Changing a value needs approval. Keep this header and the blank line below.
+# relative to the project root. When you add or change a value, end its comment with the decision that gives it
+# or another mark (/kit:code, section 3). Keep this header and the blank line below.
 

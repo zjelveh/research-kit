@@ -53,6 +53,29 @@ The change adds these exceptions. `# allowed:` exempts a line from a code rule, 
 a settings word in the code. Report each reason that doesn't justify its exception, as for `# distinct:`:
 {{EXCEPTIONS}}
 
+## Settings and decisions
+
+The analysis settings (`analysis/params.yml`) that the change adds, changes or removes:
+{{SETTINGS}}
+
+If the project has no `state/DECISIONS.md`, skip the rest of this section. Otherwise each new or changed setting has
+a mark in its comment that says where the value comes from; section 3 of the kit's code skill, listed below, defines
+the marks. The commit check refuses a setting without one. It can't tell whether the mark is right, so check:
+- **`(D-012)`, a decision:** read it in `state/DECISIONS.md`. Does it give this value for this setting, and does it
+  still apply?
+- **`(look)` or `(technical)`:** could another reasonable value change a result by more than noise or rounding? Then the
+  setting needs a decision. Look hardest at one whose comment before said `(proposed)`: the user was still to be asked
+  about it.
+- **`(fact)`:** does the value have one right answer, and does the source in the comment give it?
+- **`(moved)`:** did the removed line use this value for the same purpose?
+- **`(proposed)`:** the user will be asked, so this is a finding only when a decision that still applies gives another value.
+
+Also look in the changed code for a choice that can change a result but has no setting and no decision: rows left out
+by a condition, one column used where another would also fit, or a function's default.
+
+Report each problem as a finding of category `rule`, with the setting or the line of code, the decision's own words if
+there is one, and what the user would have to decide.
+
 ## Requirements to check
 
 The files whose rules govern this change:

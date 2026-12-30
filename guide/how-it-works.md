@@ -60,7 +60,7 @@ Every session in a kit project begins with three things:
 
 - the rules;
 - the project's current state, `state/CURRENT_STATE.md`;
-- a status block: uncommitted changes, new commits on Overleaf, hand-typed numbers in the paper and the slides, and the code review status.
+- a status block: uncommitted changes, new commits on Overleaf, hand-typed numbers in the paper and the slides, the settings and questions that wait for you, and the code review status.
 
 A second hook runs after each of Claude's web fetches: a PDF that a fetch opened is stored at once in the project the fetch ran in (see [What is stored, and where](#what-is-stored-and-where)).
 
@@ -76,6 +76,7 @@ In a kit project, the first time in a session that Claude is about to take one o
 | Typing a number into the paper | Takes the number from the numbers file (`/kit:numbers`) |
 | Citing a source with no copy in the library | Stores the source, or records why it can't (`/kit:lit`) |
 | Creating a code file | Runs `/kit:code` |
+| Adding or changing an analysis setting without [a mark](decisions.md#where-a-settings-value-comes-from) | Adds the mark, and asks you first if the choice can change a result |
 | Writing code that breaks a [code rule](code-and-parameters.md#code-rules-for-new-code) | Changes the line, or gives the reason for an exception |
 | Changing a table's or a figure's code | Starts in `/kit:tables` or `/kit:figures`, where you choose the design |
 | Searching the web | Uses `/lit:search`, if the search is for sources |
@@ -132,7 +133,7 @@ Every document that the paper cites or relies on has a copy in the project, whet
 
 | Mode | What it does |
 |---|---|
-| `quick` | Updates `CURRENT_STATE.md` and commits the files it changed |
+| `quick` | Updates `CURRENT_STATE.md`, asks you about proposed settings and open questions, and commits the files it changed |
 | `full` | The same, plus decisions, pointers, the ledger check, repo status, the code map and the library's check |
 
 ## Lessons

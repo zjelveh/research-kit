@@ -47,16 +47,17 @@ import kit_params  # noqa: E402
 import pipeline  # noqa: E402
 import references  # noqa: E402
 import release_comments  # noqa: E402
-from code_map import is_label  # noqa: E402
+import settings_check  # noqa: E402
+from kit_params import is_label  # noqa: E402
 from code_scan import ARCHIVE_DIRS, READER_FILES, git_names, library_folders, lines_of, own_path  # noqa: E402
 from kitlib import PLUGIN_ROOT, KitError, find_project, load_config  # noqa: E402
 from numbers_emit import HEADER as NUMBERS_HEADER  # noqa: E402
 from pipeline import MARKUP, OK_LINE, TABLE_TEX, WRITER_HEADER  # noqa: E402
 
-TREE, RUN_ALL, RESULTS, DATA, CONTENTS, COMMENTS, ENV, READER, LEAKS = (
-    "The tree", "The run-all", "The results", "The data", "The package's contents", "The comments", "The environment",
-    "The parameter reader", "Leaks")
-HEADINGS = (TREE, RUN_ALL, RESULTS, DATA, CONTENTS, COMMENTS, ENV, READER, LEAKS)
+TREE, RUN_ALL, RESULTS, SETTINGS, DATA, CONTENTS, COMMENTS, ENV, READER, LEAKS = (
+    "The tree", "The run-all", "The results", "The settings", "The data", "The package's contents", "The comments",
+    "The environment", "The parameter reader", "Leaks")
+HEADINGS = (TREE, RUN_ALL, RESULTS, SETTINGS, DATA, CONTENTS, COMMENTS, ENV, READER, LEAKS)
 VANILLA = re.compile(r"--vanilla\b")
 SHOWN = 8                                  # names listed in a grouped line before "and N more"
 WORKING_TOP = (".claude", "slides")        # the kit's working material, at the top (release spec §3), any case
@@ -393,6 +394,25 @@ def results(ctx: Ctx, out: Audit) -> None:
         if head != NUMBERS_HEADER:
             out.lines[RESULTS].append(f"{ctx.cfg['numbers_tex']} was written before kit 0.9, so the numbers scripts "
                                       "can't rewrite it on their own: run scaffold.py add-numbers, then numbers_build")
+
+
+def settings(ctx: Ctx, out: Audit) -> None:
+    """The settings and decisions that still wait for the user (decisions spec §3.4), and a note on the settings without
+    a mark."""
+    if not is_file(ctx.project / settings_check.DECISIONS):
+        return
+    found, log, lines = settings_check.now(ctx.project)
+    w, params = settings_check.waiting(found, log, lines), settings_check.PARAMS
+    out.lines[SETTINGS] += [f"{params}:{s.line}: {s.name} = {s.value!r} is proposed: show it to the user, then name "
+                            "the decision that sets it" for s in w.proposed]
+    out.lines[SETTINGS] += [f"{what} {why}: apply the change, then name the later decision" for what, why in w.to_apply]
+    out.lines[SETTINGS] += [f"{settings_check.DECISIONS}: {number} leaves {i.what} open: ask the user whether it stays"
+                            for number, i in w.open]
+    out.lines[SETTINGS] += [f"{params}:{s.line}: {s.name} names {d}, which {settings_check.DECISIONS} doesn't have"
+                            for s in found.values() for d in s.decisions if d not in log.entries]
+    if bare := [s for s in found.values() if not s.marked]:
+        out.notes.append(f"{len(bare)} of {len(found)} analysis settings name no decision and have no other mark; they "
+                         "are from before the kit asked for one")
 
 
 def tree(ctx: Ctx, out: Audit) -> None:
@@ -1182,6 +1202,7 @@ def run_audit(project: Path) -> tuple[Ctx, Audit]:
     ctx = context(project)
     out, said = Audit(), set()
     results(ctx, out)
+    settings(ctx, out)
     tree(ctx, out)
     run_all(ctx, out)
     data(ctx, out, said)

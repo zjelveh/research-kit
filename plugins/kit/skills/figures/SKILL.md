@@ -67,7 +67,7 @@ Types are categorical, ordinal or quantitative. An attribute the base layout doe
    - The title, in the image or as the caption's first clause, names what is plotted, not the finding.
    - Every number in a label or annotation comes from code (`/kit:numbers`).
 6. **Render and look.** Run the script, convert the PDF to an image in your scratch folder (`pdftoppm -png -r 150 -singlefile <pdf> <scratch>/<figure>`), and look at it. Then run the check again without `--draft`.
-7. **Approve and commit.** Show the user the image and any warnings. After approval:
+7. **Approve and commit.** Show the user the image, with the question it answers and how to read it in a sentence or two, and any warnings. After approval:
    - commit the library function, the driver script and the spec in the code repo;
    - commit the figure in the paper repo, and push to Overleaf unless the user declines.
 

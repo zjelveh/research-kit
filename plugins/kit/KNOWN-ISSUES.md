@@ -209,6 +209,23 @@ These are rare edge cases that have been accepted rather than fixed. The bar for
 - **A plan that isn't the authors' own,** such as "treatment plan §2".
 - **A reference whose brackets open on one line and close on the next.** Put them on one line.
 
+## Settings and decisions (`settings_check.py`, `decisions.py`)
+
+### Not caught by the commit check
+
+- **A choice in the code that has no setting,** such as rows left out by a condition. `/kit:review` looks for these.
+- **A wrong mark:** a choice marked `(look)` or `(technical)`, also one that was `(proposed)` until this commit, or a new setting that names a decision that doesn't give its value. `/kit:review` looks for these too.
+- **A new number marked `(moved)`,** when the same commit removes an unrelated line of code with that number.
+- **What rested on a replaced decision without naming it.** Claude searches the settings, the decisions, the code and the paper for it.
+
+### Refused although legitimate
+
+- **A changed value that the same decision gives in words,** such as "thirty-five days". Write the number in the decision.
+- **A changed true or false setting that names the same decision.** The check can't look for true or false in a text. Mark the setting `(proposed)` in one commit, and name the decision in the next.
+- **A decision's number after a word that can't end a sentence,** as in "the year it starts in (D-003)". Reword the comment.
+- **A path to a folder that doesn't exist yet,** which the check takes for a setting. Mark it `(technical)`.
+- **A decision that a merge gave a new number.** Its list may have to name its own old number.
+
 ## Layout check (`code_format.py`)
 
 - Air doesn't break a long string, so a line can be longer than 120 characters.

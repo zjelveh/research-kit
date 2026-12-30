@@ -32,6 +32,9 @@ explore parameter. A moved file counts only its changed lines; in a merge, only 
 In a project whose languages include R, archived R code (in an archive, _archive, legacy or retired folder)
 needs a .renvignore with the line * in its outermost archive folder, so renv.lock leaves its packages out
 (the commit's R files, and with --all every archive folder).
+The analysis settings (settings_check.py, decisions spec §3.2), in a project with a decisions file: a new or changed
+setting names the decision behind it or is marked (proposed), (look), (technical), (moved) or (fact). A decision that
+replaces or changes another lists what names that one (§3.3).
 Exit: 0 nothing found (always, with --all), 1 findings, 2 config or project error.
 """
 from __future__ import annotations
@@ -58,6 +61,7 @@ import inputs  # noqa: E402
 import kit_params  # noqa: E402
 import near_copy  # noqa: E402
 import pipeline  # noqa: E402
+import settings_check  # noqa: E402
 from code_scan import (ARCHIVE_DIRS, CODE_SUFFIXES, DATE, ENTRY_POINTS, FILE_EXT, R_ASSIGN, R_DEF,  # noqa: E402
                        R_STRING, classify, code_files, depth_change, git_names, in_scope, kits_reader,
                        kits_table_file, library_folders, lines_of, literals, own_path, parse_python,
@@ -76,6 +80,7 @@ PARAM_BY_NAME = re.compile(r"(?<![\w.])param(?:_path)?\(\s*[A-Za-z.]")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.M)
 NEAR = " is a near copy of "
 FINDING = re.compile(r"(.*?):\d+: ")
+SETTING = re.compile(rf"{re.escape(settings_check.PARAMS)}:\d+: setting ")
 RENVIGNORE = ".renvignore"
 RENV = "renv would record its packages in renv.lock"
 LEAVES = " leaves while "
@@ -625,7 +630,7 @@ def precommit(project: Path) -> list[str]:
                            if head else None)
     params = {n: v for n, (v, *_) in {**pipe, **expl}.items() if isinstance(v, str)}
     return out + _staged_renvignores(project, cfg) + _leaving(project, cfg, library, params) + \
-        _inputs_written(project, cfg, library, params, staged)
+        _inputs_written(project, cfg, library, params, staged) + settings_check.staged(project)
 
 
 def _index_texts(project: Path, wanted: set[str]) -> dict[str, str]:
@@ -789,6 +794,8 @@ def changed(project: Path, files: list[str], base: str | None = "HEAD", everywhe
         if not p.is_file() or root not in p.parents:
             continue
         rel = p.relative_to(root).as_posix()
+        if rel == settings_check.PARAMS:
+            out += settings_check.changed(project, base)
         if not in_scope(rel, cfg):
             continue
         tracked = git(project, "ls-files", "-z", "--", f":(literal){rel}").strip("\0")
@@ -852,7 +859,9 @@ def kind_of_finding(line: str) -> str:
             "not formatted" if NOT_FORMATTED in line else
             "function" if " in a pipeline script:" in line else
             "near copy" if NEAR in line else
-            "renvignore" if RENV in line else "parameter use")
+            "renvignore" if RENV in line else
+            "setting" if SETTING.match(line) else
+            "decision" if line.startswith(f"{settings_check.DECISIONS}:") else "parameter use")
 
 
 def backlog(project: Path) -> str:
@@ -959,6 +968,13 @@ def main(argv: list[str] | None = None) -> int:
                        "the packages only archived code used, and commit renv.lock with it (a commit of named paths "
                        "names the .renvignore too). Until then renv::status() reports those packages as out of sync, "
                        "and scaffold.py add-package refuses to run.")
+        if any(SETTING.match(f) for f in found):
+            remedy += (" For a setting, name the decision that sets its value, or mark it (proposed): the user then sees "
+                       "it at each session's start until they decide. Never name a decision that doesn't say this "
+                       "value.")
+        if any(kind_of_finding(f) == "decision" for f in found):
+            remedy += (" For a decision that replaces or changes another, run kit decisions.py rests D-NNN, search for "
+                       "what rests on it without naming it, and show the user the whole list first (/kit:checkpoint).")
         print(f"code gate: {len(found)} finding{'s' if len(found) != 1 else ''}.{remedy}", file=sys.stderr)
         return 1
     if not a.precommit:

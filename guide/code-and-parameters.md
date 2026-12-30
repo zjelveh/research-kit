@@ -68,15 +68,15 @@ Every number, date and path the code uses lives in a parameter file, with a comm
 
 | File | What it holds |
 |---|---|
-| `analysis/params.yml` | What the pipeline uses. A change to one of its values needs your approval. |
+| `analysis/params.yml` | What the pipeline uses. A new or changed analysis setting names [the decision behind it](decisions.md#where-a-settings-value-comes-from). |
 | `analysis/explore/params.yml` | The one-off values of quick questions |
 
 The format is a small subset of YAML that R and Python read without packages:
 
 ```yaml
-# Smallest group the tables report; smaller groups are suppressed.
+# Smallest group the tables report; smaller groups are suppressed (D-004).
 min_group_size: 20
-# First and last year of the analysis panel.
+# First and last year of the analysis panel (D-002).
 panel_years: [1990, 2019]
 # The cleaned analysis dataset, relative to the project root.
 analysis_data: 'data/analysis.parquet'
@@ -107,6 +107,7 @@ The code repo's pre-commit hook flags these, on the lines a commit adds or chang
 | Typed values | Numbers other than 0, 1, 2 and 100, dates, and paths or file names | A line that has to keep a value ends with `# literal: <reason>`, which `/kit:review` sees. |
 | Functions in pipeline scripts | A new function or class defined in a pipeline script (a driver's `main` or `parse_args` aside) | Functions belong in the library. The library, packages, explore scripts and the run-all script may define them, and a function a script already had may still be edited. |
 | Parameter names | A `param()` name that neither parameter file has, an explore parameter read by pipeline code, or `param()` called in a package | A format problem in a parameter file blocks every commit until it is fixed. |
+| Setting marks | A new or changed analysis setting whose comment doesn't say where its value comes from | See [Decisions](decisions.md#where-a-settings-value-comes-from). |
 | Near copies | A new library function that nearly copies another library function once local names and values are set aside, such as a pool loader with a cutoff of 30 beside the same loader with 20 | One function with an argument does for both. A real difference ends the definition line with `# distinct: <reason>`. |
 | A removed writer | Deleting a script, or moving it into an archive folder, while a script the pipeline runs still reads a file that only the leaving script writes | Allowed when that file is declared in `analysis/frozen.yml`. The finding prints the `frozen.py add` command for a file kept on purpose. |
 | Archived R code | In a project that uses R, archived R code (in an `archive/`, `_archive/`, `legacy/` or `retired/` folder) whose folder has no `.renvignore` with the line `*` | Without that file, renv records in `renv.lock` the packages that only archived code uses, and a replicator's `renv::restore()` installs them. |

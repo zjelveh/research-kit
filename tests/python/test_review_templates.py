@@ -5,7 +5,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 REVIEW = KIT / "plugins" / "kit" / "templates" / "review"
 PLACEHOLDERS = {"PROJECT", "START", "START_HOW", "HEAD", "REVIEWED", "STATE", "FILES", "CONTEXT", "PLAN", "AUTHOR",
-                "CODE_MAP", "REQUIREMENTS", "CODE_RULES_FILE", "REVIEW_RULES", "SHORT_FORMS", "EXCEPTIONS"}
+                "CODE_MAP", "REQUIREMENTS", "CODE_RULES_FILE", "REVIEW_RULES", "SHORT_FORMS", "EXCEPTIONS", "SETTINGS"}
 
 
 def objects(node):

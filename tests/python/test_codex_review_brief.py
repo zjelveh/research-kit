@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from build_fixture import git, write
-from codex_review import fill_brief
+from codex_review import fill_brief, settings_changed
 from kitlib import PLUGIN_ROOT
 from review_fixture import code_project, head
 
@@ -201,3 +201,39 @@ def test_the_brief_lists_each_exception_the_change_adds(tmp_path):
     body = section(brief(p), "Names and comments")
     assert "- `analysis/a.R:1`: `# literal: the seed of record`" in body
     assert "- `analysis/b.py:1`: `# allowed: shows the call`" in body and "in a string" not in body
+
+
+def test_the_changed_settings_are_listed_with_their_comments(tmp_path):
+    p = code_project(tmp_path)
+    write(p / "state" / "DECISIONS.md", "# Decisions\n")
+    write(p / "analysis" / "params.yml", "# Parameters (research-kit).\n\n# Window (D-012).\ndays: 21\n# Gone.\nold: 1\n")
+    write(p / "analysis" / "b.R", "# Loans.\nx <- loans(7)\n")
+    git(p, "add", "-A")
+    git(p, "commit", "-q", "-m", "one")
+    write(p / "analysis" / "params.yml", "# Parameters (research-kit).\n\n# Window (D-020).\ndays: 35\n"
+          "# Visits (moved).\nweek: 7\n# Far (moved).\nfar: 8\n")
+    write(p / "analysis" / "b.R", "# Loans.\nx <- loans(param('week'))\n")
+    git(p, "add", "-A")
+    git(p, "commit", "-q", "-m", "two")
+    assert settings_changed(p, "HEAD~1", "HEAD").split("\n") == [
+        "- `days`: was `21`, now `35`. Comment: Window (D-020). Comment before: Window (D-012).",
+        "- `week`: new, `7`. Comment: Visits (moved). The removed line with this value: `x <- loans(7)`",
+        "- `far`: new, `8`. Comment: Far (moved). No removed line of code has this value.",
+        "- `old`: removed, was `1`. Comment: Gone."]
+    assert settings_changed(p, "HEAD", "HEAD") == "- none"
+
+
+def test_a_changed_mark_is_listed_with_the_comment_before(tmp_path):
+    p = code_project(tmp_path)
+    write(p / "state" / "DECISIONS.md", "# Decisions\n")
+    for mark in ("proposed", "look"):
+        write(p / "analysis" / "params.yml", f"# Parameters (research-kit).\n\n# Window ({mark}).\ndays: 21\n")
+        git(p, "add", "-A")
+        git(p, "commit", "-q", "-m", mark)
+    body = section(brief(p), "Settings and decisions")
+    assert "- `days`: `21`. Comment: Window (look). Comment before: Window (proposed).\n" in body
+    assert "`(moved)`" in body and "category `rule`" in body
+
+
+def test_a_change_without_settings_says_none(tmp_path):
+    assert "removes:\n- none\n" in section(brief(code_project(tmp_path)), "Settings and decisions")

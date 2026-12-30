@@ -46,7 +46,9 @@ def test_referenced_scripts_and_links_exist(path):
         assert (SCRIPTS / name).is_file(), f"{path}: references missing script {name}"
     for link in re.findall(r"\]\(([\w./-]+\.md)\)", text):
         assert (path.parent / link).is_file(), f"{path}: broken link {link}"
-    assert not re.findall(r"(?<!\$\{CLAUDE_PLUGIN_ROOT\}/)bin/kit", text), f"{path}: call the launcher by ${{CLAUDE_PLUGIN_ROOT}}"
+    text_of_a_project_file = "~/.local/share/research-kit/plugin/bin/kit"       # the variable isn't replaced there
+    assert not re.findall(r"(?<!\$\{CLAUDE_PLUGIN_ROOT\}/)bin/kit", text.replace(text_of_a_project_file, "")), \
+        f"{path}: call the launcher by ${{CLAUDE_PLUGIN_ROOT}}"
     for bad in (*PRIVATE, ".venv/bin/python"):
         assert bad not in text, f"{path}: contains {bad!r}"
 

@@ -8,7 +8,8 @@ lacks, from the table style in effect: the personal table-style.yml entry by ent
 files alone, and either finishes or leaves the project as it was. A copy the project has already is never overwritten,
 and an edit of the project's is never committed. A run that was interrupted is finished by the next one: this kit's copy
 of a file goes into the commit when the last one doesn't have it.
-TABLE_SETTINGS names the writer's settings, which both writers have too, and PLAIN_TABLE_SETTINGS the second file's.
+kit_params.TABLE_SETTINGS names the writer's settings, which both writers have too, and PLAIN_TABLE_SETTINGS the second
+file's.
 The kit's defaults/table-style.yml has all but the two star entries, which each project chooses.
 """
 from __future__ import annotations
@@ -27,22 +28,15 @@ import code_format  # noqa: E402
 import kit_params  # noqa: E402
 import near_copy  # noqa: E402
 import scaffold  # noqa: E402
+from kit_params import PLAIN_TABLE_SETTINGS, STARS, TABLE_SETTINGS  # noqa: E402
 from code_scan import PLAIN_TABLES, classify, in_scope, library_folders, parse_python, r_file  # noqa: E402
 from kitlib import DEFAULTS, PLUGIN_ROOT, KitError, find_project, git, load_config, personal_dir  # noqa: E402
 
-TABLE_SETTINGS = (
-    "table_star_thresholds", "table_star_markers", "table_decimals", "table_thousands", "table_se_brackets",
-    "table_interval_brackets", "table_interval_sep", "table_p_decimals", "table_p_floor", "table_p_leading_zero",
-    "table_missing", "table_size", "table_placement", "table_caption_period", "table_notes_lead",
-    "table_notes_size", "table_notes_width", "table_notes_skip", "table_tabcolsep", "table_arraystretch",
-)
-PLAIN_TABLE_SETTINGS = ("table_numbers_folder", "table_below_size", "table_row_gap", "table_interval_units")
 # What plain_tables calls in the project's table writer, and the two functions a driver calls for the paper's labels.
 WRITER_FUNCTIONS = (
     "table_style", "tex_number", "star_marker", "star_legend", "p_cell", "interval_cell", "tex_text", "label_key",
     "table_label", "table_row", "header_band", "tex_table", "write_tex",
 )
-STARS = ("table_star_thresholds", "table_star_markers")
 STAR_COMMENTS = {"table_star_thresholds": "# p-value thresholds for the table stars, any order; [] for no stars",
                  "table_star_markers": "# The stars' markers, in the order of the thresholds (*, **, ***, \\dagger "
                                        "or \\ddagger); [] for no stars"}

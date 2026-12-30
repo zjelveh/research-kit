@@ -16,6 +16,7 @@ The kit grew out of writing several empirical papers with Claude Code at once. T
 | **Numbers drifted.** A number typed into the paper stopped matching what the code produced. | Every number comes from code, and a commit with a typed number is blocked. |
 | **Code got copied.** Asked a small question, Claude would write a new script that reloaded the data and rebuilt the sample, and the copies drifted apart. | The paper's code lives in one library, and scripts only call it. |
 | **Settings drifted.** The same setting had different values in different scripts, such as 400 bootstrap draws in one and 2,000 in another. | Each setting is set once, in a parameter file. |
+| **Choices went unseen.** Claude picked a cutoff without asking, or used a decision that a later one had replaced. | Each new setting names your decision, or stays on a list you see at each session's start until you decide. |
 | **Tables disagreed with each other.** Hyphens stood in for minus signs, and stars had no legend or different thresholds. | A commit check catches these. |
 | **A wrong number in a table was hard to find.** The same code computed, rounded and laid out the numbers, so checking one meant reading LaTeX. | The kit saves each table's unrounded numbers in a plain file you can check. |
 | **Code was hard to read later.** Comments logged dates and approvals, functions had no description, and names ended in `_v2`. | A commit check refuses these in new code. |
@@ -91,6 +92,7 @@ Then, in Claude Code, run `/kit:new-project <name>`. The first time, it sets up 
 | [Install in full](guide/install.md) | Prerequisites, lit's settings, changing a project, updating, uninstalling |
 | [How it works](guide/how-it-works.md) | The detailed diagram, session start, folders, checkpoints, lessons, code review |
 | [Code and parameters](guide/code-and-parameters.md) | The library, the pipeline, the parameter files, the code gate, declared inputs |
+| [Decisions](guide/decisions.md) | The decisions file, the decision behind each setting, changing a decision |
 | [Numbers, tables and figures](guide/numbers-tables-figures.md) | `numbers.tex`, the paper's checks, the table files, `/kit:tables`, `/kit:figures` |
 | [Writing](guide/writing.md) | `/kit:writing`, the referee read, reports, references |
 | [Replication](guide/replication.md) | The release audit, build, fresh reader and check |

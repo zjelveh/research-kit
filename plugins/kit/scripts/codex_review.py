@@ -31,6 +31,7 @@ from kitlib import (CONFIG_REL, PLUGIN_ROOT, GitTimeout, KitError, claude_config
 import code_map  # noqa: E402
 import code_rules  # noqa: E402
 import lint_code  # noqa: E402
+import settings_check  # noqa: E402
 
 CODE_EXT = {".R", ".r", ".Rmd", ".qmd", ".py", ".sh", ".sql", ".stan", ".jl", ".do"}
 TEMPLATES = PLUGIN_ROOT / "templates" / "review"
@@ -405,6 +406,29 @@ def exception_list(found: list) -> str:
                      for where, what in found) or "- none"
 
 
+def settings_changed(project: Path, start: str, reviewed: str) -> str:
+    """The analysis settings the change adds, changes or removes, as a Markdown list with each one's comment, the earlier
+    comment where it differs, and for a (moved) one the removed line that has its value (decisions spec §3.6)."""
+    folders = settings_check.top_folders(project)
+    then, now = (settings_check.settings(settings_check.show(project, f"{rev}:{settings_check.PARAMS}"), folders)
+                 for rev in (start, reviewed))
+    out, removed = [], settings_check.Removed(lambda: settings_check.removed_lines(project, start, reviewed))
+    for name, s in now.items():
+        old = then.get(name)
+        if old is not None and (old.value, old.about) == (s.value, s.about):
+            continue
+        what = "new, " if old is None else "" if old.value == s.value else f"was `{old.value!r}`, now "
+        line = f"- `{name}`: {what}`{s.value!r}`. Comment: {s.about}"
+        if old is not None and old.about != s.about:
+            line += f" Comment before: {old.about}"
+        if settings_check.MOVED in s.words:
+            at = removed.line(s.value)
+            line += f" The removed line with this value: `{at}`" if at else " No removed line of code has this value."
+        out.append(line)
+    out += [f"- `{n}`: removed, was `{s.value!r}`. Comment: {s.about}" for n, s in then.items() if n not in now]
+    return "\n".join(out) or "- none"
+
+
 def names_and_comments(project: Path) -> tuple[str, str]:
     """The code rules left to review, as a list, and the short forms a name may use, the kit's and the project's (code
     rules spec §7.3). Outside a kit project neither applies."""
@@ -436,6 +460,7 @@ def fill_brief(project: Path, start: str, how: str, head: str, reviewed: str, di
         "CODE_RULES_FILE": str(code_rules.RULES_FILE),
         "REVIEW_RULES": rules,
         "SHORT_FORMS": short,
+        "SETTINGS": settings_changed(project, start, reviewed),
         "EXCEPTIONS": exception_list(exceptions(project, start, reviewed) if found is None else found),
     }
     text = BRIEF_TEMPLATE.read_text(encoding="utf-8")

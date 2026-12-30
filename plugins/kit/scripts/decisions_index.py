@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Regenerate the one-line-per-decision index in state/DECISIONS.md (spec §5.1).
+"""Regenerate the one-line-per-decision index in state/DECISIONS.md (spec §5.1), with each decision's status (decisions
+spec §3.1): in the index, and in a line below the heading of a decision that a later one replaces or changes.
 
 Exit: 0 ok (or index current with --check), 1 index stale (--check), 2 error.
 """
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import decision_log  # noqa: E402
 from kitlib import KitError, atomic_write  # noqa: E402
 
-HEAD_RE = re.compile(r"^### (D-\d{3,}) — (.+) \((\d{4}-\d{2}-\d{2})\)\s*$")
 BEGIN, END = "<!-- BEGIN INDEX -->", "<!-- END INDEX -->"
 
 
@@ -21,19 +21,24 @@ def build(text: str, path: Path) -> str:
     lines = text.split("\n")
     if lines.count(BEGIN) != 1 or lines.count(END) != 1 or lines.index(END) < lines.index(BEGIN):
         raise KitError(f"{path}: needs exactly one '{BEGIN}' followed by one '{END}'")
-    entries, seen = [], set()
-    for lineno, line in enumerate(lines, start=1):
-        if not line.startswith("### D-"):
+    log = decision_log.Log(text)
+    if log.problems:
+        raise KitError("\n  ".join(p.replace(str(decision_log.DECISIONS), str(path), 1) for p in log.problems))
+    entries = []
+    for e in log.entries.values():
+        status = log.status(e.id)
+        entries.append(f"- {e.id} ({e.date}): {e.title}" + (f" [{status}]" if status else ""))
+    out, below = [], None                          # below: the heading's decision, on the line after it
+    for line in lines:
+        if below and decision_log.STATUS_LINE.fullmatch(line):
             continue
-        m = HEAD_RE.match(line)
-        if not m:
-            raise KitError(f"{path}:{lineno}: heading must be '### D-NNN — Title (YYYY-MM-DD)'")
-        if m.group(1) in seen:
-            raise KitError(f"{path}:{lineno}: duplicate decision id {m.group(1)}")
-        seen.add(m.group(1))
-        entries.append(f"- {m.group(1)} ({m.group(3)}): {m.group(2)}")
-    b, e = lines.index(BEGIN), lines.index(END)
-    return "\n".join(lines[:b + 1] + entries + lines[e:])
+        out.append(line)
+        m = decision_log.HEAD.fullmatch(line)
+        below = m[1] if m else None
+        if below and (status := log.status(below, parts=True)):
+            out.append(f"*{status[0].upper()}{status[1:]}.*")
+    b, e = out.index(BEGIN), out.index(END)
+    return "\n".join(out[:b + 1] + entries + out[e:])
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -152,6 +152,18 @@ class Reader:
         return text
 
 
+def word_brackets(text: str, words: tuple[str, ...]) -> list[tuple[int, int, str]]:
+    """The round brackets of a line that contain one of these words alone, after a word and a space, each with its word:
+    the marks of a setting (settings_check.py). The comment was whole without them, whatever word is before them."""
+    return [(a, b, text[a + 1:b - 1]) for a, b in _pairs(text) if text[a + 1:b - 1] in words
+            and text[:a].endswith((" ", "\t")) and re.search(r"\w", text[:a]) and AFTER.match(text, b)]
+
+
+def without_words(text: str, words: tuple[str, ...]) -> str:
+    """The line without those brackets, and without the space before each."""
+    return _cut(text, [(a, b) for a, b, _ in word_brackets(text, words)])
+
+
 def _cut(text: str, spans: list[tuple[int, int]]) -> str:
     out, at = [], 0
     for start, end in spans:

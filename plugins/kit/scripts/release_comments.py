@@ -21,7 +21,8 @@ import cleanup_read
 import code_rules
 from code_scan import READER_FILES, TABLE_FILES, lines_of
 from kitlib import PLUGIN_ROOT, KitError
-from references import Reader, Reference
+from references import Reader, Reference, without_words
+from settings_check import LEFT_OUT, PARAMS
 
 CODE = (".r", ".py")
 SETTINGS = (".yml", ".yaml")
@@ -39,6 +40,8 @@ QUOTED = re.compile(r"\"(?:\\.|[^\"\\])*(?:\"|$)|'(?:''|[^'])*(?:'|$)")
 TAGGED = re.compile(r"(?:^|\s)[!&]\S*\s+$")        # a tag or an anchor before a value
 NOT_SAME = "a line in one of its values looks like a comment"
 KITS_HEADER = PLUGIN_ROOT / "templates" / "project" / "analysis" / "params.yml"
+OLDER_HEADER_LINES = {
+    "# relative to the project root. Changing a value needs approval. Keep this header and the blank line below."}
 
 
 @dataclass
@@ -81,7 +84,7 @@ def read_file(rel: str, data: bytes, reader: Reader) -> FileRead:
             return _code(src, data, text, reader)
         unread = "it can't be parsed"
     if not unread and low.endswith(SETTINGS):
-        return _settings(data, text, reader)
+        return _settings(data, text, reader, LEFT_OUT if rel == PARAMS else ())
     return _all_stay(rel, data, text, reader, unread)
 
 
@@ -186,8 +189,9 @@ def _strings(src: code_rules.Source) -> list[tuple[int, int, str]]:
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs]
 
 
-def _settings(data: bytes, text: str, reader: Reader) -> FileRead:
-    """A YAML file. Brackets are left out of whole comment lines, when the values stay the same; a reference in a
+def _settings(data: bytes, text: str, reader: Reader, marks: tuple[str, ...] = ()) -> FileRead:
+    """A YAML file. marks: the words in brackets that say what kind of setting one is (settings_check.py), which leave a
+    whole comment line too. Brackets are left out of whole comment lines, when the values stay the same; a reference in a
     comment after a value, or in a value, stays."""
     lines, out = lines_of(text), FileRead(data)
     whole, held = [], False                        # held: the comment line above clears the value
@@ -209,7 +213,7 @@ def _settings(data: bytes, text: str, reader: Reader) -> FileRead:
             out.history.append((n, hit))
     new = list(lines)
     for n, line, _ in whole:
-        new[n - 1] = reader.without(line)
+        new[n - 1] = without_words(reader.without(line), marks)
     why = "" if new == lines else _differ(text, "\n".join(new))
     for n, line, cleared in whole:
         spans = [] if why else reader.brackets(line)
@@ -225,8 +229,9 @@ def _settings(data: bytes, text: str, reader: Reader) -> FileRead:
 
 @functools.cache
 def _kits_header() -> set[str]:
-    """The lines the kit writes at the top of a parameter file, which a project keeps."""
-    return {line.rstrip() for line in lines_of(KITS_HEADER.read_text(encoding="utf-8")) if line.startswith("#")}
+    """The lines the kit writes at the top of a parameter file, which a project keeps, with those of older versions."""
+    now = {line.rstrip() for line in lines_of(KITS_HEADER.read_text(encoding="utf-8")) if line.startswith("#")}
+    return now | OLDER_HEADER_LINES
 
 
 def _comment_start(line: str) -> int:

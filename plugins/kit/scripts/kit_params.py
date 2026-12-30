@@ -18,6 +18,20 @@ ENTRY = re.compile(r"([a-z][a-z0-9_]*):[ ]?(.*)")
 NUMBER = re.compile(r"-?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 QUOTED = re.compile(r"'((?:[^']|'')*)'")
 ITEM = re.compile(r"\s*('(?:[^']|'')*'|[^,]+?)\s*(,|$)")
+LABELS = ("label_", "texlabel_")                       # the paper's labels, one entry each
+# The settings of the kit's two table files, which `scaffold.py add-tables` writes (tables_add.py).
+TABLE_SETTINGS = (
+    "table_star_thresholds", "table_star_markers", "table_decimals", "table_thousands", "table_se_brackets",
+    "table_interval_brackets", "table_interval_sep", "table_p_decimals", "table_p_floor", "table_p_leading_zero",
+    "table_missing", "table_size", "table_placement", "table_caption_period", "table_notes_lead",
+    "table_notes_size", "table_notes_width", "table_notes_skip", "table_tabcolsep", "table_arraystretch",
+)
+PLAIN_TABLE_SETTINGS = ("table_numbers_folder", "table_below_size", "table_row_gap", "table_interval_units")
+STARS = ("table_star_thresholds", "table_star_markers")
+
+
+def is_label(name: str) -> bool:
+    return name.startswith(LABELS)
 
 
 def parse_value(text: str):

@@ -991,3 +991,17 @@ def test_a_paper_edit_can_meet_four_rules(paper):
              "grew in 12 cities \\citep{smith2019,new2020}\n\\begin{tabular}{lc}\\end{tabular}")
     assert decide(d) == ("deny", "\n".join([hook_rules.PROSE, numbers_reason(("12", 6)), copy_reason("new2020"),
                                             hook_rules.LAYOUT]))
+
+
+def test_the_setting_reminder_stops_once_per_session_and_names_the_settings(p):
+    params = "# Parameters (research-kit).\n\n# Loan window (D-012).\nloan_days: 21\n"
+    write(p / "analysis" / "params.yml", params)
+    new = "# Rows of the first table.\nrows: 'size'\n"
+    rel = "analysis/params.yml"
+    assert decide(write_file(p, rel, params + new)) is None                 # no decisions file, no check
+    write(p / "state" / "DECISIONS.md", "# Decisions\n")
+    assert decide(edit(p, "# Loan window (D-012).", "# The loan window (D-012).", rel)) is None
+    assert decide(write_file(p, rel, params + new.replace("table.", "table (proposed)."))) is None
+    assert decide(write_file(p, rel, params + "# Loans.\nloans: 'data/loans.csv'\n")) is None
+    stops_once(write_file(p, rel, params + new), "before the full stop: rows.")
+    assert decide(edit(p, "loan_days: 21", "loan_days: 35", rel)) is None   # shown once already this session
