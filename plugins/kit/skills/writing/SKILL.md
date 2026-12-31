@@ -47,6 +47,8 @@ The kit ships the venue `undecided`; `"${CLAUDE_PLUGIN_ROOT}/bin/kit" customize 
 | Job | Levels |
 |---|---|
 | A new section, or a section rewritten | 5.1 argument, 5.2 outline, 5.3 section draft, then 5.4 for touches |
+| An abstract, an extended abstract or another short text, also one drafted in chat | 5.2 and 5.3, from the approved argument |
+| A comment that a paragraph's logic is off, that a point is missing, or that a reader can't follow it | 5.2 for that paragraph, then 5.3 |
 | A change to approved prose: wording, a number, a citation | 5.4 |
 | A caption, a table or figure note, a response letter, a one-line fix | 5.4 |
 | A referee's read of a draft | 5.7 |
@@ -58,32 +60,56 @@ Before any level, pull from Overleaf: `git -C "${CLAUDE_PROJECT_DIR}/paper" pull
 ### 5.1 Argument: `notes/argument.md` (a report's: section 9)
 Read it in full. It holds the argument in four to eight sentences, each section's job and claims (with IDs C1, C2, …), and the redundancy map, which gives each repeated claim, number or definition one home.
 - If it is missing, or still the template (its `Approved:` line reads `(not yet)`), offer to write it with the user from the kit's template (`${CLAUDE_PLUGIN_ROOT}/templates/project/notes/argument.md`), using the section patterns for a paper. Show it in full and wait for approval. Then set that line to `Approved: YYYY-MM-DD` and commit it in the code repo.
-- If the user declines, only line edits (5.4) are available. Say so.
+- If the user declines, only line edits (5.4) are available, and a new argument (5.2) for a paragraph whose logic is off. Say so.
 - A change to the argument file, including a claim's home, is shown as a before/after and approved before section work depends on it; then update the `Approved:` date.
 
 ### 5.2 Section outline: `notes/outlines/<section>.md` (a report's: section 9)
 `<section>` is the section's slug: lowercase letters, digits and hyphens, such as `results` or `data-and-approach`.
-1. Write one sentence per paragraph, each naming the paragraph's job in the pattern and listing the claim IDs it uses. Read in order, the sentences argue the section's point. Note any departure from the section pattern, and why.
+1. For each paragraph, write its argument in two to five plain sentences, the way you would tell a coauthor. They answer:
+   - what the reader knows or asks at this point;
+   - what the reader should know or accept after the paragraph (its point);
+   - what gets the reader there;
+   - why the paragraph comes here, and what it prepares.
+
+   What gets the reader there depends on the paragraph:
+
+   | The paragraph | Its argument says |
+   |---|---|
+   | why the question matters | the facts that make it matter, with their sources, and for whom |
+   | prior work | what the studies found and how, and what they leave open that this paper answers |
+   | a mechanism or an expectation | the steps from cause to outcome, and what we would see if it is right and if it is wrong |
+   | data or a measure | what one observation is, what is measured and what is left out, and why that is enough for the claim |
+   | the design | who is compared with whom, what must be true for the comparison to answer the question, and what could make it false |
+   | a result | the comparison, what was found, and what it rules in or out |
+   | a limitation or another explanation | what the evidence can't show, and how that would change the result |
+   | the discussion | what a reader should now believe or do differently, and which result supports it |
+
+   A paragraph of another kind answers the same four questions. State the point, not the topic: "Children in recipient households stayed in school longer", not "whether the transfer changed schooling"; "School records miss children who moved away", not "the limits of the school records". Each paragraph makes one point, so two points that answer different questions are two paragraphs. Add the paragraph's job in the pattern and its claim IDs. The pattern's order of sentences applies to the draft, not here. Read in order, the paragraphs' points argue the section's point. Note any departure from the section pattern, and why.
 2. Show it in full and wait for approval. Then mark it `Approved: YYYY-MM-DD` at the top and commit it in the code repo.
-3. A changed outline is approved again before the draft changes.
+3. A changed outline is approved again before the draft changes. When only one paragraph's argument changes, show that one.
+4. An older outline with one line per paragraph stays approved. Before one of its paragraphs is drafted or rewritten, write out that paragraph's argument and have it approved.
 
 ### 5.3 Section draft
 1. The paper repo must have no uncommitted changes in the files the section touches; for a report, the code repo must have none in the report or its provenance file. Otherwise stop and ask.
-2. Draft the section in one pass from the approved outline, with the neighbouring sections open. Draft a long section a subsection at a time.
+2. Draft the section in one pass from the approved outline, with the neighbouring sections open. Draft a long section a subsection at a time. When the argument of a drafted paragraph changed, write the paragraph anew from its approved argument, and don't edit the old draft.
 3. Write the draft into the paper's working tree only to build it (5.6), and read the section in the PDF with its neighbours. A report's draft goes straight into the report, with its provenance rows; read it there with its neighbours.
 4. Reverse outline: list each paragraph's point (where the paragraph lands), in order. If they don't argue the section's point, fix the structure before the wording.
-5. Section sweep: within the section, each claim, number and definition appears once, either in its home or as a back-reference or planned recap listed in the redundancy map.
-6. Run the pre-send checks for a section (section 8).
-7. Show the user the section (the PDF pages and the source; for a report, the Markdown and its provenance rows), the reverse outline, and any departures from the outline. **The user approves the section as a unit.**
-8. If the user asks for changes, revise and repeat steps 3–7; if the change alters the outline, approve the outline again first (5.2).
-9. If the user rejects the draft, restore the touched files from the paper repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}/paper" restore <files>`; for a report, `git -C "${CLAUDE_PROJECT_DIR}" restore <report> <provenance>`, naming only the tracked ones) and delete any new files the draft added (such as a new provenance file); nothing was committed.
-10. On approval: the boundary sweep and the knock-on sweep (section 6). Items the user takes up are made in the section and shown with it, so they are committed together. Then commit in the paper repo and push to Overleaf with approval. A report: run `check_report.py` (section 9), then commit the report and its provenance file in the code repo.
+5. Fresh reader: give a subagent with a fresh context the section's text and no other file; for one paragraph, also the text before it, so that it knows the terms. For each paragraph, it writes the main point (each one, if it finds two), what the text gives in support, and any sentence it couldn't follow. Compare that with the outline, and fix each paragraph where they differ. Without subagents, skip this step and tell the user.
+6. Section sweep: within the section, each claim, number and definition appears once, either in its home or as a back-reference or planned recap listed in the redundancy map.
+7. Run the pre-send checks for a section (section 8).
+8. Show the user the section (the PDF pages and the source; for a report, the Markdown and its provenance rows), the reverse outline, what the fresh reader understood differently, and any departures from the outline. **The user approves the section as a unit.**
+9. If the user asks for changes, revise and repeat steps 3 to 8; if the change alters the outline, approve the outline again first (5.2).
+10. If the user rejects the draft, restore the touched files from the paper repo's HEAD (`git -C "${CLAUDE_PROJECT_DIR}/paper" restore <files>`; for a report, `git -C "${CLAUDE_PROJECT_DIR}" restore <report> <provenance>`, naming only the tracked ones) and delete any new files the draft added (such as a new provenance file); nothing was committed.
+11. On approval: the boundary sweep and the knock-on sweep (section 6). Items the user takes up are made in the section and shown with it, so they are committed together. Then commit in the paper repo and push to Overleaf with approval. A report: run `check_report.py` (section 9), then commit the report and its provenance file in the code repo.
+
+For a text drafted in chat, steps 1, 3 and 11 wait until the text goes into a file. Its outline is saved like a section's, for example as `notes/outlines/abstract.md`.
 
 ### 5.4 Line edits
-1. Show the exact block: file, line range and the current text.
-2. Show the full before and after within its paragraph, with a short analysis of the problem and the options where there is a real choice. Wait for approval. Show several line edits together only when the user asks for a batch.
-3. Apply the approved text exactly, and run the knock-on sweep (section 6) after each. If a line edit adds, drops or reorders paragraphs of an outlined section, update the outline to match and show that change too.
-4. Build (5.6), then commit in the paper repo and push to Overleaf with approval. If the numbers or table check blocks the commit, see `/kit:numbers`. A report: run `check_report.py`, then commit in the code repo.
+1. Decide whether the comment is about the wording or the argument. When the logic is off, a point is missing or a reader can't follow the paragraph, go to 5.2 for that paragraph. Go there too when the user sends the same paragraph back a second time. If you can't tell, ask.
+2. Show the exact block: file, line range and the current text.
+3. Show the full before and after within its paragraph, with a short analysis of the problem and the options where there is a real choice. Wait for approval. Show several line edits together only when the user asks for a batch.
+4. Apply the approved text exactly, and run the knock-on sweep (section 6) after each. If a line edit adds, drops or reorders paragraphs of an outlined section, update the outline to match and show that change too.
+5. Build (5.6), then commit in the paper repo and push to Overleaf with approval. If the numbers or table check blocks the commit, see `/kit:numbers`. A report: run `check_report.py`, then commit in the code repo.
 
 ### 5.5 Paper sweep
 At two milestones: once the core sections are drafted, before the introduction, discussion and abstract are written; and before submission. List, by section, where each claim ID, results macro (a report's numbers), key term and citation appears. Each repeat is kept as a planned recap (listed in the redundancy map), cut, or turned into a back-reference. Update the map when a claim's home moves. Report the list; each change goes through 5.4.
@@ -176,13 +202,14 @@ Run before showing anything, at its level.
 - [ ] A report: `check_report.py` passes (each number covered, tables well formed, images present)?
 
 **Outline**
-- [ ] One sentence per paragraph, each naming its job and its claim IDs? In order, do they argue the section's point?
+- [ ] Each paragraph's argument in plain sentences, with its point and not its topic, one point, its job and its claim IDs? In order, do they argue the section's point?
 - [ ] Departures from the section pattern noted, with the reason?
 
 **Section**
-- [ ] Reverse outline done, and it argues the point? Section sweep done?
+- [ ] Reverse outline done, and it argues the point? Fresh reader's points compared with the outline? Section sweep done?
 
 **Line edit**
+- [ ] The comment is about the wording, not the argument?
 - [ ] Shown as a full before/after within its paragraph?
 
 ## 9. Reports

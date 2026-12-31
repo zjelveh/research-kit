@@ -7,9 +7,11 @@ This page covers how the kit drafts and checks prose, Markdown reports and refer
 Use `/kit:writing` when you draft or edit manuscript prose or a report, or before a submission. It works from the paper's argument down, with the voice, the writing patterns and the venue rules:
 
 1. a short argument file;
-2. a section outline you approve;
-3. the whole section drafted and read in context;
+2. an outline you approve, with each paragraph's argument in plain sentences;
+3. the whole section drafted from the outline, and read by a fresh agent that sees only the text;
 4. line edits last.
+
+When you say that a paragraph's logic is off, Claude first shows you a new argument for that paragraph, and rewrites the paragraph once you approve it. Abstracts and texts drafted in chat go through the same steps.
 
 ## The referee read
 

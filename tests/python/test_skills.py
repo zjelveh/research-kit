@@ -222,6 +222,30 @@ def section(text, heading, end="\n### "):
     return text[i:j]
 
 
+def test_a_paragraph_s_argument_comes_before_its_prose():
+    """Writing spec, addition of 2026-12-30: the outline has each paragraph's argument, a comment on logic goes back to
+    it, a fresh reader's account is compared with it, and the rules read at every session's start name the step."""
+    text = (SKILLS / "writing" / "SKILL.md").read_text()
+    outline = section(text, "### 5.2 Section outline")
+    for part in ("what the reader knows or asks at this point", "what the reader should know or accept",
+                 "what gets the reader there", "State the point, not the topic", "Each paragraph makes one point",
+                 "applies to the draft, not here", "An older outline with one line per paragraph stays approved"):
+        assert part in outline, part
+    for kind in ("why the question matters", "prior work", "a mechanism or an expectation", "data or a measure",
+                 "the design", "a result", "a limitation or another explanation", "the discussion"):
+        assert f"   | {kind} | " in outline, kind
+    draft = section(text, "### 5.3 Section draft")
+    assert "don't edit the old draft" in draft and "Fresh reader: give a subagent with a fresh context" in draft
+    assert "repeat steps 3 to 8" in draft and "steps 1, 3 and 11 wait until the text goes into a file" in draft
+    steps = [int(n) for n in re.findall(r"^(\d+)\. ", draft, re.M)]
+    assert steps == list(range(1, 12))
+    assert "Decide whether the comment is about the wording or the argument" in section(text, "### 5.4 Line edits")
+    assert "a new argument (5.2) for a paragraph whose logic is off" in section(text, "### 5.1 Argument")
+    rules = (DEFAULTS_DIR / "rules.md").read_text()
+    assert "show its argument in plain sentences (/kit:writing)" in rules
+    assert len(rules.encode()) <= 1536
+
+
 def test_writing_has_the_referee_read():
     text = (SKILLS / "writing" / "SKILL.md").read_text()
     assert len(text.splitlines()) < 500
