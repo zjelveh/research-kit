@@ -405,3 +405,15 @@ The gate blocks a new library function that is 95% or more alike another library
 - **Overleaf keeps its compiler setting outside the clone,** so render's automatic engine choice can't see it; pass `--engine`.
 - **Render exits 2 when two roots input the same table** (a paper and its supplement, say); pass `--main`.
 - **`tex_text()` escapes only LaTeX's special characters.** TeX's own ligatures still apply: `--` prints an en dash, `` ?` `` and `` !` `` print ¿ and ¡, and a straight `"` prints as a closing quote under the default encoding. A control character (DEL) stops the compile. Write a label as it should print, or give it a `texlabel_`.
+
+## Explainer pages (`/kit:explainer`, `explainer.py`)
+
+- **The check can't tell whether a sentence on the page is true,** or whether the page explains the idea well.
+- **A wrong assumption behind the formula can be in both the page and its check script.** The two then agree, and the check finds no fault.
+- **The results are compared at a few values of each setting:** five with up to four settings, three with more. An error between those values isn't found.
+- **Each handle is dragged while the other settings are at their start.** Labels can still overlap once the reader has changed two or more settings.
+- **Only Chrome or Chromium is used, and touch is simulated.** Other browsers and real phones aren't tried.
+- **A label with the word "undefined" or "Infinity" is reported,** since a script writes these when a number is missing. Use another word.
+- **A page that opens a peer-to-peer connection (WebRTC) isn't stopped or reported.**
+- **An older page keeps its version of the kit's half.** The check prints a note, and no command puts in the new version.
+- **No hook enforces `publish_pages: false`.** Claude reads the setting in the check's last line and follows it.

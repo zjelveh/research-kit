@@ -127,9 +127,13 @@ When the user decides differently from an earlier decision, write a new entry an
 Do this once per project, with the user, when `decisions.py check` says the older decisions haven't been checked. Until then a decision that a later one replaced can still look as if it applies.
 
 1. Read every entry of `state/DECISIONS.md`, oldest first. Note which earlier decisions each one replaces or changes, including those it doesn't name.
-2. Show the user what you noted as a table, at most ten rows at a time: the earlier decision, the later one, "replaced" or "changed", and the part that changed. Mark the rows you aren't sure of. The user approves or corrects each row.
+   - An earlier decision with a part that still applies is "changed", even when the later entry says that it supersedes it.
+   - A one-time action, a record of what was found, or a correction already made in the earlier entry's text gets no link.
+2. Show the user what you noted as a table, at most ten rows at a time: the earlier decision, the later one, "replaced" or "changed", and the part that changed. Mark the rows you aren't sure of, and say how many entries have no link. The user approves or corrects each row.
 3. In one commit:
-   - Directly below the later entry's heading, add the approved `**Replaces:**` or `**Changes:**` line, with a blank line after it. These lines need no list of what rested on the earlier decision.
+   - Directly below the later entry's heading, add the approved `**Replaces:**` or `**Changes:**` line, with a blank line after it. These lines need no list of what rested on the earlier decision. One line can name several decisions, and an entry can have both lines, for different decisions. After `**Changes:**`, each decision has its own brackets.
+   - If a later choice was never written down as a decision, add it as a new entry with today's date, as in "A change of mind". This one needs the list.
+   - Leave the rest of the older entries as it is, including notes such as "[superseded by D-020]" and reasons that cite an estimate.
    - Below the index, add `<!-- LINKS CHECKED THROUGH D-029 -->`, with the number of the newest decision.
    - Regenerate the index with `decisions_index.py`.
 4. Run

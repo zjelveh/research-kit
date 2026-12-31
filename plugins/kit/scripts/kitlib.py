@@ -167,6 +167,8 @@ def load_config(project: Path) -> dict:
             raise KitError(f"{path}: 'reports' must be a list of globs from the project root ending in .md "
                            f"(strings), got {rp!r}")
         data["reports"] = [PurePosixPath(g.strip()).as_posix() for g in rp]
+    if not isinstance(data.get("publish_pages", True), bool):       # explainer spec §6
+        raise KitError(f"{path}: 'publish_pages' must be true or false, got {data['publish_pages']!r}")
     if "code" in data:                            # code rules spec §5: the project's additions to the kit's lists
         _check_code(path, data["code"])
     _check_languages(path, data)

@@ -10,7 +10,7 @@ SKILLS = KIT / "plugins" / "kit" / "skills"
 SCRIPTS = KIT / "plugins" / "kit" / "scripts"
 GUIDE = KIT / "guide"                       # the README's guide pages
 EXPECTED = {"writing", "slides", "checkpoint", "learn", "notes", "lit", "numbers", "new-project", "review", "figures",
-            "code", "tables", "release"}
+            "code", "tables", "release", "explainer"}
 PRIVATE = ("/" + "projects/", "/" + "home/", "(user" + ", 20")  # built from parts: this file is scanned by the leak check
 
 

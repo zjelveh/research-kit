@@ -16,7 +16,7 @@ flowchart TB
     subgraph session["Each Claude Code session in a kit project"]
         direction LR
         start["Session start: rules, current state, status checks"]
-        skills["/kit:notes, /kit:lit, /kit:numbers, /kit:figures, /kit:code, /kit:tables, /kit:writing, /kit:slides, /kit:release"]
+        skills["/kit:notes, /kit:lit, /kit:numbers, /kit:figures, /kit:code, /kit:tables, /kit:explainer, /kit:writing, /kit:slides, /kit:release"]
         review["/kit:review: Codex reviews the code change; Claude checks each finding"]
         learn["/kit:learn: saves a correction"]
         checkpoint["/kit:checkpoint: updates the current state"]
@@ -105,7 +105,7 @@ my-paper/
 │   └── .lint_baseline, .lint_baseline_tables   the paper checks' baselines
 ├── slides/                   Beamer talks
 ├── docs/                     Markdown reports and their provenance files, if any
-├── notes/                    argument, outlines, research questions, memos, notation, literature, figure specs
+├── notes/                    argument, outlines, research questions, memos, notation, literature, figure specs, explainer pages
 │   └── lit/                  the literature map, searches, and the library of sources
 └── state/                    CURRENT_STATE.md, DECISIONS.md, CLAIMS_LEDGER.md
 ```

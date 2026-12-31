@@ -25,6 +25,7 @@ The kit grew out of writing several empirical papers with Claude Code at once. T
 | **Overleaf and git fell out of step.** A web edit silently undid a fix. | The paper is a git copy of the Overleaf project, and each session starts by checking it. |
 | **Replication waited until the end.** Nothing recorded which version of each data file the paper used, or checked that the code still rebuilt the paper's tables. | The kit records each data file's checksum, and it builds and reruns the replication package for you. |
 | **Only the authors could follow the code.** Its comments pointed to decision numbers and plans that nobody else had. | Before a release, a second Claude reads the package and lists what it can't follow. |
+| **Interactive pages explained little.** Moving a slider changed a number somewhere else on the page, and the formulas came with no explanation. | You drag the picture itself, and each step explains one idea. |
 | **Claude forgot the procedures.** It changed a table's code without `/kit:tables`, or cited a paper with no copy in the library. | The first time this happens in a session, the kit stops Claude and points it to the procedure. |
 
 The aim is code you can release as a replication package without rewriting it.
@@ -73,6 +74,7 @@ Then, in Claude Code, run `/kit:new-project <name>`. The first time, it sets up 
 | `/kit:code` | Writes analysis code that calls the library and takes its values from the parameter files; answers quick questions with dated explore scripts |
 | `/kit:figures` | Designs a figure with Munzner's idioms, or critiques one |
 | `/kit:tables` | Designs, writes and renders a table, or critiques one table or all of them |
+| `/kit:explainer` | Makes an interactive page that explains an idea with formulas, and tests it in a browser |
 | `/kit:writing` | Drafts and edits prose and Markdown reports from the argument down, and gives a referee's read |
 | `/kit:slides` | Creates and revises Beamer talks from the kit's template, slide by slide |
 | `/kit:review` | Codex reviews a code change; Claude checks every finding |
@@ -94,6 +96,7 @@ Then, in Claude Code, run `/kit:new-project <name>`. The first time, it sets up 
 | [Code and parameters](guide/code-and-parameters.md) | The library, the pipeline, the parameter files, the code gate, declared inputs |
 | [Decisions](guide/decisions.md) | The decisions file, the decision behind each setting, changing a decision |
 | [Numbers, tables and figures](guide/numbers-tables-figures.md) | `numbers.tex`, the paper's checks, the table files, `/kit:tables`, `/kit:figures` |
+| [Explainer pages](guide/explainers.md) | When to use one, how it is made, what is checked, publishing |
 | [Writing](guide/writing.md) | `/kit:writing`, the referee read, reports, references |
 | [Replication](guide/replication.md) | The release audit, build, fresh reader and check |
 | [Customizing](guide/customizing.md) | The defaults, where projects go, launchers, folders |

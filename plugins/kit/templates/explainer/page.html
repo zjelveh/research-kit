@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Explainer</title>
+<style>
+/* kit part: begin @@STAMP@@ */
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --soft: #666666; --rest: #e4e4e4; --axis: #c2c2c2;
+  --blue: #1c6fd0; --orange: #e2601a; --green: #00997a; --gray: #8c8c8c;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --soft: #9c9c9c; --rest: #383838; --axis: #555555;
+    --blue: #3d86f0; --orange: #e8692a; --green: #18b08f; --gray: #7a7a7a;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --soft: #9c9c9c; --rest: #383838; --axis: #555555;
+  --blue: #3d86f0; --orange: #e8692a; --green: #18b08f; --gray: #7a7a7a;
+}
+* { box-sizing: border-box; }
+html { scrollbar-gutter: stable; }
+body { margin: 0; }
+.viz-root { background: var(--page); color: var(--ink); min-height: 100vh; padding: 24px 24px 40px;
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1120px; margin: 0 auto; }
+h1 { font-size: 26px; line-height: 1.25; font-weight: 650; margin: 0; }
+.note { color: var(--soft); margin: 2px 0 16px; }
+.top { position: sticky; top: 0; z-index: 2; background: var(--page); display: flex; flex-wrap: wrap;
+  align-items: center; justify-content: space-between; gap: 8px 20px; padding: 8px 0; margin: 0 0 8px; }
+nav ol { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0; padding: 0; }
+nav button { border: 0; border-bottom: 3px solid var(--rest); border-radius: 0; background: none; color: var(--soft);
+  padding: 4px 10px 6px 2px; font: inherit; font-size: 14px; cursor: pointer; text-align: left; }
+nav button[aria-current] { color: var(--ink); border-color: var(--ink); font-weight: 600; }
+.switch { display: flex; border: 1px solid var(--axis); border-radius: 8px; overflow: hidden; }
+.switch button { border: 0; background: none; color: var(--soft); font: inherit; font-size: 14px; padding: 5px 12px;
+  cursor: pointer; }
+.switch button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+.switch button:focus-visible { outline-offset: -3px; }
+.card { scroll-margin-top: calc(var(--head, 0px) + 8px); background: var(--surface); border-radius: 10px;
+  border: 1px solid var(--rest); padding: 24px;
+  display: grid; grid-template-columns: 320px minmax(0, 1fr); grid-template-rows: auto 1fr;
+  column-gap: 32px; grid-template-areas: "title stage" "words stage"; }
+.card + .card { margin-top: 20px; }
+h2 { grid-area: title; font-size: 20px; line-height: 1.3; font-weight: 650; margin: 0 0 10px; }
+.side { grid-area: words; display: flex; flex-direction: column; }
+.side p { margin: 0 0 12px; }
+.side ul { margin: 0 0 12px; padding-left: 18px; font-size: 14px; }
+.side li { margin: 0 0 6px; }
+.side .do { padding-left: 12px; border-left: 3px solid var(--ink); list-style: none; font-size: inherit; }
+.small { font-size: 14px; color: var(--soft); }
+b[data-v] { font-weight: 650; font-variant-numeric: tabular-nums; }
+.formula { font-family: "STIX Two Math", "Cambria Math", Cambria, Georgia, serif; font-size: 17px; }
+.side p.formula { margin-bottom: 4px; }
+.move { display: flex; gap: 8px; margin-top: auto; padding-top: 12px; }
+.move button { font: inherit; padding: 8px 18px; border-radius: 8px; border: 1px solid var(--axis); background: none;
+  color: var(--ink); cursor: pointer; }
+.move .next { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.move button:disabled { opacity: .35; cursor: default; }
+.move .undo { margin-left: auto; border-color: transparent; text-decoration: underline; padding: 8px 4px; }
+.move .undo:only-child { margin-left: -4px; }
+.move .undo[hidden] { display: block; visibility: hidden; }
+button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+.stage { grid-area: stage; position: relative; min-width: 0; min-height: 420px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--axis);
+  border-radius: 6px; padding: 3px 8px; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+svg .ink { fill: var(--ink); }
+svg .strong { fill: var(--ink); font-weight: 650; }
+svg .halo { paint-order: stroke; stroke: var(--surface); stroke-width: 5px; stroke-linejoin: round; }
+.handle { cursor: grab; touch-action: none; outline: none; }
+.handle:active { cursor: grabbing; }
+.handle .knob { stroke: var(--surface); stroke-width: 2; }
+.handle path { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.handle:focus-visible .knob { stroke: var(--ink); stroke-width: 3; }
+@media (max-width: 860px) {
+  .viz-root { padding: 16px 12px 24px; }
+  .top { position: static; }
+  .card { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "stage" "words"; padding: 16px; }
+  .stage { min-height: 0; margin-bottom: 16px; }
+  .steps nav button:not([aria-current]) span { display: none; }
+  h1 { font-size: 22px; }
+}
+/* kit part: end */
+</style>
+</head>
+<body>
+<div class="viz-root"><div class="wrap" id="wrap"></div></div>
+<script>
+"use strict";
+// This page's part: a small page that runs. Replace all of it with your own.
+const PAGE = {
+  title: "How does a square's area grow with its side?",
+  note: "An example with made-up numbers.",
+  about: {
+    question: "How does a square's area grow with its side?",
+    takeaway: "Doubling the side makes the area four times as large.",
+    reader: "Someone starting a new page",
+  },
+  colors: { area: "blue" },
+  settings: {
+    side: { name: "side", start: 3, from: 1, to: 8, step: 0.5, source: "made up" },
+  },
+  results({ side }) {
+    return { area: side * side, double: (2 * side) ** 2 };
+  },
+  show: {
+    side: v => v.toFixed(1) + " cm",
+    area: v => v.toFixed(1) + " cm²",
+    double: v => v.toFixed(1) + " cm²",
+  },
+  views: {
+    chart: {
+      draw(q, s) {
+        const x = side => q.x + 30 + side / 8 * (q.w - 45), y = area => q.y + q.h - 44 - area / 64 * (q.h - 74);
+        const { side } = s.values, { area } = s.results;
+        const across = [0, 2, 4, 6, 8].map(v => kit.tick(x(v), y(0) + 18, v, { anchor: "middle" }));
+        const up = [0, 32, 64].map(v => kit.line(x(0), y(v), x(8), y(v), { color: v ? "rest" : "axis" })
+          + kit.tick(x(0) - 7, y(v) + 4, v, { anchor: "end" }));
+        const beside = { strong: true, anchor: side < 2.5 ? "start" : "end", halo: true };
+        return kit.text(q.x, q.y + 14, "area, in square centimeters", { color: "ink" }) + across.join("") + up.join("")
+          + kit.text((x(0) + x(8)) / 2, y(0) + 38, "side, in centimeters", { color: "ink", anchor: "middle" })
+          + kit.path(kit.range(0, 8, 80).map(v => [x(v), y(s.at({ side: v }).area)]), { color: "area" })
+          + kit.before(kit.dot(x(s.was.values.side), y(s.was.results.area), { hollow: true }))
+          + kit.dot(x(side), y(area), { color: "area" })
+          + kit.text(x(side) - 12, y(area) - 12, s.say.area, beside);
+      },
+      hover(x, y, q, s) {
+        const side = (x - q.x - 30) / (q.w - 45) * 8;
+        return side >= 0 && side <= 8 ? `${s.show.side(side)}: ${s.show.area(s.at({ side }).area)}` : "";
+      },
+    },
+    square: {
+      unit: q => (Math.min(q.w, q.h) - 40) / 8,
+      draw(q, s) {
+        const u = this.unit(q), side = s.values.side * u, was = s.was.values.side * u;
+        return kit.bar(q.x, q.y + 30, side, side, { color: "area", faint: true })
+          + kit.before(kit.box(q.x, q.y + 30, was, was))
+          + kit.text(q.x, q.y + 14, `${s.say.side} on each side, ${s.say.area}`, { color: "ink" });
+      },
+    },
+  },
+  controls: {
+    corner: {
+      view: "square", color: "area", label: "The square's corner",
+      at(q, s) {
+        const side = s.values.side * PAGE.views.square.unit(q);
+        return [q.x + side, q.y + 30 + side];
+      },
+      set: (x, y, q) => ({ side: ((x - q.x) + (y - q.y - 30)) / 2 / PAGE.views.square.unit(q) }),
+    },
+  },
+  steps: [
+    {
+      name: "The main point", title: "Doubling the side makes the area four times as large", controls: {},
+      layout(w, narrow) {
+        const h = narrow ? 320 : 420;
+        return { height: h, views: { chart: { x: 0, y: 0, w, h } } };
+      },
+      html: `
+        <p>A square with a side of <b data-v="side"></b> has an area of <b data-v="area"></b>. With twice the side, it
+        has <b data-v="double"></b>.</p>`,
+    },
+    {
+      name: "Try it", title: "Change the side",
+      controls: { corner: { sets: ["side"], drag: "xy", changes: ["square", "chart"], same: {} } },
+      layout(w, narrow) {
+        const half = narrow ? w : w / 2 - 20;
+        return { height: narrow ? 600 : 420, views: {
+          square: { x: 0, y: 0, w: half, h: narrow ? 300 : 420 },
+          chart: { x: w - half, y: narrow ? 310 : 0, w: half, h: narrow ? 290 : 420 },
+        } };
+      },
+      html: `
+        <p class="do">Drag the square's corner.</p>
+        <p class="formula">area = <i>s</i>² = <b data-v="area"></b></p>
+        <p class="small"><i>s</i> is the side.</p>`,
+    },
+  ],
+};
+</script>
+<script>
+/* kit part: begin */
+"use strict";
+// ---------- drawing: each helper returns markup, in pixels of the picture ----------
+const kit = (() => {
+  const n = v => {
+    if (!Number.isFinite(v)) throw new Error(`a place in the picture isn't a number: ${v}`);
+    return Math.round(v * 10) / 10;
+  };
+  const safe = t => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const paint = name => {
+    const own = PAGE.colors[name];
+    const known = own ? ["blue", "orange", "green"].includes(own)
+      : ["ink", "soft", "gray", "axis", "rest", "surface"].includes(name);
+    if (!known) throw new Error(`no color for ${name}: PAGE.colors gives a name one of blue, orange and green`);
+    return `var(--${own || name})`;
+  };
+  const pen = (color, width, dash) =>
+    `fill="none" stroke="${paint(color)}" stroke-width="${width}"${dash ? ' stroke-dasharray="4 4"' : ""}`;
+  const trace = points => points.map(([x, y], i) => `${i ? "L" : "M"}${n(x)} ${n(y)}`).join("");
+  const words = (x, y, t, kind, anchor) =>
+    `<text x="${n(x)}" y="${n(y)}" class="${kind}" text-anchor="${anchor}">${safe(t)}</text>`;
+  const rect = (x, y, w, h) =>
+    `x="${n(x)}" y="${n(y)}" width="${n(Math.max(0, w))}" height="${n(Math.max(0, h))}" rx="3"`;
+  return {
+    paint,
+    clamp: (v, from, to) => Math.min(to, Math.max(from, v)),
+    mix: (from, to, share) => from + (to - from) * share,
+    range: (from, to, parts) => Array.from({ length: parts + 1 }, (_, i) => from + (to - from) * i / parts),
+    line: (x1, y1, x2, y2, { color = "axis", width = 1, dash = false } = {}) =>
+      `<line x1="${n(x1)}" y1="${n(y1)}" x2="${n(x2)}" y2="${n(y2)}" ${pen(color, width, dash)}/>`,
+    path: (points, { color = "ink", width = 2, dash = false } = {}) =>
+      `<path d="${trace(points)}" ${pen(color, width, dash)}/>`,
+    area(points, foot, { color = "ink", opacity = .16 } = {}) {
+      const closed = [[points[0][0], foot], ...points, [points.at(-1)[0], foot]];
+      return `<path d="${trace(closed)}Z" fill="${paint(color)}" fill-opacity="${opacity}"/>`;
+    },
+    bar(x, y, w, h, { color = "rest", faint = false } = {}) {
+      const look = faint ? ` fill-opacity=".25" stroke="${paint(color)}"` : "";
+      return `<rect class="bar" ${rect(x, y, w, h)} fill="${paint(color)}"${look}/>`;
+    },
+    box: (x, y, w, h) => `<rect ${rect(x, y, w, h)} ${pen("ink", 1.5, true)}/>`,
+    dot(x, y, { color = "soft", r = 7, hollow = false, opacity = 1 } = {}) {
+      const at = `cx="${n(x)}" cy="${n(y)}"`, ring = r > 4 ? ' stroke="var(--surface)" stroke-width="2"' : "";
+      return hollow
+        ? `<circle ${at} r="${r - 2}" fill="var(--surface)" stroke="${paint(color)}" stroke-width="1.5"/>`
+        : `<circle ${at} r="${r}" fill="${paint(color)}" fill-opacity="${opacity}"${ring}/>`;
+    },
+    text(x, y, t, { color = "soft", strong = false, halo = false, anchor = "start", fixed = false } = {}) {
+      if (color !== "ink" && color !== "soft") throw new Error(`text is ink or soft, not ${color}: "${t}"`);
+      const kind = [strong ? "strong" : color === "ink" && "ink", halo && "halo", fixed && "fixed"];
+      return words(x, y, t, kind.filter(Boolean).join(" "), anchor);
+    },
+    tick: (x, y, t, { anchor = "start" } = {}) => words(x, y, t, "tick", anchor),       // a label of an axis
+    before: markup => `<!--before-->${markup}<!--/before-->`,          // the start, shown once the view has changed
+  };
+})();
+
+// ---------- the page's part, read once before the page is drawn, so that a slip in it has a clear message ----------
+(() => {
+  const wrong = said => { throw new Error(`PAGE: ${said}`); };
+  const is = (o, kind) => kind === "object" ? o && typeof o === "object" : typeof o === kind;
+  const need = (o, kind, where, names) => {
+    for (const k of names) if (!is(o[k], kind)) wrong(`${where} has no ${k} (${kind === "object" ? "{ ... }" : kind})`);
+  };
+  const known = (all, k, where, what) => k in all || wrong(`${where} names the ${what} ${k}, and there is none`);
+  need(PAGE, "string", "it", ["title", "note"]);
+  need(PAGE, "object", "it", ["about", "colors", "settings", "show", "views", "controls", "steps"]);
+  need(PAGE, "function", "it", ["results"]);
+  for (const k in PAGE.settings) {
+    const own = "step" in PAGE.settings[k] ? ["step"] : [];
+    need(PAGE.settings[k], "number", `setting ${k}`, ["start", "from", "to", ...own]);
+  }
+  for (const k in PAGE.show) need(PAGE.show, "function", "show", [k]);
+  for (const k in PAGE.views) need(PAGE.views[k], "function", `view ${k}`, ["draw"]);
+  for (const k in PAGE.controls) {
+    need(PAGE.controls[k], "string", `control ${k}`, ["view", "color", "label"]);
+    need(PAGE.controls[k], "function", `control ${k}`, ["at", "set"]);
+    known(PAGE.views, PAGE.controls[k].view, `control ${k}`, "view");
+  }
+  PAGE.steps.forEach((s, i) => {
+    const step = `step ${i + 1} (${s.name})`;
+    need(s, "string", step, ["name", "title", "html"]);
+    need(s, "object", step, ["controls"]);
+    need(s, "function", step, ["layout"]);
+    for (const size of [[720, false], [340, true]]) {
+      const { height, views } = s.layout(...size) || {};
+      if (!is(height, "number") || !is(views, "object")) wrong(`${step}: layout returns no height or no views`);
+      for (const k in views) {
+        known(PAGE.views, k, `${step}: layout`, "view");
+        need(views[k], "number", `${step}: the place of ${k}`, ["x", "y", "w", "h"]);
+      }
+      for (const k in s.controls) {
+        known(PAGE.controls, k, step, "control");
+        known(views, PAGE.controls[k].view, `${step}: control ${k}`, "view of its picture");
+      }
+    }
+    for (const k in s.controls) {
+      const { sets, drag } = s.controls[k];
+      if (!Array.isArray(sets) || !sets.length) wrong(`${step}: control ${k} has no sets ([a setting, ...])`);
+      for (const name of sets) known(PAGE.settings, name, `${step}: control ${k}`, "setting");
+      if (!["x", "y", "xy"].includes(drag)) wrong(`${step}: control ${k} has drag ${drag}; it is x, y or xy`);
+    }
+  });
+})();
+
+(() => {
+  const NS = "http://www.w3.org/2000/svg", BEFORE = /<!--before-->.*?<!--\/before-->/gs;
+  const still = matchMedia("(prefers-reduced-motion: reduce)"), byId = id => document.getElementById(id);
+  const STEPS = PAGE.steps, NAMES = Object.keys(PAGE.settings);
+  const each = (keys, value) => Object.fromEntries(keys.map(k => [k, value(k)]));
+  const inside = (k, v) => {           // a value that the setting can have, without the last digits of adding steps
+    const { from, to, whole } = PAGE.settings[k];
+    return kit.clamp(whole ? Math.round(v) : Number(v.toPrecision(12)), from, to);
+  };
+  const START = each(NAMES, k => inside(k, PAGE.settings[k].start));
+  const strict = (all, what) => new Proxy(all, {
+    get(o, k) {
+      if (typeof k === "string" && k !== "toJSON" && !(k in o)) throw new Error(`${what} has no ${k}`);
+      return o[k];
+    },
+  });
+  const between = (a, b, t) => each(Object.keys(b), k =>
+    typeof a[k] === "number" && typeof b[k] === "number" ? kit.mix(a[k], b[k], t) : b[k]);
+  const write = (k, v) => String(PAGE.show[k] ? PAGE.show[k](v) : Math.round(v * 1000) / 1000);
+
+  // What a view draws from: the values, the results, both at the start, and each as the page writes it.
+  function stateOf(values, first) {
+    const results = PAGE.results(values), all = { ...values, ...results };
+    const s = {
+      values: strict(values, "values"), results: strict(results, "results"), show: PAGE.show,
+      say: strict(each(Object.keys(all), k => write(k, all[k])), "say"),
+      at: changes => strict(PAGE.results({ ...values, ...changes }), "results"),
+    };
+    s.was = first || s;
+    return s;
+  }
+  const FIRST = stateOf(START);
+
+  // ---------- a card: one picture, its words and its own values ----------
+  // Alone, a card moves from step to step. Otherwise it stays at one step, and the page has a card for each.
+  const ARROWS = {
+    x: "M-7 0H7M-7 0l3-3M-7 0l3 3M7 0l-3-3M7 0l-3 3",
+    y: "M0-7V7M0-7l-3 3M0-7l3 3M0 7l-3-3M0 7l3-3",
+    xy: "M-7 0H7M-7 0l2.5-2.5M-7 0l2.5 2.5M7 0l-2.5-2.5M7 0l-2.5 2.5"
+      + "M0-7V7M0-7l-2.5 2.5M0-7l2.5 2.5M0 7l-2.5-2.5M0 7l2.5-2.5",
+  };
+  function makeCard(parent, step, alone) {
+    const root = document.createElement("section"), part = q => root.querySelector(q), values = { ...START };
+    const moves = alone ? '<button class="back">Back</button><button class="next">Next</button>' : "";
+    const undoes = alone || Object.keys(STEPS[step].controls).length;
+    root.className = "card";
+    root.innerHTML = `
+      <h2 tabindex="-1" aria-live="polite"></h2>
+      <div class="stage"><svg></svg><div class="tip" hidden></div></div>
+      <div class="side">
+        <div class="words"></div>
+        <div class="move">${moves}${undoes ? '<button class="undo" hidden>Undo changes</button>' : ""}</div>
+      </div>`;
+    parent.append(root);
+    const svg = part("svg"), undo = part(".undo"), tip = part(".tip"), layers = {}, handles = {};
+    const width = () => Math.round(svg.parentNode.clientWidth);
+    let W = width() || 720, scene, state, moving = false, frame = 0;
+    for (const name in PAGE.views) layers[name] = svg.appendChild(document.createElementNS(NS, "g"));
+
+    const layout = i => {
+      const { height, views } = STEPS[i].layout(W, W < 560);
+      return { height, views, seen: each(Object.keys(views), () => 1) };
+    };
+    const drawing = (name, s) => PAGE.views[name].draw(scene.views[name], s);
+    const set = (e, named) => { for (const k in named) e.setAttribute(k, named[k]); };
+    function draw() {
+      state = stateOf({ ...values }, FIRST);
+      set(svg, { viewBox: `0 0 ${W} ${scene.height}` });
+      svg.style.height = scene.height + "px";
+      for (const name in layers) {
+        const g = layers[name], on = scene.seen[name] || 0;
+        set(g, { visibility: on ? "visible" : "hidden", opacity: on });
+        if (!on) continue;
+        const now = drawing(name, state), bare = now.replace(BEFORE, "");
+        g.innerHTML = bare === drawing(name, FIRST).replace(BEFORE, "") ? bare : now;
+      }
+      for (const id in handles) drawHandle(id, handles[id], STEPS[step].controls[id]);
+      for (const e of root.querySelectorAll("[data-v]")) {
+        const said = state.say[e.dataset.v];
+        if (e.textContent !== said) e.textContent = said;
+      }
+      if (undo) undo.hidden = moving || NAMES.every(k => values[k] === START[k]);
+    }
+    function drawHandle(id, g, use) {
+      const on = Boolean(use) && !moving;
+      set(g, { visibility: on ? "visible" : "hidden", tabindex: on ? 0 : -1 });
+      if (!on) return;
+      const c = PAGE.controls[id], [x, y] = c.at(scene.views[c.view], state), k = use.sets[0];
+      const { from, to } = PAGE.settings[k];
+      g.lastChild.setAttribute("d", ARROWS[use.drag]);
+      set(g, {
+        transform: `translate(${x} ${y})`,
+        "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(100 * (values[k] - from) / (to - from)),
+        "aria-valuetext": use.sets.map(s => `${PAGE.settings[s].name}: ${state.say[s]}`).join(", "),
+      });
+    }
+
+    // ---------- moving between steps ----------
+    function go(i, quick) {
+      const focused = root.contains(document.activeElement);
+      step = kit.clamp(i, 0, STEPS.length - 1);
+      const s = STEPS[step];
+      part(".words").innerHTML = s.html;
+      part("h2").textContent = alone ? s.title : `${step + 1}. ${s.title}`;
+      if (alone) {
+        part(".back").disabled = step === 0;
+        part(".next").disabled = step === STEPS.length - 1;
+        arrived(step);
+      }
+      move(layout(step), quick);
+      refocus(focused);
+      if (alone && root.getBoundingClientRect().top < covered) root.scrollIntoView();        // Next may be far down
+    }
+    function refocus(focused) {        // a button that is now off or hidden loses the focus: the title gets it
+      const on = document.activeElement;
+      if (focused && (!root.contains(on) || on.disabled || on.hidden)) part("h2").focus({ preventScroll: true });
+    }
+    function move(to, quick) {          // to a step's picture, or to the start of this one
+      cancelAnimationFrame(frame);
+      tip.hidden = true;
+      const done = () => {
+        scene = to;
+        Object.assign(values, START);
+        moving = false;
+        draw();
+      };
+      if (quick || still.matches) return done();
+      const from = scene, was = { ...values }, t0 = window.performance.now();
+      moving = true;
+      (function tick(t) {
+        const u = kit.clamp((t - t0) / 700, 0, 1), e = u < .5 ? 4 * u ** 3 : 1 - (-2 * u + 2) ** 3 / 2;
+        if (u === 1) return done();
+        const views = {}, seen = {};
+        for (const k of new Set([...Object.keys(from.views), ...Object.keys(to.views)])) {
+          const a = from.views[k], b = to.views[k];
+          views[k] = a && b ? between(a, b, e) : a || b;
+          seen[k] = kit.mix(a ? from.seen[k] : 0, b ? 1 : 0, e);
+        }
+        scene = { height: kit.mix(from.height, to.height, e), views, seen };
+        for (const k of NAMES) values[k] = inside(k, kit.mix(was[k], START[k], e));
+        try { draw(); } catch (error) {
+          done();                      // the step is there, whatever failed on the way
+          throw error;
+        }
+        frame = requestAnimationFrame(tick);
+      })(t0);
+    }
+
+    // ---------- dragging, keys and hovering ----------
+    const point = e => {
+      const b = svg.getBoundingClientRect(), k = W / b.width;
+      return [(e.clientX - b.left) * k, (e.clientY - b.top) * k];
+    };
+    function change(id, asked) {
+      const use = STEPS[step].controls[id];
+      if (!use || moving) return;
+      if (!asked) throw new Error(`the set of control ${id} returns no settings`);
+      for (const k of use.sets) if (Number.isFinite(asked[k])) values[k] = inside(k, asked[k]);
+      tip.hidden = true;
+      draw();
+    }
+    for (const id in PAGE.controls) {
+      const c = PAGE.controls[id], place = () => scene.views[c.view];
+      const g = handles[id] = svg.appendChild(document.createElementNS(NS, "g"));
+      let drag = null;                 // while one lasts: the pointer's id, and its place from the handle's center
+      set(g, { class: "handle", role: "slider", "aria-label": c.label });
+      g.innerHTML = '<circle r="22" fill="transparent"/>'
+        + `<circle class="knob" r="13" fill="${kit.paint(c.color)}"/><path/>`;
+      // without this, a drag up or down on a phone scrolls the page
+      g.addEventListener("touchstart", e => e.preventDefault(), { passive: false });
+      g.addEventListener("pointerdown", e => {
+        if (e.button || drag) return;  // another button, or a second finger
+        const [x, y] = point(e), [a, b] = c.at(place(), state);
+        drag = { by: e.pointerId, dx: x - a, dy: y - b };
+        if (!alone) reached(step);
+        g.setPointerCapture(e.pointerId);
+        e.preventDefault();
+        g.focus({ preventScroll: true });
+      });
+      g.addEventListener("pointermove", e => {
+        if (!drag || e.pointerId !== drag.by || !place()) return;
+        const [x, y] = point(e);
+        change(id, c.set(x - drag.dx, y - drag.dy, place(), state));
+      });
+      for (const end of ["pointerup", "pointercancel"])
+        g.addEventListener(end, e => { if (drag && e.pointerId === drag.by) drag = null; });
+      g.addEventListener("keydown", e => {
+        const by = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: 1, ArrowDown: -1, Home: -Infinity, End: Infinity }[e.key];
+        if (!by || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        if (!alone) reached(step);
+        const { sets } = STEPS[step].controls[id], k = /Up|Down/.test(e.key) && sets[1] || sets[0];
+        const { from, to, whole, step: own } = PAGE.settings[k], one = own || (to - from) / 50;
+        const asked = kit.clamp(values[k] + by * (whole ? Math.max(1, Math.round(one)) : one), from, to);
+        change(id, { [k]: asked });
+      });
+    }
+    svg.addEventListener("pointermove", e => {
+      const [x, y] = point(e), free = !moving && !e.buttons && !e.target.closest(".handle");
+      const name = free && Object.keys(scene.views).find(k => {
+        const q = scene.views[k];
+        return PAGE.views[k].hover && x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h;
+      });
+      const said = name ? PAGE.views[name].hover(x, y, scene.views[name], state) : "";
+      tip.hidden = !said;
+      if (!said) return;
+      tip.textContent = said;
+      tip.style.left = kit.clamp(x + 12, 0, W - tip.offsetWidth) + "px";
+      tip.style.top = Math.max(0, y - 34) + "px";
+    });
+    svg.addEventListener("pointerleave", () => { tip.hidden = true; });
+    if (alone) {
+      part(".back").onclick = () => go(step - 1);
+      part(".next").onclick = () => go(step + 1);
+    }
+    if (undo) undo.onclick = () => {
+      move(layout(step));
+      refocus(true);
+    };
+    const sized = new ResizeObserver(() => {
+      if (!width() || width() === W) return;
+      W = width();
+      if (moving) return move(layout(step), true);        // the step begins at the start, also when a move is cut short
+      scene = layout(step);
+      draw();
+    });
+    sized.observe(svg.parentNode);
+    scene = layout(step);
+    go(step, true);
+    return {
+      root, go, step: () => step, busy: () => moving, values: () => ({ ...values }), say: () => ({ ...state.say }),
+      use(asked) {
+        for (const k in asked) values[k] = inside(k, asked[k]);
+        draw();
+      },
+      handle: id => handles[id],
+      drawing: name => drawing(name, state).replace(BEFORE, ""),        // without the copy of the start
+      remove() {
+        sized.disconnect();
+        cancelAnimationFrame(frame);
+        root.remove();
+      },
+    };
+  }
+
+  // ---------- the page: one step at a time, or all steps on one page ----------
+  document.title = PAGE.title;
+  byId("wrap").innerHTML = `
+    <h1></h1><p class="note"></p>
+    <div class="top">
+      <nav aria-label="Steps"><ol></ol></nav>
+      <div class="switch" role="group" aria-label="Layout">
+        <button id="by-step">One step at a time</button><button id="on-one-page">All on one page</button>
+      </div>
+    </div>
+    <main></main>`;
+  document.querySelector("h1").textContent = PAGE.title;
+  document.querySelector(".note").textContent = PAGE.note;
+  const main = document.querySelector("main"), list = document.querySelector("nav ol");
+  let cards = [], all = false;
+  let covered = 0;                     // pixels at the top of the window that the steps' names cover
+  let at = 0, chosen = null;           // the step highlighted; the step the reader chose, until they scroll
+  function mark(i) {
+    at = i;
+    list.querySelectorAll("button").forEach((b, k) => {
+      if (k === i) b.setAttribute("aria-current", all ? "true" : "step");
+      else b.removeAttribute("aria-current");
+    });
+  }
+  function link(to) {
+    try { window.history.replaceState(null, "", "#" + to); } catch { /* a page inside another may not */ }
+  }
+  function arrived(i) {
+    mark(i);
+    link(i + 1);
+  }
+  function reading() {                 // with all steps on one page, the step on the screen
+    if (chosen !== null) return chosen;
+    if (scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 2) return cards.length - 1;
+    return Math.max(0, cards.findIndex(c => c.root.getBoundingClientRect().bottom > innerHeight / 3));
+  }
+  function reached(i) {
+    chosen = i;
+    mark(i);
+  }
+  function jump(i, behavior) {
+    reached(i);
+    if (i) cards[i].root.scrollIntoView({ behavior });
+    else scrollTo({ top: 0, behavior });
+  }
+  function show(onePage, i, values) {
+    all = onePage;
+    cards.forEach(c => c.remove());
+    byId("wrap").classList.toggle("steps", !all);
+    byId("by-step").setAttribute("aria-pressed", !all);
+    byId("on-one-page").setAttribute("aria-pressed", all);
+    cards = all ? STEPS.map((s, k) => makeCard(main, k, false)) : [makeCard(main, i, true)];
+    if (values) cards[all ? i : 0].use(values);
+    if (!all) return scrollTo(0, 0);
+    link("all");
+    jump(i, "auto");
+  }
+  STEPS.forEach((s, i) => {
+    const li = document.createElement("li"), b = document.createElement("button"), n = document.createElement("span");
+    n.textContent = " " + s.name;
+    b.append(String(i + 1), n);
+    b.setAttribute("aria-label", `Step ${i + 1}: ${s.name}`);
+    b.onclick = () => all ? jump(i, still.matches ? "auto" : "smooth") : cards[0].go(i);
+    li.append(b);
+    list.append(li);
+  });
+  const change = onePage => {
+    const card = cards[all ? at : 0];
+    if (onePage !== all) show(onePage, at, card.busy() ? START : card.values());
+  };
+  byId("by-step").onclick = () => change(false);
+  byId("on-one-page").onclick = () => change(true);
+  for (const e of ["wheel", "touchmove", "keydown", "pointerdown"])
+    addEventListener(e, () => { chosen = null; }, { passive: true, capture: true });
+  addEventListener("scroll", () => { if (all) mark(reading()); }, { passive: true });
+  const fromLink = () => {
+    if (location.hash === "#all") {
+      show(true, 0);
+      chosen = null;                   // a reload may bring back the place on the page
+      return;
+    }
+    show(false, kit.clamp((parseInt(location.hash.slice(1), 10) || 1) - 1, 0, STEPS.length - 1));
+  };
+  addEventListener("hashchange", fromLink);
+  const head = document.querySelector(".top");            // a link to a step stops below it
+  new ResizeObserver(() => {
+    covered = getComputedStyle(head).position === "sticky" ? head.offsetHeight : 0;
+    byId("wrap").style.setProperty("--head", covered + "px");
+  }).observe(head);
+  fromLink();
+  window.explainer = {                 // what `explainer.py check` reads
+    version: 1, page: PAGE, start: START, cards: () => cards, busy: () => cards.some(c => c.busy()), step: () => at,
+  };
+})();
+/* kit part: end */
+</script>
+</body>
+</html>

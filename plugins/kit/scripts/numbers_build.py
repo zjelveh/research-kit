@@ -42,6 +42,11 @@ def command(lang: str, script: str) -> list[str]:
     return ["uv", "run", "--locked", "python", script]
 
 
+def script_env() -> dict[str, str]:
+    """The environment of a project's script, without the settings that would put other packages in its way."""
+    return {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "R_PROFILE_USER")}
+
+
 def check_scripts(project: Path, languages: list[str]) -> None:
     for lang in LANGUAGES:
         exists = (project / SCRIPTS[lang]).is_file()
@@ -80,7 +85,7 @@ def run_script(project: Path, lang: str) -> list[dict]:
     script = SCRIPTS[lang]
     with tempfile.TemporaryDirectory(prefix=f"kit-numbers-{lang}-") as d:
         out = Path(d) / "entries.csv"
-        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "R_PROFILE_USER")}
+        env = script_env()
         env["KIT_NUMBERS_OUT"] = str(out)
         emit = "numbers_emit.R" if lang == "r" else "numbers_emit.py"
         env["KIT_NUMBERS_EMIT"] = str(Path(__file__).resolve().parent / emit)

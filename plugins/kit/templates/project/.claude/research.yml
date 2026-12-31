@@ -1,4 +1,4 @@
-# research-kit project config. Every key is required except library, run_all and reports.
+# research-kit project config. Every key is required except library, run_all, reports and publish_pages.
 paper_dir: paper
 paper_branch: main
 # languages: r and/or python, in the order their numbers scripts run. packages: {} when there is none.
@@ -17,3 +17,4 @@ lint:
 # library: [analysis/R]   # optional: folders or files of shared code; default: the package
 # run_all: [analysis/run_all.R]   # optional: the scripts that run the pipeline; default: files named run_all.R or run_all.py
 # reports: [docs/*.md]   # optional: Markdown reports /kit:writing writes, each with <stem>_provenance.md beside it
+# publish_pages: false   # optional: Claude never publishes this project's explainer pages; default: only when you ask

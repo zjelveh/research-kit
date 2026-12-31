@@ -12,6 +12,7 @@ This page lists what the kit and lit need, how to set up lit, how to change a pr
 | TeX with `latexmk` | Building the paper and the talks |
 | An Overleaf project with Git access (Overleaf menu, Git) | The paper |
 | Optional: the [Codex CLI](https://github.com/openai/codex), signed in | `/kit:review` |
+| Optional: Chrome or Chromium | Testing a page that `/kit:explainer` made |
 | Optional: poppler (`pdftotext`, `pdftoppm`, `pdfinfo`): `apt install poppler-utils`, or `brew install poppler` | lit's retrieval (`/lit:retrieve`) and full-text screening (`/lit:screen`); the kit's check that a stored PDF is the reference |
 | Optional: [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), Linux only: `apt install bubblewrap` | Checking a cleanup of old code (`kit cleanup.py rerun`) |
 | Optional: a free [OpenAlex API key](https://help.openalex.org/api/authentication/), set as `OPENALEX_API_KEY` in your shell | The reference lookup on a long bibliography, and lit's searches |
