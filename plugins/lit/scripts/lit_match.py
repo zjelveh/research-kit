@@ -228,6 +228,30 @@ def institutional(raw_first: str) -> bool:
     return "," not in f and len(_plain_words(f)) >= 4
 
 
+US_STATES = {"alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware",
+             "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana",
+             "maine", "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana",
+             "nebraska", "nevada", "new hampshire", "new jersey", "new mexico", "new york", "north carolina",
+             "north dakota", "ohio", "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina",
+             "south dakota", "tennessee", "texas", "utah", "vermont", "virginia", "washington", "west virginia",
+             "wisconsin", "wyoming"}
+STATE_OF_RE = re.compile(r"^(?:the )?(?:people of )?(?:the )?(?:(?:state|commonwealth) of )?")
+
+
+def court_or_state(name: str) -> bool:
+    """A court, the United States or a US state, as a case's record names its author (lit 0.7.4, lit spec §6.2, from
+    a project's report): a name with the word court; one with "united states", or that is U.S. or USA; a state's name
+    alone, or after "state of", "commonwealth of" or "people of the state of". Such a name, printed on many cases'
+    first pages, counts as an institution where lit asks for a person (the identity check's stricter rule, the
+    collection's surnames). A person whose surname is Court counts as a court too: the safe side."""
+    f = " ".join(re.sub(r"[^\w ]+", " ", fold(name or "")).split())
+    if not f:
+        return False
+    if re.search(r"\bcourts?\b", f) or re.search(r"\bunited states\b", f) or f in ("us", "u s", "usa", "u s a"):
+        return True
+    return STATE_OF_RE.sub("", f) in US_STATES
+
+
 # -- records and verdicts ------------------------------------------------------------------------------------------
 def _dict(v) -> dict:
     return v if isinstance(v, dict) else {}

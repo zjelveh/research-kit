@@ -110,8 +110,9 @@ def test_a_part_attaches_to_its_paper():
 
     unknown = by(event("part", sha256=S1, relation="part", of={"identifiers": ["doi:10.5555/none"]}, replaces=[]),
                  "agent")
-    view = View([filed(S1), unknown])
-    assert list(view.papers) == [f"file:{S1}"] and view.files[S1].state == "part"
+    view = View([filed(S1), unknown])              # identifiers no paper holds: its own paper's (the code review, I1)
+    assert list(view.papers) == ["doi:10.5555/none"] and view.files[S1].state == "part"
+    assert view.papers["doi:10.5555/none"].parts == [S1]
 
 
 def test_not_a_paper():

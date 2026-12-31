@@ -431,13 +431,18 @@ class Database:
             (q, -1 if limit is None else limit)).fetchall()
         return [((s, sid), rank) for s, sid, rank in rows]
 
-    def pages_ranked(self, q: str, limit: int | None = None, shas=None) -> list[tuple[str, int, int, float]]:
-        """(sha256, page, pid, rank) for each page that matches, best first; of the files `shas` names, when given."""
+    def pages_ranked(self, q: str, limit: int | None = None, shas=None,
+                     page: int | None = None) -> list[tuple[str, int, int, float]]:
+        """(sha256, page, pid, rank) for each page that matches, best first; of the files `shas` names, when given; of
+        that PDF page only, when `page` is given (the file join and file candidates search page 1: §3.6)."""
         where, args = "", [q]
         if shas is not None:
             shas = sorted(shas)
             where = f" AND p.sha256 IN ({', '.join('?' * len(shas))})"
             args += shas
+        if page is not None:
+            where += " AND p.page = ?"
+            args.append(page)
         rows = self.conn.execute(
             "SELECT p.sha256, p.page, p.pid, bm25(page_fts) AS rank FROM page_fts JOIN pages p "
             f"ON p.pid = page_fts.rowid WHERE page_fts MATCH ?{where} ORDER BY rank, p.sha256, p.page LIMIT ?",

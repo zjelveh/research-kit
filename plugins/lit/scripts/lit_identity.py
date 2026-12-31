@@ -4,7 +4,11 @@ It reads pages 1-3 (pdftotext -layout), folded as lit_match folds titles (ligatu
 - Title words: words of 4 or more letters, stopwords and [bracketed] text removed. tm is the share of them found
   among the text's words (a word broken at a line-end hyphen is found too); `matched` is how many.
 - am: whether the first author's surname is found as a whole word. Unknown (None) when there is no surname of 3 or
-  more letters or the author is an institution; unknown counts as found.
+  more letters or the author is an institution; unknown counts as found. A version with no first author, or an
+  institution as its first author (a court, the United States and a state count as institutions here: a case's
+  record names them as its author), passes only with every title word, and is a `check` with fewer (lit 0.7.4: case
+  names of court opinions share a party, or "United States", with many other cases); a surname under 3 letters (Li,
+  Wu) keeps the old rule.
 
 Outcomes, checked against every version of the paper (each record's title and first author), the best kept:
 `scan` (a text layer under 200 characters); `doi` (the paper's DOI, or a version's, printed on page 1); `pass`
@@ -21,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lit_match import DASH_RE, STOPWORDS, fold, institutional, surname  # noqa: E402
+from lit_match import DASH_RE, STOPWORDS, court_or_state, fold, institutional, surname  # noqa: E402
 from lit_merge import NOT_INDEXED, is_notice  # noqa: E402
 
 SCAN_CHARS = 200
@@ -70,6 +74,7 @@ class Score:
     words: int = 0
     am: bool | None = None
     citation: bool = False
+    strict: bool = False                # no first author, or an institution: unknown counts only with every title word
 
     @property
     def tm(self) -> float:
@@ -83,7 +88,8 @@ class Score:
             return "doi"
         if self.words < MIN_WORDS:
             return "short"
-        if not self.citation and self.tm >= TM_WITH_AUTHOR and self.am is not False:
+        if not self.citation and self.tm >= TM_WITH_AUTHOR and self.am is not False and \
+                not (self.am is None and self.strict and self.matched < self.words):
             return "pass"
         return "check" if self.tm >= TM_WITH_AUTHOR else "fail"
 
@@ -119,8 +125,15 @@ def doi_on_page1(t: Text, dois: list[str]) -> bool:
     return any(re.search(rf"(?<![\w.]){re.escape(d)}(?![\w-]|[./]\w)", t.page1) for d in folded)
 
 
+def no_person(first_author: str) -> bool:
+    """A version with no first author, or an institution as its first author (lit 0.7.4; a court, the United States
+    and a state count as institutions here: lit_match.court_or_state): its unknown author counts as found only with
+    every title word."""
+    return not first_author.strip() or institutional(first_author) or court_or_state(first_author)
+
+
 def author_found(t: Text, first_author: str) -> bool | None:
-    if not first_author.strip() or institutional(first_author):
+    if no_person(first_author):
         return None
     names = {n for n in (surname(first_author), surname(first_author, umlauts=True)) if len(re.sub(r"\W", "", n)) >= 3}
     if not names:
@@ -137,7 +150,7 @@ def score(t: Text, paper: Paper) -> Score:
     for v in paper.versions or [Version("")]:
         want = title_words(v.title)
         s = Score(doi=doi, matched=len(want & t.words), words=len(want), am=author_found(t, v.first_author),
-                  citation=v.citation)
+                  citation=v.citation, strict=no_person(v.first_author))
         if best is None or (RANK[s.identity], s.tm, s.matched, s.am is not False) > \
                 (RANK[best.identity], best.tm, best.matched, best.am is not False):
             best = s

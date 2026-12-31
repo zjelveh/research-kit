@@ -161,7 +161,8 @@ def test_status_counts_everything_the_spec_lists(coll, monkeypatch, capsys):
         "excluded before identification (not counted among the papers): 1 file",            # EX1
         "identified: 5 by the automatic test, 4 by an agent, 3 by the user; 1 not a paper; 2 part or version",
         "waiting: 3 for an agent (2 in an open batch), 4 for a search of an agent's reading (lit collection "
-        "identify), 5 on the user's list, 1 owned by another computer; 3 not looked at yet (lit collection "
+        "identify), 0 for the other version's text (lit collection identify), 0 for a comparison (lit collection "
+        "batch), 5 on the user's list, 1 owned by another computer; 3 not looked at yet (lit collection "
         "identify)",                                                                    # D2 to D4
         "open batches: I0001 (2 files, opened under a minute ago); for one whose agent stopped without finishing: "
         "lit collection batch --reopen <id>",
@@ -220,8 +221,9 @@ def test_files_identify_hasn_t_looked_at_wait_too(coll, capsys):
     capsys.readouterr()
     assert lit("collection", "status") == 0
     assert ("waiting: 1 for an agent (0 in an open batch), 0 for a search of an agent's reading (lit collection "
-            "identify), 0 on the user's list, 0 owned by another computer; 1 not looked at yet (lit collection "
-            "identify)") in capsys.readouterr().out.splitlines()
+            "identify), 0 for the other version's text (lit collection identify), 0 for a comparison (lit "
+            "collection batch), 0 on the user's list, 0 owned by another computer; 1 not looked at yet (lit "
+            "collection identify)") in capsys.readouterr().out.splitlines()
 
 
 def test_more_than_twenty_run_papers_are_cut(coll, capsys):

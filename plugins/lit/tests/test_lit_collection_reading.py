@@ -109,7 +109,7 @@ def test_ingest_reads_a_none_with_the_file_s_own_quotes(coll, capsys):
     s[5] = routed(coll, 5, **SOURCES)
     s[6] = routed(coll, 6, first_page(author="Kim Quillera, Rob Roeb"))
     assert lit("collection", "batch", "--all") == 0
-    assert state("batches.jsonl")[0]["brief"] == 2
+    assert state("batches.jsonl")[0]["brief"] == 3                     # lit 0.7.4: file candidates (M5)
     lines_before = len(state("candidates.jsonl"))
     capsys.readouterr()
     assert lit("collection", "ingest", answers(
@@ -159,10 +159,12 @@ def test_a_file_that_waits_for_a_search_in_frozen_time(coll, net, monkeypatch, c
     assert lit("collection", "review") == 0
     assert capsys.readouterr().out.startswith("review: nothing waits for the user")
     assert lit("collection", "batch") == 0
-    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent"]
+    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent or a comparison"]
     assert lit("collection", "status") == 0
     assert ("waiting: 0 for an agent (0 in an open batch), 1 for a search of an agent's reading (lit collection "
-            "identify), 0 on the user's list, 0 owned by another computer") in capsys.readouterr().out.splitlines()
+            "identify), 0 for the other version's text (lit collection identify), 0 for a comparison (lit "
+            "collection batch), 0 on the user's list, 0 owned by another computer") in \
+        capsys.readouterr().out.splitlines()
     net.add("api.openalex.org", "/works", ok({"results": []}))
     net.add("api.crossref.org", "/works", ok({"message": {"items": []}}))
     assert lit("collection", "identify") == 0
@@ -968,7 +970,7 @@ def test_after_retry_none_the_next_batch_writes_the_file_in_frozen_time(coll, mo
     assert lit("collection", "batch") == 0
     assert capsys.readouterr().out.startswith("batch: I0002: 1 file: dispatch an agent")
     opened = [b for b in state("batches.jsonl") if b["event"] == "open"][-1]
-    assert opened["files"] == [sha] and opened["brief"] == 2 and opened["candidates"] == {sha: [own(1)]}
+    assert opened["files"] == [sha] and opened["brief"] == 3 and opened["candidates"] == {sha: [own(1)]}
 
 
 @pytest.mark.parametrize("more", [["--count"], ["--all"], ["--reopen", "I0001"]])
@@ -1079,8 +1081,8 @@ def test_ingest_again_rewrites_the_list(coll, monkeypatch, capsys):
 
 def test_the_usage_s_identify_line_names_the_readings_search():
     import lit_cli
-    assert ("    identify                      find candidates, settle what the automatic test can, and search the "
-            "agents' readings\n") in lit_cli.USAGE
+    assert ("    identify                      find candidates, settle what the automatic test can, search the agents' "
+            "readings,\n") in lit_cli.USAGE
 
 
 # -- after the re-check of the review fixes (main session) -------------------------------------------------------------

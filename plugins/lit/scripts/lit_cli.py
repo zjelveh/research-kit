@@ -49,12 +49,13 @@ USAGE = """usage: lit <command> [args]
                                   store PDFs and Word files, with their text
     sync <run>... [--project NAME]
                                   write what a run holds that the collection lacks; the run is left as it is
-    identify                      find candidates, settle what the automatic test can, and search the agents' readings
+    identify                      find candidates, settle what the automatic test can, search the agents' readings,
+                                  get the other version's text for a comparison, and join two files of one paper
     resume                        run the queued calls that are due
     batch [--count] [--all] | --reopen <id> | --retry-none
-                                  write the next batch of files for an agent to identify; --reopen gives up a batch
-                                  whose agent stopped; --retry-none sends back to agents, once, the files they
-                                  answered none under the first brief
+                                  write the next batch of files for an agent to identify, or to compare with another
+                                  version; --reopen gives up a batch whose agent stopped; --retry-none sends back to
+                                  agents, once, the files they answered none under the first brief
     ingest <file>... | --again    record agents' answers; --again judges again the answers refused before
     review                        write this computer's list for the user
     apply                         record the answers the user filled in there

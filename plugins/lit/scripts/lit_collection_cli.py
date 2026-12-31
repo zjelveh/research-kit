@@ -54,6 +54,7 @@ import lit_collection_runs  # noqa: E402
 import lit_collection_text  # noqa: E402
 import lit_identify  # noqa: E402
 import lit_project  # noqa: E402
+import lit_versions  # noqa: E402
 import lit_retrieval  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 
@@ -77,10 +78,12 @@ def main(args: list[str]) -> int:
     sync = actions.add_parser("sync", help="write what a run holds that the collection lacks; the run is left as it is")
     sync.add_argument("paths", nargs="+", type=Path, metavar="run")
     sync.add_argument("--project", metavar="NAME")
-    actions.add_parser("identify", help="find candidates, settle what the automatic test can, and search the agents' "
-                                         "readings")
+    actions.add_parser("identify", help="find candidates, settle what the automatic test can, search the agents' "
+                                         "readings, get the other version's text for a comparison, and join two "
+                                         "files of one paper")
     actions.add_parser("resume", help="run the queued calls that are due")
-    batch_ = actions.add_parser("batch", help="write the next batch of files for an agent to identify")
+    batch_ = actions.add_parser("batch", help="write the next batch of files for an agent to identify, or to "
+                                               "compare with another version")
     batch_.add_argument("--count", action="store_true")
     batch_.add_argument("--all", action="store_true")
     batch_.add_argument("--reopen", metavar="ID", help="close an open batch whose agent stopped without finishing")
@@ -250,19 +253,25 @@ def status(coll, db) -> int:
     agents = lit_identify.waiting_for_agents(view, me)
     busy = {sha for b in lit_identify.open_batches().values() for sha in b["files"]}
     routed, said = lit_identify.latest(lit_identify.CANDIDATES), lit_identify.latest(lit_identify.SAID)
-    fresh = sum(1 for sha, f in files.items() if f.owner == me and f.state == "unidentified"
-                and not lit_identify.excluded(view, f) and lit_identify.last_word(sha, routed, said) is None)
+    fresh = sum(1 for sha, f in files.items() if f.owner == me and f.state == "unidentified" and f.broken is None
+                and not lit_identify.excluded(view, f) and (lit_identify.last_word(sha, routed, said) is None or
+                                                            lit_identify.accepted_last(sha, routed, said)))
     reads = len(lit_identify.waiting_for_search(view, me))     # an agent's reading, to search (lit 0.7.3)
+    texts = len(lit_versions.waiting_for_text(view, me, busy))           # the other version's text (lit 0.7.4)
+    compare = len(lit_versions.waiting_for_comparison(view, me, busy))   # routed to compare, not in a batch yet
     held = [sha for sha in busy if sha not in agents and sha in files and files[sha].owner == me      # Q6's re-check:
             and files[sha].state == "unidentified" and not lit_identify.excluded(view, files[sha])    # a late reading
-            and (said.get(sha) or {}).get("verdict") == lit_identify.READ                             # for a file in
+            and (said.get(sha) or {}).get("verdict") in (lit_identify.READ, lit_identify.TO_COMPARE)  # for a file in
             and lit_identify.last_word(sha, routed, said) is said.get(sha)]                           # an open batch
     agents = [*agents, *held]
     waits = [len(agents), sum(sha in busy for sha in agents), len(lit_identify.for_user(view, me)),
              sum(1 for f in files.values()
-                 if f.state == "unidentified" and f.owner != me and not lit_identify.excluded(view, f)), fresh, reads]
+                 if f.state == "unidentified" and f.owner != me and not lit_identify.excluded(view, f)), fresh, reads,
+             texts, compare]
     out.append(counts_line("waiting", waits, f"{waits[0]} for an agent ({waits[1]} in an open batch), {reads} for a "
                                              "search of an agent's reading (lit collection identify), "
+                                             f"{texts} for the other version's text (lit collection identify), "
+                                             f"{compare} for a comparison (lit collection batch), "
                                              f"{waits[2]} on the user's list, {waits[3]} owned by another computer"
                                              + (f"; {fresh} not looked at yet (lit collection identify)" if fresh
                                                 else "")))

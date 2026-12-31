@@ -25,6 +25,8 @@ The answers:
 
 With `none`, also quote the file's own title, first author and year, as `paper` does, when page 1 prints all three: the title the file gives itself at the top of the page (not a running head, a journal's name or a work it cites), the first author's name without any mark printed beside it, and the year the file gives for itself. lit then searches for the paper by your quotes. Leave the three out when page 1 doesn't print all of them.
 
+Some candidates are other files in the collection, numbered `F1` to `F3` after the others. Each is shown by where it came from and the title-like lines of its first page. A file candidate takes only `version` or `part`, never `paper`: answer `version` when your file and that file are one paper (two copies, a working paper and its article, an earlier draft), and `part` when your file is an appendix or a supplement of that file. Give the same three quotes from your file's first page. lit then checks the other file's first page too. Never answer `version` or `part` for a file candidate only because its lines share some words with your file: the title and the first author must be the same work's.
+
 lit checks each quote against the first page and against the candidate you name. A quote that isn't there sends the file to the user.
 
 At the end, one line with your batch's ID and the number of files you answered:

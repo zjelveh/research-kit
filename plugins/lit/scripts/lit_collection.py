@@ -159,7 +159,7 @@ SHAPES = {
     "id": {"sha256": _sha, "by": _str, "paper": _bool, "identifiers": _strs, "record": _maybe(_dict),
            "replaces": _strs, "rule": _str, "evidence": _dict, "answer": _str, "from": _where},
     "part": {"sha256": _sha, "of": _of, "by": _str, "relation": _str, "replaces": _strs, "evidence": _dict,
-             "answer": _str, "from": _where},
+             "answer": _str, "from": _where, "rule": _str, "record": _maybe(lambda v: _record(v, named=True))},
     "claim": {"sha256s": _shas, "from": _maybe(_str)},
     "not-this-paper": {"sha256": _sha, "withdraws": _strs, "from": _where},
     "paper": {"project": _project, "run": _str, "lit_id": _str, "records": _records, "found_by": _strs,

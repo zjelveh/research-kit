@@ -64,10 +64,58 @@ def test_a_generic_title_s_words_without_its_author_are_a_check(tmp_path):
 
 
 def test_an_unknown_author_counts_as_found(tmp_path):
+    """A first author whose surname has under 3 letters stays unknown, counted as found, as before (lit 0.7.4)."""
     t = text_of(tmp_path, paper_pdf("Widgets in Small Towns", "Rob Roe"))
-    for author in ("", "Li", "World Widget Organization"):          # none, under 3 letters, an institution
+    for author in ("Li", "Wu"):
         s = lit_identity.score(t, paper(author=author))
         assert (s.am, s.identity) == (None, "pass"), author
+
+
+@pytest.mark.parametrize("author", ["", "World Widget Organization"], ids=["no author", "an institution"])
+def test_no_first_author_or_an_institution_passes_only_with_every_title_word(tmp_path, author):
+    """lit 0.7.4 (lit spec §6.2): a version with no first author, or an institution as its first author, passes only
+    with every title word; with 60% or more but not all of them it is a `check`. Case names of court opinions share a
+    party with many other cases."""
+    three = paper(title="Widget Board v. Town of Hillcrest", author=author)       # 4 title words
+    every = text_of(tmp_path, paper_pdf("Widget Board v. Town of Hillcrest", "Rob Roe"))
+    some = text_of(tmp_path, paper_pdf("Widget Board v. Town of Valleyford", "Rob Roe"), "y.pdf")
+    s = lit_identity.score(every, three)
+    assert (s.matched, s.words, s.am, s.identity) == (4, 4, None, "pass")
+    s = lit_identity.score(some, three)
+    assert (s.matched, s.words, s.am, s.identity, s.kept) == (3, 4, None, "check", True)
+    two_of_three = paper(title="Widget Board v. Hillcrest", author=author)       # 3 title words
+    s = lit_identity.score(some, two_of_three)
+    assert (s.matched, s.words, s.identity) == (2, 3, "check")
+
+
+def test_a_short_surname_keeps_the_old_rule_with_two_of_three(tmp_path):
+    some = text_of(tmp_path, paper_pdf("Widget Board v. Town of Valleyford", "Rob Roe"))
+    for author in ("Li", "Mei Wu"):
+        s = lit_identity.score(some, paper(title="Widget Board v. Hillcrest", author=author))
+        assert (s.matched, s.words, s.am, s.identity) == (2, 3, None, "pass"), author
+
+
+@pytest.mark.parametrize("author", ["United States", "United States of America", "U.S.", "Supreme Court",
+                                    "Supreme Court of the United States", "Court of Appeals for the Ninth Circuit",
+                                    "Ohio", "State of Ohio", "Commonwealth of Pennsylvania",
+                                    "People of the State of New York"])
+def test_a_court_the_united_states_or_a_state_as_first_author_counts_as_an_institution(tmp_path, author):
+    """lit 0.7.4 (lit spec §6.2, a project's report): a case's record names a court, the United States or a state as
+    its author, and its name is on many cases' first pages: such a first author is an institution for the stricter
+    rule, so 2 title words of 3 are a `check` even when the name is printed on the page."""
+    some = text_of(tmp_path, paper_pdf("Widget Board v. Town of Valleyford", author))
+    s = lit_identity.score(some, paper(title="Widget Board v. Hillcrest", author=author))
+    assert (s.matched, s.words, s.am, s.identity) == (2, 3, None, "check"), author
+
+
+def test_a_person_keeps_the_old_rule(tmp_path):
+    """A person as first author, found on the page, passes with 3 title words of 4, and with 2 of 3; a surname that is
+    also a state's name is a person's when the name has a given name."""
+    some = text_of(tmp_path, paper_pdf("Widget Board v. Town of Valleyford", "Rob Roe and Ann Washington"))
+    s = lit_identity.score(some, paper(title="Widget Board v. Town of Hillcrest", author="Rob Roe"))
+    assert (s.matched, s.words, s.am, s.identity) == (3, 4, True, "pass")
+    s = lit_identity.score(some, paper(title="Widget Board v. Hillcrest", author="Ann Washington"))
+    assert (s.matched, s.words, s.am, s.identity) == (2, 3, True, "pass")
 
 
 def test_a_hyphen_at_a_line_end_still_matches(tmp_path):

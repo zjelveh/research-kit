@@ -92,3 +92,21 @@ def test_the_collection_section_and_its_known_issues():
         assert part in issues, part
     for text in (section, settings, issues):
         assert not any(dash in text for dash in ("\u2013", "\u2014"))
+
+
+def test_versions_of_one_paper_in_the_readme_and_known_issues():
+    """Collection spec §3.6 (lit 0.7.4): the README's row on what leaves the machine for a comparison, and the known
+    limits; the identity check's stricter rule for no first author or an institution."""
+    readme = (LIT / "README.md").read_text()
+    section = readme.split("\n## `/lit:collection`\n", 1)[1].split("\n## ", 1)[0]
+    assert "the candidate's DOI, or its OpenAlex ID, PMID or arXiv ID when it has no DOI, to get its abstract" in section
+    assert "lit sends no request when it joins two files of the same paper" in section
+    issues = (LIT / "KNOWN-ISSUES.md").read_text()
+    collection = issues.split("\n## The collection\n", 1)[1].split("\n## ", 1)[0]
+    for part in ("**Two files of one paper that lit doesn't join.**", "**Two editions joined as one paper.**",
+                 "**Comparisons of versions.**", "**An answer that comes late.**", "Companion papers"):
+        assert part in collection, part
+    identity = issues.split("\n## The identity check\n", 1)[1].split("\n## ", 1)[0]
+    assert "the file passes only with every title word" in identity and "An unknown author counts as found" not in identity
+    for text in (section, collection, identity):
+        assert not any(dash in text for dash in ("\u2013", "\u2014"))

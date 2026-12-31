@@ -122,7 +122,7 @@
 - **Title words** are words of 4 or more letters, stopwords and `[bracketed]` text left out. A paper with fewer than 3 has a short title, which its words can't decide: fetch and agents' links keep its file only on its DOI, and the inbox files it only with `--as`.
 - **A citation standing in for a title** (an unverified paper's) holds the venue's and the authors' words too, so a file matched only by it is a `check` at most: a person confirms it.
 - **The DOI on page 1** passes whatever the title: a commentary or erratum that prints the paper's DOI on its first page passes too. Only page 1 is read for it, so a DOI in a reference list doesn't count.
-- **An unknown author counts as found:** an institution, or a surname under 3 letters. A PDF holding 60% of the title words of an institution's report passes.
+- **A first author the check can't look for.** A surname of one or two letters (Li, Wu) counts as found. When a version has no first author, or its first author is an institution, the file passes only with every title word, and is a `check` with fewer. A court, the United States and a state count as institutions, since the names of many cases share a party. So a PDF that has every title word of an institution's report passes, and a person whose surname is Court is taken for a court.
 - **`check`** (60% of the title words or more, the first author not found) keeps the file and lists it in `status.md`; a person settles it with `lit confirm <run> <W> yes|no`. Title words alone never pass, however many: a generic title's words, such as "Interrupted Time Series Analysis", are all in many papers on its topic.
 - **Scans** (a text layer under 200 characters, and a first page that renders) are kept with that page as `pdfs/<W>-p1.png` for a person to look at. There is no OCR. A file poppler can't read is unreadable, not a scan: fetch and agents' links log it `error` and set it aside in `pdfs/rejected/`, and the inbox leaves it.
 - **Every version counts:** a preprint's PDF passes for its published paper by the preprint's own title and first author.
@@ -157,7 +157,16 @@
 - **A project that goes out** is hidden, not removed: its files and records stay in the folder.
 - **Links.** The import never follows a link, to a file or a folder, and lists each one it skipped: a paper that a project holds only through a link isn't stored. Whether the folder it leads to belongs in the collection is your call. A mounted folder and a hard link aren't links: the import reads them. A run holding a link among its own files writes nothing to the collection until the link is removed. Before the collection, lit's inbox and the kit's source library still copy what a link leads to, and the copy is then an ordinary file. A program that changes folder without setting `$PWD`, and a file swapped for a link between lit's check and its read, can get past the check.
 - **Files twice.** A project keeps its own copy of each file the import read, so for now a file is in the project and in the collection.
-- **A cited title on a line of its own.** When a file's first page prints another work's title on lines of its own, with that work's author and year, such as the book a chapter belongs to or a cited paper's title wrapped onto its own line, lit can take that work for the file, by its first-page test or by the search of an agent's reading.
+- **A cited title on a line of its own.** When a file's first page prints another work's title on lines of its own, with that work's author and year, such as the book a chapter belongs to or a cited paper's title wrapped onto its own line, lit can take that work for the file, by its first-page test or by the search of an agent's reading. In the same way, lit can join two files that both only cite one paper, with its first author, on their first pages, or two chapters when the agents quoted the book's title for both.
+- **Two files of one paper that lit doesn't join.** The title and the first author's surname must be on both first pages, with the same lines between them, except a "by", a date, or a draft's or journal's label. So lit leaves two files apart when:
+  - only one of them has a subtitle, or a line such as "Revisited";
+  - one has its authors above the title;
+  - the title has ligatures that the search misses;
+  - each was identified as its own paper, such as a preprint and its article;
+  - they belong to two computers and neither is identified yet.
+- **Two editions joined as one paper.** lit doesn't join the files of an institution, whose reports can have one title in every edition. It takes an institution for a person when its name is short and has no word such as "Institute", and can then join two editions.
+- **Comparisons of versions.** Companion papers (the same data and design, with different outcomes) can be taken for one paper, although the agent is told to look for this. For a paper from an index, the agent has only the abstract. For two files, it can quote text that both have and that isn't about the study, such as an acknowledgment, although it is told not to.
+- **An answer that comes late.** An agent's answer can come after its batch was given up and its file was joined to another, and a run on another computer can identify a file that was joined here. When the two results disagree, the file goes to your list.
 
 ## Time and tokens
 

@@ -4,8 +4,12 @@
 the selected papers by the DOI printed on page 1, then whether the identity check passes, then a missing paper
 ahead of one with a file, then the count of title words matched (so a generic title can't match every file), then
 the author, and prints the top two. With --apply it files a PDF whose best match passes the identity check, or the
-paper --as names: the file is copied to pdfs/<W>.pdf (a file already there set aside as <W>.prev.pdf, or the next
-free name) and the paper's retrieval set to `ok (library)`. Without --as it never replaces a paper's `ok` file, and
+paper --as names; when --as names any file, --apply files only the named files, and reports what a run without --as
+would do with the others, which no named file then sees as filed (lit 0.7.4). A best match is filed by itself only
+when no other selected paper has as high a share of its title words found and as many of them (lit 0.7.4: a project's
+inbox filed a paper whose author was probably found in the references over the right one, whose author line the text
+layer garbled). Filing copies the file to pdfs/<W>.pdf (a file already there set aside as <W>.prev.pdf, or the next
+free name) and sets the paper's retrieval to `ok (library)`. Without --as it never replaces a paper's `ok` file, and
 skips a file whose SHA-256 was ever filed (or is a .prev copy); --as files it whatever the check says, and only sets
 the retrieval when the bytes already are that paper's file. A scan, a `check`, a tie and a paper with a short title
 are filed only with --as; an unreadable file is reported and left. A file that a person refused for a paper
@@ -91,8 +95,10 @@ def ranked(t: lit_identity.Text, papers: dict, works: dict) -> list[tuple[tuple,
     return sorted(out, key=lambda x: (tuple(-int(v) for v in x[0]), num(x[1])))
 
 
-def decide(top: list, papers: dict, works: dict) -> tuple[str | None, str]:
-    """(the paper to file, or None; why not)."""
+def decide(top: list, papers: dict, works: dict, every: list | None = None) -> tuple[str | None, str]:
+    """(the paper to file, or None; why not). `every`: all the selected papers ranked (ranked()), for the doubt: a best
+    match is filed by itself only when no other selected paper has as high a share of its title words found and at
+    least as many of them (lit 0.7.4, lit spec §6.5); a match on the DOI printed on page 1 is never doubted."""
     if not top:
         return None, "no selected paper to match"
     key, wid, s = top[0]
@@ -101,6 +107,10 @@ def decide(top: list, papers: dict, works: dict) -> tuple[str | None, str]:
         return None, f"{wid} and {top[1][1]} match it equally: name one with --as"
     if short:
         return None, f"{wid} has a title of fewer than 3 words: name it with --as"
+    rival = next((w for _, w, r in every or top[1:] if w != wid and r.matched >= s.matched and r.tm >= s.tm),
+                 None) if s.identity == "pass" else None              # a match on the DOI is never doubted
+    if rival is not None:
+        return None, f"{wid} matches, but {rival} has as many of its title words found: name one with --as"
     if s.identity in ("doi", "pass") and works[wid]["retrieval"].startswith("ok"):
         return None, f"{wid} matches but has a file ({works[wid]['retrieval']}): name it with --as to replace it"
     if s.identity in ("doi", "pass"):
@@ -125,7 +135,8 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
     pdfs = store.run / "pdfs"
     pdfs.mkdir(exist_ok=True)
     seen, no = filed_before(store), refused(store)
-    counts = {"filed": 0, "left": 0}
+    would: dict[str, str] = {}      # what a run without --as would file the files --as leaves out as: they see it
+    counts = {"filed": 0, "left": 0, "later": 0}
     for f in sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"):
         print(f"{f.name}:")
         try:
@@ -139,8 +150,9 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
             print("  not a PDF, or over 100 MB; left in place")
             counts["left"] += 1
             continue
-        if f.name not in by_name and digest in seen:
-            print(f"  filed before (as {seen[digest]}); skipped")
+        held = bool(by_name) and f.name not in by_name      # with --as, only the named files are filed (lit 0.7.4)
+        if f.name not in by_name and (digest in seen or digest in would):
+            print(f"  filed before (as {seen.get(digest) or would[digest]}); skipped")
             continue
         if (by_name.get(f.name), digest) in no:
             print(f"  a person said that this file isn't {by_name[f.name]} (lit confirm no); --as files it all the same")
@@ -152,20 +164,22 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
             fh.write(data)                     # checked and filed from this copy: the inbox file is never touched
         tmp = Path(tmp)
         try:
-            wid = file_one(store, f.name, digest, len(data), tmp, by_name, papers, works, records, apply)
+            wid = file_one(store, f.name, digest, len(data), tmp, by_name, papers, works, records, apply and not held,
+                           held)
         finally:
             tmp.unlink(missing_ok=True)
             tmp.with_suffix(".png").unlink(missing_ok=True)
-        counts["filed" if wid else "left"] += 1
-        if wid:
-            seen[digest] = wid
+        counts["later" if wid and held else "filed" if wid else "left"] += 1
+        if wid:                         # a file held back is never filed by this command: no named file sees it
+            (would if held else seen)[digest] = wid
     print(f"inbox: {counts['filed']} {'filed' if apply else 'would be filed'}, {counts['left']} left in place"
-          + ("" if apply else " (no --apply)"))
+          + ("" if apply else " (no --apply)")
+          + (f"; {counts['later']} would be filed by a run without --as" if counts["later"] else ""))
 
 
-def file_one(store, name, digest, size, tmp, by_name, papers, works, records, apply) -> str | None:
+def file_one(store, name, digest, size, tmp, by_name, papers, works, records, apply, held=False) -> str | None:
     """Examine one inbox file's copy and file it, or say why not; the paper it was filed as (or, without --apply,
-    would be), or None."""
+    would be), or None. `held`: a file --as doesn't name, which only a run without --as would file."""
     t = examine(tmp)
     if t is None:
         print("  unreadable (poppler can't read it); left in place")
@@ -177,10 +191,11 @@ def file_one(store, name, digest, size, tmp, by_name, papers, works, records, ap
         print("  left in place: a scan (no text layer): name its paper with --as, then confirm")
         return None
     else:
-        top = ranked(t, papers, works)[:2]
+        every = ranked(t, papers, works)
+        top = every[:2]
         for n, (_, w, s) in enumerate(top, 1):
             print(f"  {n}. {w} ({works[w]['retrieval'] or 'not tried'}): {s.identity}; {s.line()}")
-        wid, why = decide(top, papers, works)
+        wid, why = decide(top, papers, works, every)
         if wid is None:
             print(f"  left in place: {why}")
             return None
@@ -189,7 +204,8 @@ def file_one(store, name, digest, size, tmp, by_name, papers, works, records, ap
     current = store.run / "pdfs" / f"{wid}.pdf"
     same = current.exists() and sha256(current) == digest
     if not apply:                 # this command's copy of works.csv: later files see what --apply would have done
-        print(f"  would be filed as {wid} ({value}) with --apply" + (" (it is that file already)" if same else ""))
+        print(f"  would be filed as {wid} ({value}) " + ("by a run without --as" if held else "with --apply")
+              + (" (it is that file already)" if same else ""))
         works[wid]["retrieval"] = value
         return wid
     store.log_call(service="inbox", purpose="inbox", outcome="ok", request=digest, paper=wid,      # before the move

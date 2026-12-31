@@ -119,9 +119,10 @@ A project without `lit.toml`, or with `collection = "out"`, stays out: lit write
 | The DOIs printed in a file, and the identifiers you type in your list | OpenAlex and Crossref |
 | The title-like lines of a file's first page, with emails, addresses, links and download stamps removed; never for a file in a project's `notes/lit/sources/` | OpenAlex, and Crossref when OpenAlex has no match |
 | For a file an agent read without finding a candidate that is it, the title and the first author's surname the agent quoted from its first page; never for a file in a project's `notes/lit/sources/` | OpenAlex and Crossref |
+| When an agent says that a file is another version of a candidate paper but their titles differ, the candidate's DOI, or its OpenAlex ID, PMID or arXiv ID when it has no DOI, to get its abstract; for a file in a project's `notes/lit/sources/`, only a DOI that is printed in the file | OpenAlex, and Crossref when OpenAlex has no abstract for the DOI |
 | `contact_email`, only when you set it | OpenAlex and Crossref |
 
-Your keys go with the calls when you set them, and are never logged. Each service sees your machine's IP address, along with which papers it is asked about. Agents read first pages as part of your Claude Code session, like any file Claude reads.
+lit sends no request when it joins two files of the same paper, or when it shows an agent other files of the collection as candidates. Your keys go with the calls when you set them, and are never logged. Each service sees your machine's IP address, along with which papers it is asked about. Agents read first pages, and the files they compare, as part of your Claude Code session, like any file Claude reads.
 
 ### What Dropbox receives
 

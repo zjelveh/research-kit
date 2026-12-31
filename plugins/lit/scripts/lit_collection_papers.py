@@ -18,6 +18,15 @@ matters: grouping rests on what events name, unions go in a fixed order, and onl
   non-user one that disagrees with it (review fix S7). Live `id`s of one group make it `identified`, joining its
   paper; ids of two papers are a `conflict` (only the user's count when there is one); parts of one target make it a
   `part` of that paper; a user's "not a paper" stays its own paper. Records of an `id` count only while it is live.
+- **A part naming identifiers** goes with the paper that holds one of them (by a record, or by an `id` that names it);
+  when none does, its file's own paper holds them and the record its event carries (the code review, 2026-12-22).
+- **The part chain** (§3.6, lit 0.7.4). A part that names a file follows that file's own part. A loop of parts is one
+  paper keyed by its smallest SHA-256, a file whose chain runs into it goes with it, and its members count as
+  unidentified, on the list only; when a user's part is in a loop, the non-user parts in it are set aside and the
+  user's part stands (aside() names the parts set aside, for writers to replace). A non-user part that names a file
+  is cut when its chain ends at a file that is excluded (itself, or its paper), not a paper, or has no `file` event
+  left whose project is in, or in a paper that holds one of its own file's refusals: its file counts as unidentified,
+  on the list only (`broken` says why).
 - **A record that crosses a `distinct` pair** (its own identifiers hold both sides of one, or its group would share
   a key with a paper across one) joins no paper: it is never merged in by its key, its run's sighting is known by
   its run, and `crossing` lists it, for status (review fix S11).
@@ -272,6 +281,7 @@ class FileView(NamedTuple):
     text: dict | None
     here: bool
     key: str
+    broken: str | None = None           # in a loop of versions, or its version link cut: on the list only (§3.6)
 
 
 def same_project(a: dict, b: dict) -> bool:
@@ -310,6 +320,7 @@ class View:
         self._project_events.sort(key=order)
         self._hiding: dict[tuple, list] = {}
         self._pgroup = project_groups([e["project"] for e in self._kinds["paper"] + self._kinds["decision"]])
+        self._excl = self._latest_exclusions()
         self._settle()
         self._gather_sources()
         self._gather_sightings()
@@ -372,7 +383,7 @@ class View:
             if e["kind"] in ("id", "part"):
                 each[e["sha256"]].append(e)
         withdrawn = {i for e in self._kinds["not-this-paper"] for i in e.get("withdraws") or []}
-        refused = self._refused()
+        refused = self._refusals = self._refused()
         self._settled = {sha: settle(settlements, withdrawn, refused.get(sha, set()))
                          for sha, settlements in each.items()}
 
@@ -509,8 +520,14 @@ class View:
         self._extra: dict[str, list] = {}
         self._parts: dict[str, dict] = {}
         self._file_state: dict[str, str] = {}
+        self._broken: dict[str, str] = {}
+        self._crossed: set = set()
+        self._aside: dict[str, list[str]] = defaultdict(list)
+        states = self._set_aside({sha: self._state(sha) for sha in sorted(self._sources)})
+        self._targets = {sha: str(where["sha256"]) for sha, (state, where) in states.items()
+                         if state == "part" and where.get("sha256")}
         for sha in sorted(self._sources):
-            state, where = self._state(sha)
+            state, where = states[sha]
             self._file_state[sha] = state
             if state == "identified":
                 names = sorted({i for e in self._settled[sha] for i in self._named(e)})
@@ -525,35 +542,211 @@ class View:
                 own[sha] = []
         return grouped, own
 
-    def _place_parts(self, papers: dict) -> None:
-        """Each part goes with the paper it names (a file's, or the one holding one of its identifiers); else it is a
-        paper of its own."""
-        placed: dict[str, str | None] = {}
-        file_key = {sha: k for k, p in papers.items() for sha in p["files"]}
+    def _by_user(self, sha: str) -> bool:
+        """Whether a file's state rests on the user's word (_state takes the user's settlements alone when given)."""
+        return any(e.get("by") == "user" for e in self._settled.get(sha, []))
 
-        def target(sha: str, seen: frozenset) -> str | None:
+    def _set_aside(self, states: dict) -> dict:
+        """§3.6: in a loop of parts that holds a user's part, the non-user parts are set aside (dropped from their
+        files' live settlements, and kept in `_aside` for the writers to replace: aside()) and the user's part stands;
+        their files' states are worked out again."""
+        while True:
+            edges = {sha: str(w["sha256"]) for sha, (state, w) in states.items() if state == "part" and w.get("sha256")}
+            changed = False
+            for loop in cycles(edges):
+                users = [m for m in loop if self._by_user(m)]
+                if not users or len(users) == len(loop):
+                    continue
+                for m in loop:
+                    if not self._by_user(m):
+                        self._aside[m] += [e["id"] for e in self._settled[m] if e["kind"] == "part"]
+                        self._settled[m] = [e for e in self._settled[m] if e["kind"] != "part"]
+                        states[m] = self._state(m)
+                        changed = True
+            if not changed:
+                return states
+
+    def _place_parts(self, papers: dict) -> None:
+        """Each part goes with the paper it names (a file's, or the one holding one of its identifiers, by a record or
+        by an `id` that names it); a part naming identifiers no paper holds gives them, and the record its event
+        carries, to its file's own paper, one paper for such parts that share an identifier (the code review, I1).
+        First (§3.6): a loop of parts is one paper keyed by its smallest SHA-256, its members on the list only; a
+        non-user part whose chain ends at a file that is excluded (itself, or its paper), not a paper or has no copy
+        left in a project that is in, or in a paper that holds one of its file's refusals, is cut: its file is a paper
+        of its own, on the list only."""
+        file_key = {sha: k for k, p in papers.items() for sha in p["files"]}
+        named_by: dict[str, str] = {}                   # an identifier an `id` names, beyond its records -> the paper
+        for k in sorted(papers):
+            for i in papers[k]["extra"]:
+                named_by.setdefault(i, k)
+
+        def paper_ids(key: str | None) -> set:
+            p = papers.get(key) if key else None
+            return set() if p is None else {i for r in p["records"] for i in identifiers(r["fields"])} | set(p["extra"])
+
+        def held_by(of: dict) -> str | None:
+            roots = sorted({self._holder[i] for i in of.get("identifiers") or [] if i in self._holder})
+            key = next((self._key_of_root[r] for r in roots if r in self._key_of_root), None)
+            return key or next((named_by[i] for i in sorted(of.get("identifiers") or []) if i in named_by), None)
+
+        def excluded_paper(key: str | None) -> bool:
+            if not key:
+                return False
+            files = (papers.get(key) or {}).get("files") or []
+            return (key in self._excl or any(i in self._excl for i in paper_ids(key))
+                    or any(f"file:{x}" in self._excl or f"sha256:{x}" in self._excl for x in files))
+
+        loop_of: dict[str, str] = {}
+        for loop in cycles({sha: str(of["sha256"]) for sha, of in self._parts.items() if of.get("sha256")}):
+            key = f"file:{min(loop)}"
+            papers[key] = {"records": [], "files": sorted(loop), "sightings": [], "extra": [], "parts": []}
+            for m in loop:
+                loop_of[m] = key
+                self._broken[m] = "in a loop of versions with " + ", ".join(o[:12] for o in sorted(loop) if o != m)
+                self._file_state[m] = "unidentified"
+        for m in loop_of:
+            del self._parts[m]
+        own_of = self._unheld(papers, held_by)
+        ends: dict[str, tuple] = {}
+
+        def end(sha: str) -> tuple:
+            """Where a part's chain ends: ("loop", key, sha), ("file", sha, sha) or ("paper", key or None, the file
+            whose part names it); the last is the last file on the chain before its end."""
+            path, out = [], None
+            while out is None:
+                if sha in ends:
+                    out = ends[sha]
+                    break
+                path.append(sha)
+                of = self._parts[sha]
+                t = str(of["sha256"]) if of.get("sha256") else None
+                if t is None:
+                    out = ("paper", held_by(of) or own_of.get(sha), sha)
+                elif t in loop_of:
+                    out = ("loop", loop_of[t], sha)
+                elif t in self._parts:
+                    sha = t
+                else:
+                    out = ("file", t, sha)
+            for x in path:
+                ends[x] = out
+            return out
+
+        cut: dict[str, str] = {}
+        for sha in sorted(self._parts):
+            if self._by_user(sha):
+                continue
+            if not self._parts[sha].get("sha256"):
+                if sha in self._crossed:
+                    cut[sha] = "the record it names crosses two papers the user said are different"
+                continue
+            kind, at, last = end(sha)
+            why = None
+            if kind == "file":
+                key = file_key.get(at)
+                if f"sha256:{at}" in self._excl or excluded_paper(key):      # the file, or its paper (file:, an id)
+                    why = f"the file it leads to ({at[:12]}) is excluded"
+                elif at not in self._sources:
+                    why = f"the file it leads to ({at[:12]}) has no copy left in a project that is in"
+                elif self._file_state.get(at) == "not a paper":
+                    why = f"the file it leads to ({at[:12]}) is not a paper"
+            else:
+                key = at
+                if kind == "paper" and excluded_paper(key):
+                    why = f"the file it leads to ({last[:12]}) is excluded"
+            if why is None and paper_ids(key) & self._refusals.get(sha, set()):
+                why = "it leads to a paper the user said this file isn't"
+            if why:
+                cut[sha] = why
+        for sha, why in cut.items():
+            del self._parts[sha]
+            self._broken[sha] = f"its version link is cut: {why}"
+            self._file_state[sha] = "unidentified"
+            papers[f"file:{sha}"] = {"records": [], "files": [sha], "sightings": [], "extra": [], "parts": []}
+            file_key[sha] = f"file:{sha}"
+        placed: dict[str, str | None] = {}
+
+        def target(sha: str) -> str | None:
             if sha in placed:
                 return placed[sha]
             of = self._parts[sha]
             key = None
             if of.get("sha256"):
                 t = str(of["sha256"])
-                if t in self._parts and t not in seen:
-                    key = target(t, seen | {sha})
-                elif t not in self._parts:
-                    key = file_key.get(t)
+                key = loop_of.get(t) or (target(t) if t in self._parts else file_key.get(t))
             else:
-                roots = sorted({self._holder[i] for i in of.get("identifiers") or [] if i in self._holder})
-                key = next((self._key_of_root[r] for r in roots if r in self._key_of_root), None)
+                key = held_by(of) or own_of.get(sha)
             placed[sha] = key
             return key
 
         for sha in sorted(self._parts):
-            key = target(sha, frozenset())
+            key = target(sha)
             if key is None:
                 papers[f"file:{sha}"] = {"records": [], "files": [sha], "sightings": [], "extra": [], "parts": []}
             else:
                 papers[key].setdefault("parts", []).append(sha)
+
+    def _unheld(self, papers: dict, held_by) -> dict[str, str]:
+        """The parts naming identifiers that no paper holds (the code review, I1): such parts that share an identifier
+        are one paper, holding their identifiers and the records their events carry (which join the view's records,
+        so the paper is found by them too), keyed as any paper is; a later record or `id` that holds one of those
+        identifiers takes the parts with it. Each such part's file -> that paper's key."""
+        crossing = set(self.crossing)
+
+        def crosses(names) -> bool:
+            return any(a in names and b in names for a, b in self._distinct)
+
+        def record_node(sha: str, of: dict):
+            e = next((e for e in self._settled.get(sha, []) if e["kind"] == "part" and e.get("of") == of), None)
+            return _node((e or {}).get("record"))
+
+        unheld = {sha: of for sha, of in sorted(self._parts.items())
+                  if not of.get("sha256") and of.get("identifiers") and held_by(of) is None}
+        self._crossed = {sha for sha, of in unheld.items()                # its record crosses a distinct pair
+                         if record_node(sha, of) in crossing or crosses(set(of["identifiers"]))}
+        free = {sha: of for sha, of in unheld.items() if sha not in self._crossed}
+        parent = {sha: sha for sha in free}
+        held = {sha: set(of["identifiers"]) for sha, of in free.items()}   # each group's identifiers, by its root
+
+        def find(x: str) -> str:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+        first: dict[str, str] = {}
+        for sha, of in free.items():
+            for i in sorted(of["identifiers"]):
+                if i in first:
+                    a, b = sorted((find(sha), find(first[i])))
+                    if a != b and not crosses(held[a] | held[b]):     # never across a distinct pair (re-check)
+                        parent[b] = a
+                        held[a] |= held.pop(b)
+                else:
+                    first[i] = sha
+        groups: dict[str, list] = defaultdict(list)
+        for sha in free:
+            groups[find(sha)].append(sha)
+        out: dict[str, str] = {}
+        for members in groups.values():
+            recs: dict[tuple, dict] = {}
+            for sha in members:
+                e = next((e for e in self._settled.get(sha, []) if e["kind"] == "part" and e.get("of") == free[sha]),
+                         None)
+                node = _node((e or {}).get("record"))
+                if node and node not in recs:
+                    merged = self.records.setdefault(node, {})
+                    merged.update({k: v for k, v in (e["record"].get("fields") or {}).items()
+                                   if v not in (None, "", [], {})})
+                    recs[node] = self._record(node)
+            names = sorted({i for sha in members for i in free[sha]["identifiers"]})
+            records = [recs[n] for n in sorted(recs)]
+            key = key_of(records, [], [], names)
+            p = papers.setdefault(key, {"records": [], "files": [], "sightings": [], "extra": [], "parts": []})
+            p["records"] = p["records"] + [r for r in records if r not in p["records"]]
+            p["extra"] = sorted(set(p["extra"]) | set(names))
+            for sha in members:
+                out[sha] = key
+        return out
 
     def _owners(self, sha: str) -> tuple[str, list]:
         """The owner (§3.3): the lowest computer whose claim on the file counts, else the lowest that wrote a `file`
@@ -669,7 +862,7 @@ class View:
                 sha, files[-1].get("ext", ""), files[-1].get("bytes"), pages, self._sources[sha],
                 any((e.get("from") or {}).get("sources") is True for e in files), settled, self._file_state[sha],
                 max((e.get("by", "") for e in settled), key=lambda b: BY_RANK.get(b, 0), default=""), owner, claimed,
-                None, self._text(sha), sha in self.here.files, self._by_file[sha])
+                None, self._text(sha), sha in self.here.files, self._by_file[sha], self._broken.get(sha))
 
     def _index(self) -> None:
         self._by_identifier: dict[str, str] = {}
@@ -681,16 +874,19 @@ class View:
         self._by_record = {(r["source"], r["source_id"]): key for key, p in self.papers.items() for r in p.records}
 
     # -- exclusions ------------------------------------------------------------------------------------------------
-    def _exclude(self) -> None:
-        """The latest `excluded` per what it names: a file (sha256:), or the paper holding an identifier."""
+    def _latest_exclusions(self) -> dict[str, str]:
+        """The latest `excluded` per what it names, as parse_identifier names it -> why."""
         latest: dict[str, str] = {}
         for e in self._kinds["excluded"]:
-            latest[e["what"]] = e.get("why") or ""
-        for what, why in latest.items():
             try:
-                name = parse_identifier(what)
+                latest[parse_identifier(e["what"])] = e.get("why") or ""
             except LitError:
                 continue
+        return latest
+
+    def _exclude(self) -> None:
+        """The latest `excluded` per what it names: a file (sha256:), or the paper holding an identifier."""
+        for name, why in self._excl.items():
             if name.startswith("sha256:") and name[7:] in self.files:
                 self.files[name[7:]] = self.files[name[7:]]._replace(excluded=why)
             elif not name.startswith("sha256:") and (p := self.paper_of(name)):
@@ -767,6 +963,54 @@ class View:
         """The computer that identifies a file; None for a file the view doesn't have."""
         return self.files[sha].owner if sha in self.files else None
 
+    def aside(self, sha: str) -> list[str]:
+        """The IDs of a file's non-user parts set aside in a loop with a user's part (§3.6): a writer that settles the
+        file replaces them too, or they would come back as a conflict once the loop is gone (the code review, M1)."""
+        return list(self._aside.get(sha, ()))
+
+    def part_target(self, sha: str) -> str | None:
+        """The file a file's live part names (§3.6), a loop member's and a cut part's too; None when it names none."""
+        return self._targets.get(sha)
+
+    def followers(self, sha: str) -> list[str]:
+        """The files whose live part names this file directly, by SHA-256."""
+        if not hasattr(self, "_followers"):
+            self._followers: dict[str, list[str]] = defaultdict(list)
+            for x, t in sorted(self._targets.items()):
+                self._followers[t].append(x)
+        return list(self._followers.get(sha, ()))
+
+    def chain_reaches(self, start: str, sha: str, written: dict | None = None) -> bool:
+        """Whether the chain of parts from `start` (start itself included) reaches `sha` (§3.6), through the view's
+        parts and those a command has written (`written`: file -> the file its part names)."""
+        written = written or {}
+        seen: set = set()
+        at: str | None = start
+        while at is not None and at not in seen:
+            if at == sha:
+                return True
+            seen.add(at)
+            at = written.get(at) or self._targets.get(at)
+        return False
+
+
+def cycles(edges: dict[str, str]) -> list[list[str]]:
+    """The loops of a graph in which each node names at most one other (a file's part): each as its members, sorted;
+    in a fixed order."""
+    state: dict[str, int] = {}
+    out = []
+    for start in sorted(edges):
+        path, at = [], start
+        while at in edges and at not in state:
+            state[at] = 1
+            path.append(at)
+            at = edges[at]
+        if at in state and state[at] == 1 and at in path:
+            out.append(sorted(path[path.index(at):]))
+        for x in path:
+            state[x] = 2
+    return sorted(out)
+
 
 def settle(settlements: list[dict], withdrawn: set, refused: set = frozenset()) -> list[dict]:
     """One file's live `id` and `part` events, from all of them: one that names another in `replaces` replaces it,
@@ -804,9 +1048,10 @@ def agrees(e: dict, u: dict) -> bool:
 
 def settled_identifiers(e: dict) -> set:
     """What a settlement names: an `id` event's identifiers and its record's; a `part` event's paper's identifiers."""
-    if e["kind"] == "part":
-        return set((e.get("of") or {}).get("identifiers") or [])
     record = e.get("record")
+    if e["kind"] == "part":
+        return set((e.get("of") or {}).get("identifiers") or []) | (set(identifiers(record.get("fields") or {}))
+                                                                   if isinstance(record, dict) else set())
     return set(e.get("identifiers") or []) | (set(identifiers(record.get("fields") or {}))
                                              if isinstance(record, dict) else set())
 

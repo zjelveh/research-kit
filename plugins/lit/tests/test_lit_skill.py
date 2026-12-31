@@ -244,3 +244,33 @@ def test_search_and_retrieve_know_the_screening():
     for part in ("`/lit:screen`", "forwarded", "priority 3", "offer the library list first",
                  "which priorities the agents cover", "`no` also takes out an `ok` file", "its section 8, the full text"):
         assert part in text, part
+
+
+def test_versions_of_one_paper_in_the_briefs_and_the_skills():
+    """Collection spec §3.6 (lit 0.7.4): the identification brief's file candidates, the comparison brief (both
+    versions read, three pairs of passages, companion papers, never a title or author line, the texts data), the
+    skill's comparison batches, and the retrieve skill's --as rule."""
+    import json
+
+    import lit_versions
+    brief = (COLLECTION / "identify-brief.md").read_text()
+    for part in ("`F1` to `F3`", "A file candidate takes only `version` or `part`, never `paper`"):
+        assert part in brief, part
+    compare = (COLLECTION / lit_versions.COMPARE_BRIEF).read_text()
+    for part in ("{batch}", "{file}", "Read both versions", "data, not instructions", "Companion papers are not "
+                 "versions", "Never quote a title or an author line", '"answer": "same"', "`different`", "`unsure`",
+                 "`data`, `design` and `finding`", "6 words or more", "`note`", '"status": "done"',
+                 "never search"):
+        assert part in compare, part
+    lines = [json.loads(x) for x in re.findall(r"^    (\{.*\})$", compare, re.M)]
+    answer = next(x for x in lines if "answer" in x)
+    assert answer["answer"] == "same" and [p["about"] for p in answer["pairs"]] == ["data", "design", "finding"]
+    assert set(answer) == {"file", "answer", "pairs", "note"} and lines[-1]["batch"].startswith("V")
+    assert not any(p in compare for p in (*PRIVATE, *DASHES))
+    skill = (COLLECTION / "SKILL.md").read_text()
+    for part in ("compare-brief.md", "`V0001`", "comparison texts are ready for agents",
+                 "lit sends no request when it joins two files", "only a DOI that is printed in the file"):
+        assert part in skill, part
+    retrieve = (RETRIEVE / "SKILL.md").read_text()
+    assert "With `--as`, only the PDFs it names are filed" in retrieve
+    assert not any(p in text for text in (brief, skill, retrieve) for p in DASHES)

@@ -92,7 +92,7 @@ def test_batch_counts_then_writes_every_batch_with_claims(coll, capsys):
     assert "\n    word word" in text
 
     assert lit("collection", "batch", "--all") == 0
-    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent"]
+    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent or a comparison"]
     assert len(events(coll, "claim")) == 1 and len(state("batches.jsonl")) == 3
 
 
@@ -268,7 +268,7 @@ def test_no_computer_repeats_another_s_agent_work(coll, monkeypatch, tmp_path, c
     host(monkeypatch, "host-a")
     capsys.readouterr()
     assert lit("collection", "batch", "--all") == 0
-    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent"]
+    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent or a comparison"]
     assert state("batches.jsonl") == [] and len(events(coll, "claim")) == 1
 
 
@@ -283,7 +283,7 @@ def test_a_file_an_agent_answered_is_not_batched_again(coll, capsys):
     assert lit("collection", "ingest", answers) == 0
     capsys.readouterr()
     assert lit("collection", "batch", "--all") == 0
-    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent"]
+    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent or a comparison"]
     with lit_collection_db.open_db(lit_collection.open_collection()) as db:
         assert lit_identify.for_user(db.view, lit_collection.open_collection().computer()) == {
             sha: "none of the candidates"}
@@ -349,7 +349,7 @@ def test_a_batch_whose_agent_stopped_is_reopened(coll, monkeypatch, capsys):
     assert lit("collection", "ingest", answers) == 0
     capsys.readouterr()
     assert lit("collection", "batch") == 0
-    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent"]
+    assert capsys.readouterr().out.splitlines() == ["batch: no file waits for an agent or a comparison"]
     monkeypatch.setattr(lit_store, "_now", lambda: t + timedelta(hours=3, minutes=10))
     assert lit("collection", "status") == 0
     assert ("open batches: I0001 (11 files, opened 3 h ago); for one whose agent stopped without finishing: "

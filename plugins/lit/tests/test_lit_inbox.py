@@ -85,7 +85,8 @@ def test_a_generic_title_never_replaces_a_good_file(run, capsys):
     put(run, "again.pdf", paper_pdf("Widgets in Small Towns: A Field Study", "Jane Doe", doi="10.1234/w.1"))
     assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
     out = capsys.readouterr().out
-    assert "filed as W0002 (ok (library))" in out                       # the missing paper it passes for
+    # the missing paper it passes for, but W0001's title words are all there too (lit 0.7.4, lit spec §6.5's doubt)
+    assert "W0002 matches, but W0001 has as many of its title words found: name one with --as" in out
     assert "W0001 matches but has a file (ok (library)): name it with --as to replace it" in out
     assert (run / "pdfs" / "W0001.pdf").read_bytes() == GOOD and not (run / "pdfs" / "W0001.prev.pdf").exists()
 
@@ -141,6 +142,73 @@ def test_scans_short_titles_unreadable_files_and_as(run, capsys):
     assert (run / "pdfs" / "W0003-p1.png").is_file()
     assert {p: by for p, by, _, _ in inbox_lines(run)} == {"W0003": "person", "W0004": "person"}
     assert lit_cli.main(["confirm", str(run), "W0003", "yes"]) == 0
+    assert retrieval(run)["W0003"] == "ok (library)"
+
+
+def test_with_as_apply_files_only_the_named_files_and_reports_the_others(run, capsys):
+    """lit 0.7.4 (lit spec §6.5): when --as names any file, --apply files only the named files; the others are
+    reported as they would be without --apply, and filing them takes a run without --as."""
+    put(run, "a.pdf", GOOD)                                              # passes for W0001: not named
+    put(run, "g.pdf", paper_pdf("Gizmos of the Rural North", "Ann Poe"))  # named for W0003
+    put(run, "unknown.pdf", paper_pdf("Sprockets and the Market Town", "Kim Zoe"))
+    assert lit_cli.main(["inbox", str(run), "--apply", "--as", "g.pdf=W0003"]) == 0
+    out = capsys.readouterr().out
+    assert "a.pdf:\n  1. W0001 (not tried): pass;" in out
+    assert "  would be filed as W0001 (ok (library)) by a run without --as\n" in out
+    assert "g.pdf:\n  filed as W0003 (ok (library))\n" in out
+    assert "unknown.pdf:" in out and "  left in place: not matched" in out
+    assert out.splitlines()[-1] == "inbox: 1 filed, 1 left in place; 1 would be filed by a run without --as"
+    got = retrieval(run)
+    assert got["W0001"] == "" and got["W0003"] == "ok (library)"
+    assert not (run / "pdfs" / "W0001.pdf").exists()
+    assert inbox_lines(run) == [("W0003", "person", "pass", "g.pdf")]
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0              # the rest, without --as
+    assert retrieval(run)["W0001"] == "ok (library)"
+    assert capsys.readouterr().out.splitlines()[-1] == "inbox: 1 filed, 1 left in place"
+
+
+def test_a_file_held_back_by_as_never_counts_as_filed_for_a_named_one(run, capsys):
+    """A file --as doesn't name isn't filed, so a named file with the same bytes isn't warned of a filing before (the
+    code review, 2026-12-22), with --apply or without it; held-back files still see each other, as a run without --as
+    would."""
+    put(run, "a.pdf", GOOD)                                              # not named: held back
+    put(run, "a2.pdf", GOOD)                                             # the same bytes, not named
+    put(run, "b.pdf", GOOD)                                              # the same bytes, named for W0003
+    for flags in ([], ["--apply"]):
+        assert lit_cli.main(["inbox", str(run), *flags, "--as", "b.pdf=W0003"]) == 0
+        out = capsys.readouterr().out
+        assert "a.pdf:\n  1. W0001 (not tried): pass;" in out
+        assert "  would be filed as W0001 (ok (library)) by a run without --as\n" in out
+        assert "a2.pdf:\n  filed before (as W0001); skipped\n" in out
+        assert "b.pdf:\n  filed as W0003" in out or "b.pdf:\n  would be filed as W0003" in out
+        assert "warning: filed before" not in out
+    assert retrieval(run)["W0001"] == "" and retrieval(run)["W0003"] == "ok (library)"
+
+
+def test_a_best_match_with_a_rival_as_well_found_is_left_for_a_person(run, capsys):
+    """lit 0.7.4 (lit spec §6.5, a project's report): --apply files the best match by itself only when no other
+    selected paper has as high a share of its title words found and as many of them. Here W0002 passes on 3 title
+    words of 3 and its author; W0001 has all 5 of its title words, but not its author (a garbled author line)."""
+    put(run, "a.pdf", paper_pdf("An Introduction to Widgets in Small Towns: A Field Study", "Rob Roe"))
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "1. W0002 (not tried): pass; title words 3 of 3 (1.00); author found" in out
+    assert "2. W0001 (not tried): check; title words 5 of 5 (1.00); author not found" in out
+    assert ("  left in place: W0002 matches, but W0001 has as many of its title words found: name one with --as\n"
+            in out)
+    assert retrieval(run)["W0002"] == "" and not (run / "pdfs" / "W0002.pdf").exists()
+    assert lit_cli.main(["inbox", str(run), "--apply", "--as", "a.pdf=W0001"]) == 0
+    assert retrieval(run)["W0001"] == "ok (library)"
+
+
+def test_a_match_on_the_doi_is_never_doubted(run, capsys):
+    """The doubt never holds back a match on the DOI printed on page 1 (re-check of the review fixes, 2026-12-22): a
+    page that prints W0003's DOI is W0003's, even when another selected paper's title words are all on it."""
+    put(run, "b.pdf", paper_pdf("Rural Notes on Widgets in Small Towns: A Field Study", "Ann Poe", doi="10.1234/g.3"))
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "1. W0003" in out and "DOI on page 1" in out
+    assert "has as many of its title words found" not in out
     assert retrieval(run)["W0003"] == "ok (library)"
 
 
