@@ -638,8 +638,11 @@ def without_copy(project: Path, keys: set[str]) -> list[str]:
     nor this computer's record (a private copy or reason, which never reaches the index), nor a file in pdfs/ named
     for the key. The library is read as source_refs.without_copy reads it, but without its Shelf, which hashes every
     file, and never with the library's lock, which makes folders, may rewrite the record and waits up to a minute.
-    Whether a stored copy is intact is `sources.py check`'s question, not the reminder's."""
+    Whether a stored copy is intact is `sources.py check`'s question, not the reminder's. lit isn't asked either: a
+    file that can be only in its collection counts by its name, in the record, or in the index of a project that says
+    it is in the collection."""
     from kitlib import KitError
+    from source_collection import says_in
     from source_library import LIT, PDFS, Library, slug
     lib = Library(project)
     if not lib.lit.is_dir():
@@ -647,7 +650,10 @@ def without_copy(project: Path, keys: set[str]) -> list[str]:
     lib.read_record()
     lib.read_index(save=False)
     named = {r["key"] for r in lib.rows or ()} | {str(x.get("key") or "") for x in lib.lines} | set(lib.record.reasons)
-    files = {Path(n).stem.lower() for n, f in lib.files().items() if n.startswith(f"{PDFS}/") and not f.is_symlink()}
+    names = [n for n, f in lib.in_folders().items() if not f.is_symlink()]
+    names += [n for (n, _), x in lib.record.own.items() if x.get("collected")]
+    names += [r["file"] for r in lib.rows or ()] if says_in(lib) else []
+    files = {Path(n).stem.lower() for n in names if n.startswith(f"{PDFS}/")}
     return sorted(k for k in keys if k not in named and slug(k).lower() not in files)
 
 

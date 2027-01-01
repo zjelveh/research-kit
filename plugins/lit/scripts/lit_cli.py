@@ -31,6 +31,8 @@ USAGE = """usage: lit <command> [args]
                                   match the PDFs a person downloaded to the selected papers; file them with --apply
   confirm <run> W0012 yes|no      settle a file waiting for a person (a check or a scan); no also takes out a file
                                   that turned out to be another document
+  path <run> W0012 ... [--all]    where each paper's PDF and its text can be opened here, in the run or in lit's
+                                  collection, or why not; --all adds every file the paper has had
   screen <run> <action>           screen the papers by the rules in criteria.md, on title and abstract, then full text:
     init                          write criteria.md's template
     batch --stage abstract|fulltext [--pilot | --again stale|second-pass|checks] [--count] [--all]
@@ -67,6 +69,18 @@ USAGE = """usage: lit <command> [args]
     find <words> [--year Y[-Y]] [--author NAME] [--project NAME] [--limit N] [--json]
     text <words> [--paper ID] [--limit N] [--json]
     show <identifier|sha256> [--json]
+    path [--stdin] <sha256>... --project-dir DIR [--json]
+                                  where files are, by SHA-256, and whether that project uses the collection
+    put --stdin --project-dir DIR [--json]
+                                  store files of a project's library, each under its name there: one JSON object per
+                                  line, with sha256, name and path
+    extract <sha256>...           make the text of stored files that have none
+    collect <run>... [--delete [--yes]]
+                                  add what a run's pdfs/ has and the collection lacks; --delete counts the PDFs that
+                                  can go from pdfs/, and --yes deletes them
+    restore <run>... | --stdin --project-dir DIR [--json]
+                                  copy a run's PDFs back out of the collection, never over a file; or the files that
+                                  standard input names, one JSON object per line with sha256 and name
     status                        files, papers, identification, what waits, and each computer's last event
   status <run>                    rebuild status.md, recall.md and needs_download.md; print the OpenAlex budget
   usage [--all|--project DIR] [--since DATE] [--skill PFX ...] [--runs] | --run <run>
@@ -198,6 +212,14 @@ def cmd_confirm(args: list[str]) -> int:
                   network=False)
 
 
+def cmd_path(args: list[str]) -> int:
+    """`lit path` (collection wiring spec §3.7): it reads a run without its lock, and logs nothing."""
+    import lit_runfiles
+    a = _parse("path", args, (["papers"], {"nargs": "+", "metavar": "W0012"}),
+               (["--all"], {"action": "store_true", "help": "every file that the paper has had, and where each is"}))
+    return lit_runfiles.path(a.run, a.papers, a.all)
+
+
 def cmd_screen(args: list[str]) -> int:
     """`lit screen <run> <action>` (screening spec §2). No action makes a network call."""
     import lit_screen
@@ -237,7 +259,8 @@ def cmd_screen(args: list[str]) -> int:
 
 
 def cmd_collection(args: list[str]) -> int:
-    """`lit collection <action>` (collection spec §3, §4): it opens no run."""
+    """`lit collection <action>` (collection spec §3, §4): it opens no run, but for `collect --delete --yes` and
+    `restore` (collection wiring spec §5)."""
     import lit_collection_cli
     return lit_collection_cli.main(args)
 
@@ -274,7 +297,7 @@ def cmd_usage(args: list[str]) -> int:
 COMMANDS = {"setup": cmd_setup, "lookup": cmd_lookup, "init": cmd_init, "merge": cmd_merge, "link": cmd_link,
             "search": cmd_search, "resume": cmd_resume, "verify": cmd_verify,
             "ingest": cmd_ingest, "abstracts": cmd_abstracts, "fetch": cmd_fetch, "inbox": cmd_inbox,
-            "confirm": cmd_confirm, "screen": cmd_screen, "collection": cmd_collection,
+            "confirm": cmd_confirm, "path": cmd_path, "screen": cmd_screen, "collection": cmd_collection,
             "status": cmd_status, "usage": cmd_usage}
 
 

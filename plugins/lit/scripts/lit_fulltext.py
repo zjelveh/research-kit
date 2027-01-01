@@ -25,6 +25,7 @@ import lit_criteria  # noqa: E402
 import lit_identity  # noqa: E402
 import lit_pdf  # noqa: E402
 import lit_quotes  # noqa: E402
+import lit_runfiles  # noqa: E402
 from lit_store import atomic, has_file, num  # noqa: E402
 
 READERS = ("reader", "reader-2")
@@ -129,25 +130,25 @@ def to_check(made: list[dict], alone) -> dict | None:
 # -- what is sent, and to how many (§5) ----------------------------------------------------------------------------------
 
 def here(store, scr, papers: list[str]) -> list[str]:
-    """Of some papers, the ones with a file that passed, on this computer. The rest are named, if their file should be
-    here."""
+    """Of some papers, the ones with a file that passed and that can be opened here, in the run or in lit's collection.
+    The rest are named, if they have a file, with the reason."""
     readable, out = set(scr.readable()), []
     for w in dict.fromkeys(papers):
-        if w in readable and (store.run / "pdfs" / f"{w}.pdf").is_file():
+        f = lit_runfiles.opened(store, w) if w in readable else None
+        if f and f.path:
             out.append(w)
-        elif w in readable:
-            print(f"lit: {w}: pdfs/{w}.pdf isn't on this computer; left out", file=sys.stderr)
+        elif f:
+            said = lit_runfiles.to_restore(store, w)
+            print(f"lit: {w}: {f.why}{'; ' + said if said else ''}; left out", file=sys.stderr)
     return out
 
 
 def page_count(store, wid: str) -> int:
     """A PDF's pages: pdftotext ends each with a form feed, also in the text that retrieval wrote."""
-    try:
-        text = (store.run / "pdfs" / f"{wid}.txt").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        text = ""                                                      # a scan has none
+    beside = lit_runfiles.beside(store, wid).text                         # a scan has none
+    text = beside.read_text(encoding="utf-8", errors="replace") if beside else ""
     if "\f" not in text:
-        text = lit_pdf.text(store.run / "pdfs" / f"{wid}.pdf", 1, None, layout=False) or ""
+        text = lit_pdf.text(lit_runfiles.opened(store, wid).path, 1, None, layout=False) or ""
     return text.count("\f")
 
 
@@ -310,8 +311,9 @@ def refuse(store, wid: str) -> None:
 # -- a batch's file ------------------------------------------------------------------------------------------------------
 
 def is_scan(store, wid: str) -> bool:
-    """Whether a paper's file is a scan: retrieval wrote its first page as an image (a confirmed scan is `ok` too)."""
-    return (store.run / "pdfs" / f"{wid}-p1.png").exists()
+    """Whether a paper's file is a scan: its line says so, or its first page is there as an image (a confirmed scan is
+    `ok` too)."""
+    return lit_runfiles.is_scan(store, wid)
 
 
 def text_file(store, wid: str) -> Path:
@@ -320,11 +322,12 @@ def text_file(store, wid: str) -> Path:
 
 def write_text(store, wid: str, pdf: str) -> bool:
     """The paper's text for readers and for the quote check, unless it is there already; whether it is there now. `pdf`
-    is the SHA-256 of the file, which the text names."""
+    is the SHA-256 of the file, which the text names: no text is made from another file."""
     path = text_file(store, wid)
     if lit_quotes.source(path) == pdf:
         return True
-    text = lit_pdf.text(store.run / "pdfs" / f"{wid}.pdf", 1, None, layout=False)
+    f = lit_runfiles.opened(store, wid)
+    text = lit_pdf.text(f.path, 1, None, layout=False) if f.path and f.sha == pdf else None
     if text is None:
         return False
     atomic(path, lit_quotes.paged(text, pdf))
@@ -338,7 +341,9 @@ def write_texts(store, scr, ids: list[str]) -> list[str]:
         if write_text(store, w, scr.current_pdf(w)):
             out.append(w)
         else:
-            print(f"lit: {w}: poppler can't read pdfs/{w}.pdf; left out", file=sys.stderr)
+            f = lit_runfiles.paper_file(store, w)
+            pdf = f.path if f.where == lit_runfiles.COLLECTION else f"pdfs/{w}.pdf"
+            print(f"lit: {w}: poppler can't read {pdf}; left out", file=sys.stderr)
     return out
 
 
@@ -436,9 +441,9 @@ def how_to_check(out: Path) -> list[str]:
 def paper_lines(store, scr, wid: str, by: str) -> list[str]:
     """A paper in a batch's file: its citation, its files, and what the agent has to know of an earlier reading."""
     from lit_prisma import citation
-    pdfs, text = store.run.resolve() / "pdfs", text_file(store, wid)
+    text, pdf = text_file(store, wid), lit_runfiles.absolute(store, lit_runfiles.opened(store, wid).path)
     out = [f"- Citation: {citation(scr.works[wid])}", f"- Pages: {len(lit_quotes.pages(text))}", f"- Text: {text}",
-           f"- PDF: {pdfs / f'{wid}.pdf'}"]
+           f"- PDF: {pdf}"]
     out += ["- It is a scan: read its pages from the PDF."] if is_scan(store, wid) else []
     if by == "checker":
         d = scr.to_check(wid)
@@ -511,8 +516,7 @@ class Answers:
         from lit_screen import load
         store, pdf, now = self.store, self.batch["pdfs"][wid], self.store.resolve(wid)
         path = next((p for p in (text_file(store, wid), text_file(store, now)) if lit_quotes.source(p) == pdf), None)
-        if path is None and load(store).current_pdf(now) == pdf and (store.run / "pdfs" / f"{now}.pdf").is_file() \
-                and write_text(store, now, pdf):
+        if path is None and load(store).current_pdf(now) == pdf and write_text(store, now, pdf):
             path = text_file(store, now)
         if path is None:
             raise Skipped(f"the text of the file that {self.batch['id']} was written for is gone ({wid}'s file was "

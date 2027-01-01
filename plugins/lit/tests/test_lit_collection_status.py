@@ -153,9 +153,14 @@ def test_status_counts_everything_the_spec_lists(coll, monkeypatch, capsys):
     f = build(coll, monkeypatch)
     capsys.readouterr()
     assert lit("collection", "status") == 0
-    assert capsys.readouterr().out.splitlines() == [
+    said = capsys.readouterr().out.splitlines()
+    gone = said.pop(2)              # this computer's own files, of which these events have no bytes in files/
+    assert gone.startswith("gone from the collection, or not synced back yet: 21 files: ")
+    assert gone.endswith("; and 1 more")
+    assert gone.count("(proj-a, ") == 20
+    assert said == [
         f"collection: {coll}",
-        "files: 32 (10 synced here, 22 not synced here yet)",
+        "files: 32 (10 synced here, 1 not synced here yet, 21 gone from the collection, or not synced back yet)",
         "papers: 29, of which 16 known only by a file (file:) and 1 only by a run, with no identifier (run:)",
         "not a paper (not counted among the papers): 1 file",                               # N1
         "excluded before identification (not counted among the papers): 1 file",            # EX1

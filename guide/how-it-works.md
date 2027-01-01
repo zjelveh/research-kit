@@ -112,9 +112,9 @@ my-paper/
 
 ## What is stored, and where
 
-Every document that the paper cites or relies on has a copy in the project, whether Claude downloaded it or you supplied it. Claude's own folders for a session are temporary: many systems empty them at a restart.
+Every document that the paper cites or relies on has a stored copy, whether Claude downloaded it or you supplied it: in the project, or in lit's collection when the project uses it. Claude's own folders for a session are temporary: many systems empty them at a restart.
 
-| Folder in `notes/lit/` | What it holds | In git |
+| Folder in `notes/lit/` | Contents | In git |
 |---|---|---|
 | `pdfs/` | Cited papers, named by their `.bib` keys | No |
 | `sources/` | Every other source: reports, laws, codebooks, web pages | No |
@@ -123,9 +123,15 @@ Every document that the paper cites or relies on has a copy in the project, whet
 
 - `/kit:lit` stores a source as soon as it is found, and `sources.py check` lists the references without a copy and the files that were lost. A download goes to `inbox/` first and is copied into the library from there, so it never replaces a stored file.
 - `sources.py needs` writes the download list for you. Save the files in `inbox/` under any name, and Claude files them.
-- `/kit:checkpoint` looks for documents that are only in the session's temporary folders.
+- `/kit:checkpoint` looks for documents that are only in the session's temporary folders, and, in a project that uses lit's collection, for library files that the collection lacks.
 - In a linked git worktree, the files go to the main checkout, so removing the worktree never removes a source.
-- The files are on your computer only. Git doesn't hold them, most of them are under copyright, and `git clean -fdx` deletes them: back up the project folder.
+- The files are on your computer only. Git doesn't track them, most of them are under copyright, and `git clean -fdx` deletes them: back up the project folder.
+
+In a project that uses [lit's collection](../plugins/lit/README.md#litcollection) (its `lit.toml` says `collection = "in"`), a cited paper or another source that is a PDF or a Word file goes into the collection, one copy for all your projects, and not into `pdfs/` or `sources/`. The index still has its name, and `sources.py path` says where each stored file can be opened. Private sources, web pages and the other kinds stay in the project.
+
+- `sources.py collect` adds the project's older copies to the collection and deletes no file. `sources.py collect --delete` counts the copies that could go, and deletes them only once you agree, in that project's session.
+- `sources.py restore` copies the files back out of the collection into the project.
+- Keep the collection's folder in a synced or backed-up place: it has the only copy of those files.
 
 ## Checkpoints
 

@@ -10,8 +10,9 @@ import pytest
 
 import lit_paths
 from build_fixture import git
-from collection_kit import coll, events, lit, page1_pdf, project, roots, set_collection  # noqa: F401 - coll: fixture
+from collection_kit import coll, events, lit, page1_pdf, project, roots, run_in, set_collection  # noqa: F401
 from lit_fake import pdf_bytes
+from lit_store import Store
 
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 100
 NOT_DECLARED = ('not declared: add the line collection = "in" to {}, and commit it, in that project\'s own session '
@@ -264,6 +265,29 @@ def test_a_copy_still_arriving_is_left_alone_and_its_events_written(coll, tmp_pa
     assert "files: 1 (0 synced here, 1 not synced here yet)" in capsys.readouterr().out.splitlines()
 
 
+def test_a_copy_that_was_whole_here_and_has_other_bytes_now_is_said_to_be_gone(coll, tmp_path, monkeypatch, capsys):
+    """files/<sha>.pdf was whole on this computer and was changed since: it isn't another computer's copy, still
+    arriving (collection wiring spec §2)."""
+    import lit_collection_text
+    p = project(tmp_path / "work")
+    data = b"%PDF-1.4 an invented file, changed later"
+    (p / "notes").mkdir()
+    (p / "notes" / "a.pdf").write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    monkeypatch.setattr(lit_collection_text, "read",
+                        lambda path, kind, sha: lit_collection_text.measured(kind, "Invented widget text. " * 20, sha))
+    assert lit("collection", "add", p / "notes") == 0
+    stored = coll / "files" / f"{digest}.pdf"
+    stored.unlink()
+    stored.write_bytes(data[:10])
+    capsys.readouterr()
+    assert lit("collection", "add", p / "notes") == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:] == [f"add: gone from the collection, or not synced back yet: a copy with other bytes has the name, "
+                       f"and is left alone: files/{digest}.pdf"]
+    assert stored.read_bytes() == data[:10]
+
+
 def test_a_file_whose_text_timed_out_is_read_again(coll, tmp_path, monkeypatch):
     """S14: a file whose only text events are timeouts is read again by the next add (once per command), and no more
     once it has its text."""
@@ -426,3 +450,50 @@ def test_a_folder_of_many_links_is_one_line(coll, tmp_path, capsys):
         "add: proj-a: 1 file stored; 1 text read",
         "add: links not followed (lit's collection reads nothing through a link):",
         f"  {p / 'notes' / 'b.pdf'}", f"  {lib}: 5 links: pkg0, pkg1, pkg2 and 2 more"]
+
+
+@pytest.mark.needs_poppler
+def test_a_file_that_a_run_got_from_a_project_that_is_out_is_left_out(coll, tmp_path, capsys):
+    """A line of the run says so, and the file in the library is a copy of it (collection wiring spec §3.3)."""
+    p = project(tmp_path / "work")
+    run, theirs, mine = run_in(p, n=1), page1_pdf("Widgets in Small Towns"), page1_pdf("Gizmos in Counties")
+    Store(run).log_call(service="inbox", purpose="inbox", outcome="ok", paper="W0001", by="person", sha256=sha(theirs),
+                        stays="why")
+    copy = put(p / "notes" / "lit" / "pdfs" / "doe2019.pdf", theirs)
+    put(p / "report" / "roe2020.pdf", mine)
+    capsys.readouterr()
+    assert lit("collection", "add", p) == 0
+    assert [e["sha256"] for e in events(coll, "file")] == [sha(mine)] and events(coll, "text")[0]["sha256"] == sha(mine)
+    assert [x.name for x in (coll / "files").iterdir()] == [f"{sha(mine)}.pdf"]
+    out = capsys.readouterr().out
+    assert "add: left out, since a run's log or the kit's record says that they came from a project that isn't in " \
+           f"the collection:\n  {copy}\n" in out and "add: proj-a: 1 file stored; 1 text read" in out
+
+
+def test_a_file_that_the_kit_s_record_says_stays_is_left_out(coll, tmp_path, capsys):
+    """`sources.py add` stored it in the library from a project that isn't in, and lit wasn't given its skip list."""
+    p = project(tmp_path / "work")
+    copy = put(p / "notes" / "lit" / "sources" / "theirs.pdf", b"%PDF-1.4 an invented paper")
+    record = p / ".git" / "research-kit" / "sources.jsonl"
+    record.parent.mkdir()
+    record.write_text(json.dumps({"sha256": sha(copy.read_bytes()), "stays": "why"}) + "\n")
+    assert lit("collection", "add", p) == 0
+    assert events(coll, "file") == [] and list((coll / "files").iterdir()) == []
+    assert f"  {copy}\n" in capsys.readouterr().out
+
+
+@pytest.mark.needs_poppler
+def test_a_draft_that_a_run_marks_is_marked_also_as_a_cited_paper(coll, tmp_path):
+    """The library has a copy of a draft as pdfs/<key>.pdf, and `add` comes before any command on the run (collection
+    wiring spec §3.4)."""
+    p, draft, paper = project(tmp_path / "work"), page1_pdf("Widgets in Small Towns"), page1_pdf("Gizmos in Counties")
+    put(p / "notes" / "lit" / "pdfs" / "doe2019.pdf", draft)
+    put(p / "notes" / "lit" / "pdfs" / "roe2020.pdf", paper)
+    assert lit("collection", "add", p) == 0
+    assert [e.get("own") for e in events(coll, "file")] == [None, None]
+    run = run_in(p, n=1)
+    Store(run).log_call(service="inbox", purpose="inbox", outcome="ok", paper="W0001", by="person", sha256=sha(draft),
+                        own=True)
+    for _ in range(2):                                                  # once, also after an event that doesn't say so
+        assert lit("collection", "add", p / "notes" / "lit" / "pdfs") == 0
+        assert [(e["sha256"], e.get("own")) for e in events(coll, "file")][2:] == [(sha(draft), True)]

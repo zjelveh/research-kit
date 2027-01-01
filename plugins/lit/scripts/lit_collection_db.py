@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import sqlite3
@@ -31,10 +32,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lit_collection  # noqa: E402
 import lit_paths  # noqa: E402
-import lit_project  # noqa: E402
 import lit_quotes  # noqa: E402
 import lit_retrieval  # noqa: E402
 import lit_store  # noqa: E402
+import lit_where  # noqa: E402
 from lit_collection_papers import Here, View, computer_of, order  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 
@@ -103,46 +104,6 @@ def current(coll, wait: bool = True) -> "Database":
     closed."""
     with open_db(coll, wait) as db:
         return db
-
-
-def mark(coll, db, p) -> str | None:
-    """A project's declaration, told to every computer (§2.6): `project-out` for a project declared out that the view
-    still shows (a source or a sighting of it), with the commit that declared it out (lit_project.out_commit);
-    `project-in` for one declared in whose own latest `project-out` or `project-in` is a `project-out`, from a
-    checkout whose lit.toml was last committed after it (blocked). Another project's `project-out` (a clone sharing a root commit) is
-    never undone from here: status shows it. The kind written, or None. A project with no declaration writes nothing
-    (plan settled point 4)."""
-    if p.name is None or p.declared is None:
-        return None
-    if p.declared == "out":
-        if not db.view.hidden(p.ident) and db.view.names(p.ident):
-            coll.append("project-out", project=p.ident, commit=lit_project.out_commit(p))
-            return "project-out"
-        return None
-    last = db.view.last_marked(p.ident)
-    if last is not None and last["kind"] == "project-out" and blocked(db, p) is None:
-        coll.append("project-in", project=p.ident)
-        return "project-in"
-    return None
-
-
-def blocked(db, p) -> str | None:
-    """Why a checkout of a project declared in writes nothing of it (review fix S2, as the re-check changed it): the
-    project's own latest `project-out` or `project-in` is a `project-out`, and this checkout's lit.toml was last
-    committed before that event (lit_project.declared_since): an older branch, or an `in` not committed since the
-    project went out. None when it may write."""
-    if not p.in_:
-        return None
-    last = db.view.last_marked(p.ident)
-    if last is None or last["kind"] != "project-out":
-        return None
-    since = lit_project.declared_since(p)
-    went_out = lit_store.moment(last["time"])
-    if since is not None and since > went_out.replace(microsecond=0):   # a commit's time has whole seconds: a later
-        return None                                                       # second, so a tie stays out (fail closed)
-    return (f"declared out on {went_out.date().isoformat()} (by {last['id'].split(':')[0]}), and this checkout's "
-            f"{lit_project.FILE} was last committed before that (an older branch, or an `in` not committed since); "
-            f"to bring the project back in, commit a change to its {lit_project.FILE} here")
 
 
 def seen(p) -> None:
@@ -229,6 +190,11 @@ class Database:
         self.view: View | None = None
         self.events: list[dict] = []
         self._digests: dict[str, str] = {}
+
+    @functools.cached_property
+    def index(self) -> lit_where.Index:
+        """Its events as lit_where reads them: which of the files that aren't here are gone, and which are arriving."""
+        return lit_where.Index(self.coll, self.events)
 
     def close(self) -> None:
         if self.conn is not None:
@@ -327,7 +293,7 @@ class Database:
         now: dict[str, str] = {}
         for top, pattern in (("files", lit_collection.FILE_RE), ("text", lit_collection.TEXT_RE)):
             for path in sorted((self.coll.folder / top).iterdir()):
-                if not pattern.fullmatch(path.name):
+                if not pattern.fullmatch(path.name) or top == "files" and path.is_symlink():
                     continue
                 name = f"{top}/{path.name}"
                 try:

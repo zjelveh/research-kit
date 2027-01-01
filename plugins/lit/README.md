@@ -84,11 +84,13 @@ Use `/lit:retrieve` to get the full texts for a review or a reading list. It get
 3. It lists the rest for a library download.
 4. It files the PDFs you download.
 
+In a project that uses lit's collection, the PDFs go into the collection and not into the run folder, and `/lit:retrieve` looks there before it downloads. `lit path <run> <W>` says where a paper's PDF is on this computer.
+
 The sites it asks see your machine's IP address, along with which papers it asks for.
 
 ## `/lit:collection`
 
-lit's collection is one store of the papers across your projects: each file once, its text, and every paper a lit search found, downloaded or not, with what each project decided about it. It is mostly a resource for Claude. Before a search, `/lit:search` checks what the collection already holds. When you ask what you have on a topic, or what a paper says, Claude searches the collection first.
+lit's collection is one store of the papers across your projects: each file once, its text, and every paper a lit search found, downloaded or not, with what each project decided about it. It is mostly a resource for Claude. Before a search, `/lit:search` checks what the collection already has. When you ask what you have on a topic, or what a paper says, Claude searches the collection first.
 
 ### Setting it up
 
@@ -102,15 +104,30 @@ lit's collection is one store of the papers across your projects: each file once
    collection = "in"
    ```
 
-A project without `lit.toml`, or with `collection = "out"`, stays out: lit writes nothing of it to the collection, and its lit searches don't use the collection. Every clone and worktree of a project carries its answer. lit never writes a `lit.toml`.
+A project without `lit.toml`, or with `collection = "out"`, stays out: lit writes none of its files, runs or papers to the collection, and its lit searches don't use the collection. Every clone and worktree of a project has its answer. lit never writes a `lit.toml`.
 
 ### What it does
 
 - `/lit:collection` imports a project's papers. It reads and copies, and changes nothing in the project. It never follows a link to a file or a folder.
 - In a project that is in, `/lit:search`, `/lit:screen` and `/lit:retrieve` add what they find and decide as they go.
+- Such a project's new PDFs go into the collection and not into its folders, and so do the PDF and Word files that its research-kit library stores, unless they are private. The project's records say which file each paper has, and lit finds it in the collection. A file that another computer stored and that hasn't synced here yet is reported as "not synced here yet", and no second copy is downloaded.
+- Before it downloads a paper, `/lit:retrieve` looks for it in the collection. It takes only a file that has only ever been a paper's full text in a run or a library, so a draft kept in one project never becomes another project's copy of a paper.
+- A file that came from a project that is out stays in the project that filed it.
+- While the collection's folder can't be reached, a command that would store a PDF stops, and stores it in no other place.
+- The files in the collection are read-only, so that a PDF viewer can't save notes over the one copy.
 - Each file gets the paper it is. When only one candidate's title stands on lines of its own on the file's first page, with its first author and year, lit decides, unless the page opens as a correction, a retraction, a comment, a reply or a review. Otherwise an agent compares the first page with the candidates, quoting what it checked. What stays unsure goes on a short list for you, `review/<computer>.csv` in the collection folder.
 - `lit collection find`, `text` and `show` search the records and the papers' text, from any folder. They match words, not meaning.
 - A search plan can name the collection as a strand (`source = "collection"`). `prisma.md` counts its records as "own collection", under other methods.
+
+### A project's older copies
+
+The PDFs that a project had before it came in stay where they are until you move them:
+
+- `lit collection collect <run>` adds what a run has and the collection lacks, and deletes no file.
+- `lit collection collect <run> --delete` counts the old copies that could go, with their size, and says why the others stay. With `--yes` it deletes them. It deletes only a file that the collection has had for a day or more and that matches it byte for byte, and checks each one again just before it goes. lit can't see whether Dropbox has finished uploading, which is why a file waits a day.
+- `lit collection restore <run>` copies a run's PDFs back out of the collection, never over another file.
+
+In a research-kit project, the kit's `sources.py collect` and `sources.py restore` do the same for the library and every run.
 
 ### What leaves the machine
 
@@ -126,9 +143,9 @@ lit sends no request when it joins two files of the same paper, or when it shows
 
 ### What Dropbox receives
 
-Everything in the collection folder: every file, its full text, and the projects' names, the runs, the papers and their screening decisions. Choose the folder with that in mind.
+The whole collection folder: every file, its full text, and the projects' names, the runs, the papers and their screening decisions. For a project that is in, that includes every PDF and Word file that its runs and its research-kit library store, the project's own files among them, but not its private sources. Choose the folder with that in mind.
 
-When a project goes out later (`collection = "out"`), lit hides it on every computer: its runs, and the files only it holds, drop out of every search. Its records and files stay in the folder. lit can't remove them, or any file, from the collection.
+When a project goes out later (`collection = "out"`), lit hides it on every computer: its runs, and the files that only it has, drop out of every search. Its records and files stay in the folder. lit can't remove them, or any file, from the collection. `lit collection restore` copies the project's PDFs back out of it.
 
 The collection's database is on each computer, in lit's cache folder, and never in the collection folder. Delete it, and lit builds it again from the folder.
 

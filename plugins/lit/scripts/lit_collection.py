@@ -31,7 +31,14 @@ The rules the code keeps:
   overwritten or deleted by lit, but this computer's own `.part` files over a day old. A file whose size and SHA-256
   don't match its name (a partial sync) is "not synced here yet": a computer storing those bytes leaves that copy
   alone (it is arriving) and writes its events all the same (review fix S17). The original is never moved or
-  deleted.
+  deleted. A `file` event says whether the file was whole here when it was written (`whole`; lit 0.8.0): lit_where
+  tells a file that is gone from one that is arriving by it. It says too when the file is a project's own, such as a
+  draft (`own`; lit 0.8.0), which no other project is given.
+- **A link in files/ isn't a file of the collection** (stored), and lit never changes the mode of what it leads to. An
+  empty file under a name counts as not there (empty): take_name leaves one when it is stopped on a disk without hard
+  links.
+- **Files in files/ are read-only,** so that a PDF viewer can't save its notes over the one copy: store() sets the
+  mode, and clean_parts() sets it on files that are there already or that another program synced.
 - **Texts are per computer** (`text/<sha256>.<computer>.txt`), so two computers' poppler versions never overwrite each
   other's.
 - **Names lit didn't write** (Dropbox's conflicted copies, stray files) are listed by strays() and never read. Hidden
@@ -39,6 +46,7 @@ The rules the code keeps:
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -60,7 +68,8 @@ COMPUTER_RE = re.compile(r"c-[0-9a-f]{8}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 INDEX_RE = re.compile(r"(c-[0-9a-f]{8})\.jsonl")
 REVIEW_RE = re.compile(r"(c-[0-9a-f]{8})\.csv")
-FILE_RE = re.compile(r"([0-9a-f]{64})\.(pdf|docx|doc)")
+EXTENSIONS = ("pdf", "docx", "doc")
+FILE_RE = re.compile(rf"([0-9a-f]{{64}})\.({'|'.join(EXTENSIONS)})")
 FILE_PART_RE = re.compile(r"[0-9a-f]{64}\.(?:pdf|docx|doc)\.(c-[0-9a-f]{8})\.\d+\.part")
 TEXT_RE = re.compile(r"([0-9a-f]{64})\.(c-[0-9a-f]{8})\.txt")
 TEXT_PART_RE = re.compile(r"[0-9a-f]{64}\.(c-[0-9a-f]{8})\.txt\.\d+\.part")
@@ -72,6 +81,7 @@ NEEDS = {"file": ("sha256", "from"), "text": ("sha256",), "id": ("sha256", "by")
          "decision": ("project", "run", "lit_id", "stage", "state"), "link": ("a", "b"), "distinct": ("a", "b"),
          "excluded": ("what",), "project-out": ("project",), "project-in": ("project",)}
 FOLDERS = ("files", "text", "index", "review")
+READ_ONLY = 0o444
 ASIDE = ("id", "time", "host")             # what digest() leaves out: where and when, not what
 TAIL_CHUNK = 65536
 
@@ -152,7 +162,8 @@ def _state(v) -> bool:
 
 
 SHAPES = {
-    "file": {"sha256": _sha, "from": _where, "bytes": _maybe(_int), "ext": _str, "pages": _maybe(_int)},
+    "file": {"sha256": _sha, "from": _where, "bytes": _maybe(_int), "ext": _str, "pages": _maybe(_int),
+             "whole": _bool, "own": _bool},
     "text": {"sha256": _sha, "text_sha256": _maybe(_sha), "pages": _maybe(_int), "chars": _maybe(_int),
              "first": _maybe(_int), "thin": _maybe(_int), "scan": _bool, "cut": _bool, "timeout": _bool,
              "unreadable": _bool},
@@ -191,6 +202,53 @@ class CollectionError(LitError):
 
 def hostname() -> str:
     return socket.gethostname()
+
+
+_told: set = set()                    # what was said once per process
+
+
+def read_only(path: Path) -> None:
+    """A file of files/ that no program can save over. A disk or a file of another user that takes no mode is said once:
+    the file is stored all the same."""
+    try:
+        os.chmod(path, READ_ONLY)
+    except PermissionError as e:
+        if "mode" not in _told:
+            _told.add("mode")
+            print(f"lit: collection: files in {path.parent} can't be made read-only ({e.strerror}): don't save a PDF "
+                  "there from a viewer", file=sys.stderr)
+
+
+def stored(path: Path) -> bool:
+    """Whether a name in files/ is a file, and not a link to one."""
+    return path.is_file() and not path.is_symlink()
+
+
+def empty(path: Path) -> bool:
+    """Whether a name has an empty file, which counts as no file (take_name). A link never does."""
+    return stored(path) and path.stat().st_size == 0
+
+
+def take_name(part: Path, final: Path) -> None:
+    """A finished copy under its own name, never over a file: FileExistsError when the name is taken. It is linked
+    there, and `part` is the caller's to remove. Where the disk has no hard links the name is taken with an empty file,
+    which fails when it is there, then filled. An empty file that a stop left in between is replaced."""
+    try:
+        os.link(part, final)
+        return
+    except FileExistsError:
+        pass
+    except OSError:
+        with contextlib.suppress(FileExistsError):
+            os.close(os.open(final, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+    if not empty(final):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(final))
+    try:
+        os.replace(part, final)
+    except BaseException:
+        if empty(final):                        # not a file that another process put there just now
+            final.unlink(missing_ok=True)
+        raise
 
 
 def open_collection() -> "Collection":
@@ -387,7 +445,7 @@ class Collection:
     def file_ok(self, path: Path) -> bool:
         """Whether a file in files/ is whole: its SHA-256 is its name (lit_retrieval.sha256)."""
         m = FILE_RE.fullmatch(path.name)
-        return bool(m) and path.is_file() and lit_retrieval.sha256(path) == m.group(1)
+        return bool(m) and stored(path) and lit_retrieval.sha256(path) == m.group(1)
 
     def file_path(self, sha: str) -> Path | None:
         """The file with this SHA-256, whatever its extension, when it is whole here."""
@@ -395,23 +453,25 @@ class Collection:
                     None)
 
     def store(self, src: Path, sha: str, ext: str) -> Path | None:
-        """A file into files/<sha>.<ext>: copied to a .part of this computer and process, checked, then linked into
-        place, which never replaces a file. Its path once it is whole there; None when a copy under its name doesn't
-        match it yet (arriving from another computer: left alone, never overwritten; review fix S17). The original
-        is never moved or deleted."""
+        """A file into files/<sha>.<ext>: copied to a .part of this computer and process, checked, made read-only, then
+        linked into place, which never replaces a file. Its path once it is whole there; None when a copy under its
+        name doesn't match it yet (arriving from another computer: left alone, never overwritten; review fix S17). The
+        original is never moved or deleted."""
         found = self.file_path(sha)
         if found:
             return found
         final = self.files / f"{sha}.{ext}"
-        if final.exists():              # stored just now by another process, or still arriving: left as it is
+        if final.exists() and not empty(final):     # stored just now by another process, or still arriving: left
             return final if self.file_ok(final) else None
         part = self.files / f"{final.name}.{self.computer()}.{os.getpid()}.part"
         try:
+            part.unlink(missing_ok=True)    # left by a killed process that had this number: it can't be written over
             shutil.copyfile(src, part)
             if lit_retrieval.sha256(part) != sha:
                 raise CollectionError(f"{src} changed while it was copied; add it again")
+            read_only(part)
             with contextlib.suppress(FileExistsError):      # another process stored the same bytes first
-                os.link(part, final)
+                take_name(part, final)
         finally:
             part.unlink(missing_ok=True)
         return final if self.file_ok(final) else None
@@ -432,7 +492,9 @@ class Collection:
         return hashlib.sha256(data).hexdigest()
 
     def clean_parts(self) -> None:
-        """This computer's .part files over a day old, left by a process that stopped: removed. No one else's."""
+        """This computer's .part files over a day old, left by a process that stopped: removed. No one else's. The
+        files of files/ that can still be written over are made read-only. Every command that writes to the collection
+        runs this first."""
         me = self.computer()
         now = lit_store._now().timestamp()
         for folder, pattern in ((self.files, FILE_PART_RE), (self.text, TEXT_PART_RE)):
@@ -443,10 +505,15 @@ class Collection:
                 with contextlib.suppress(FileNotFoundError):
                     if now - path.stat().st_mtime > DAY:
                         path.unlink()
+        for path in self.files.iterdir():
+            if FILE_RE.fullmatch(path.name) and stored(path):
+                with contextlib.suppress(FileNotFoundError):
+                    if path.stat().st_mode & 0o222:
+                        read_only(path)
 
     def strays(self) -> list[str]:
-        """Names in the folder that lit didn't write (conflicted copies, stray files), relative to it, sorted. They
-        are never read. Hidden names are left out."""
+        """Names in the folder that lit didn't write (conflicted copies, stray files, links in files/), relative to it,
+        sorted. They are never read. Hidden names are left out."""
         allowed = {"files": (FILE_RE, FILE_PART_RE), "text": (TEXT_RE, TEXT_PART_RE), "index": (INDEX_RE,),
                    "review": (REVIEW_RE,)}
         out = []
@@ -457,5 +524,6 @@ class Collection:
                 out.append(top.name)
                 continue
             out += [f"{top.name}/{p.name}" for p in top.iterdir()
-                    if not p.name.startswith(".") and not any(r.fullmatch(p.name) for r in allowed[top.name])]
+                    if not p.name.startswith(".") and (not any(r.fullmatch(p.name) for r in allowed[top.name])
+                                                       or top.name == "files" and p.is_symlink())]
         return sorted(out)

@@ -359,3 +359,26 @@ def test_more_download_stamps_never_reach_a_title_search(stamp):
     query = lit_identify.query_lines("\n".join([stamp, TITLE, "Jane Doe", *FILLER]))
     assert TITLE in query and "Widget University" not in query and "Widget County" not in query
     assert stamp not in query and "University of Widgets" not in query and "Widget Hall" not in query
+
+
+def test_identify_tells_a_file_that_is_gone_from_one_that_is_arriving(coll, monkeypatch, tmp_path, capsys):
+    """Neither has a text here: one was whole here and is gone, one was still arriving when its event was written, and
+    one is here while another computer's text of it isn't."""
+    import lit_collection_text
+    c = lit_collection.open_collection()
+    where = {"project": {"name": "proj-a", "roots": ["a" * 40]}, "path": "notes/lit/pdfs/x.pdf", "sources": False}
+    c.files.mkdir(exist_ok=True)
+    (c.files / f"{sha(OWN)}.pdf").write_bytes(OWN)
+    own_id("c-00000001")
+    for name, whole in (("a" * 64, True), ("b" * 64, False), (sha(OWN), True)):
+        c.append("file", sha256=name, bytes=10, ext="pdf", pages=3, whole=whole, **{"from": where})
+    with monkeypatch.context() as m:
+        computer(m, tmp_path, "host-b")
+        t = lit_collection_text.measured("pdf", "Invented words. " * 200, sha(OWN))
+        lit_collection.open_collection().append(
+            "text", sha256=sha(OWN), text_sha256="f" * 64, pages=t.pages, chars=t.chars, first=t.first, thin=t.thin,
+            scan=t.scan, cut=t.cut, timeout=t.timeout, unreadable=t.unreadable)
+    capsys.readouterr()
+    assert lit("collection", "identify") == 0
+    [said] = [x for x in capsys.readouterr().out.splitlines() if x.startswith("identify: 0 files: ")]
+    assert said.endswith("; 2 not synced here yet; 1 gone from the collection, or not synced back yet")

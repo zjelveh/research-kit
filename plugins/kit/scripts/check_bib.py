@@ -303,12 +303,15 @@ def print_without_copy(project: Path, cited: set[str]) -> None:
     when the library can't be read."""
     try:
         from source_refs import without_copy
-        n = len(without_copy(project, cited))
+        bare, unsure, why = without_copy(project, cited)
     except (KitError, OSError) as e:
         print(f"check_bib: warning: stored copies not checked: {e}", file=sys.stderr)
         return
-    if n:
+    if n := len(bare):
         print(f"no stored copy: {n} cited reference{'' if n == 1 else 's'} (sources.py check lists them)")
+    if n := len(unsure):
+        print(f"stored copies not checked: {n} cited reference{'' if n == 1 else 's'} whose file can't be opened in "
+              f"lit's collection: {why}")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -2,11 +2,13 @@
 without lit.toml, a second computer, invented PDFs and events. Every name, title, DOI and host here is invented."""
 import itertools
 import json
+import os
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
+import lit_collection
 import lit_paths
 import lit_store
 from build_fixture import git, init_repo, write
@@ -32,11 +34,12 @@ def set_collection(value) -> None:
 
 
 def project(root: Path, name: str = "proj-a", declared: str | None = "in") -> Path:
-    """An invented project: a git repository with one commit, and lit.toml at its root unless `declared` is None."""
+    """An invented project: a git repository with one commit, which no project of another name has, and lit.toml at its
+    root unless `declared` is None."""
     p = root / name
     if declared:
         write(p / "lit.toml", f'collection = "{declared}"\n')
-    write(p / "README.md", "An invented project.\n")
+    write(p / "README.md", f"An invented project: {name}.\n")
     return init_repo(p)
 
 
@@ -45,7 +48,6 @@ def roots(p: Path) -> tuple[str, ...]:
 
 
 def host(monkeypatch, name: str) -> None:
-    import lit_collection
     monkeypatch.setattr(lit_collection, "hostname", lambda: name)
 
 
@@ -159,7 +161,6 @@ def put_text(coll, data: bytes, pages: list, **source) -> str:
     proj-a's notes/lit/pdfs/<sha>.pdf). Its SHA-256."""
     import hashlib
 
-    import lit_collection
     import lit_collection_text
     c = lit_collection.Collection(Path(coll))
     sha = hashlib.sha256(data).hexdigest()
@@ -201,3 +202,32 @@ def absolute_strings(obj, *roots) -> list[str]:
     if isinstance(obj, str) and (obj.startswith("/") or any(str(r) in obj for r in roots)):
         return [obj]
     return []
+
+
+# -- the time ----------------------------------------------------------------------------------------------------------
+
+class Clock:
+    """The time that lit reads, which a test moves on: for its lines and events, and for a file that it stores in the
+    collection."""
+
+    def __init__(self, monkeypatch):
+        self.ahead, now, mode = timedelta(0), lit_store._now, lit_collection.read_only
+
+        def stored(path):
+            mode(path)
+            if path.suffix == ".part":
+                set_time(path, lit_store._now())
+        monkeypatch.setattr(lit_store, "_now", lambda: now() + self.ahead)
+        monkeypatch.setattr(lit_collection, "read_only", stored)
+
+    def on(self, **by) -> None:
+        self.ahead += timedelta(**by)
+
+
+def set_time(path: Path, when) -> None:
+    os.utime(path, (when.timestamp(), when.timestamp()))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    return Clock(monkeypatch)

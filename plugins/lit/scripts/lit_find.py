@@ -7,7 +7,8 @@ host. A success is `ok (agent link)`. A paper that already has a file is left al
 selected (in selected.txt, or forwarded by lit screen); at most 10 links a paper are tried, and a URL a past command
 answered for good (a person's `confirm no` included) isn't asked again. A file over 2 MB is refused; a bad line is
 skipped, and what was skipped is reported by line number or count, never by its URL or note (an agent's text is
-data). No API is called."""
+data). No API is called. In a project that uses lit's collection a copy goes there, and while it can't be reached the
+file isn't read: no line is logged, so it can be ingested again."""
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lit_identity  # noqa: E402
 import lit_pdf  # noqa: E402
+import lit_where  # noqa: E402
 from lit_download import Downloader  # noqa: E402
 from lit_ingest import STATUS_OUTCOME, agent_file, agent_lines, parse_line  # noqa: E402
 from lit_paths import LitError  # noqa: E402
@@ -68,6 +70,7 @@ def read_lines(store, path: Path, rel: str, works: dict) -> dict[str, list[str]]
 
 def ingest(store, client, plan: dict, path: Path) -> None:
     lit_pdf.need()
+    lit_where.need(store)
     path, rel = agent_file(store, Path(path))
     if path.stat().st_size > MAX_FILE:
         raise LitError(f"{path.name} is over 2 MB ({path.stat().st_size} bytes), more than an agent writes; "

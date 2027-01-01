@@ -421,3 +421,80 @@ def test_a_merge_s_time_tells_what_was_decided_before_it(run):
         store.add_decision(paper="W0001", stage="abstract", by="person", criteria="abc", decision="include")
         merged, decided = store.retired()["W0002"]["time"], store.decisions()[0]["time"]
     assert all(re.search(r"\.\d{3}\+00:00$", t) for t in (merged, decided)) and merged <= decided
+
+
+# -- times that only go up ---------------------------------------------------------------------------------------------
+
+def decided(store, wid, *, by="person") -> str:
+    store.log_call(service="inbox", purpose="inbox", outcome="ok", paper=wid, by=by)
+    return store.calls()[-1]["time"]
+
+
+def test_the_times_of_a_paper_s_decisions_and_merges_only_go_up(run, monkeypatch):
+    """This computer's clock goes back, or the last line came from one whose clock is ahead."""
+    clock = [datetime(2026, 12, 31, 12, tzinfo=timezone.utc)]
+    monkeypatch.setattr(lit_store, "_now", lambda: clock[0])
+    with Store.open(run, "inbox") as store:
+        assert decided(store, "W0002") == "2026-12-31T12:00:00.000+00:00"
+        clock[0] -= timedelta(hours=1)
+        assert decided(store, "W0002", by="script") == "2026-12-31T12:00:00.001+00:00"
+        assert decided(store, "W0003") == "2026-12-31T11:00:00.000+00:00"                      # about another paper
+        store.retire("W0002", "W0001", "lit link")
+        assert store.retired()["W0002"]["time"] == "2026-12-31T12:00:00.002+00:00"
+        assert decided(store, "W0001") == "2026-12-31T12:00:00.003+00:00"
+        store.retire("W0003", "W0001", "lit link")
+        assert store.retired()["W0003"]["time"] == "2026-12-31T12:00:00.004+00:00"
+        clock[0] += timedelta(hours=2)
+        assert decided(store, "W0003") == "2026-12-31T13:00:00.000+00:00"
+        clock[0] -= timedelta(hours=2)
+        store.log_call(service="unpaywall", purpose="fetch", outcome="ok", paper="W0001")        # no decision
+        assert store.calls()[-1]["time"] == "2026-12-31T11:00:00+00:00"
+
+
+def test_many_merges_read_the_log_once(run, monkeypatch):
+    """The time of the last merge is kept from one to the next, also for the paper that was merged into."""
+    import lit_store
+    now = lit_store._now()
+    with Store.open(run, "test") as store:
+        for n in range(1, 8):
+            store.log_call(service="download", purpose="fetch", outcome="ok", paper=f"W000{n}", by="script")
+        reads = []
+        monkeypatch.setattr(lit_store, "read_jsonl", lambda p, real=lit_store.read_jsonl: reads.append(p) or real(p))
+        monkeypatch.setattr(lit_store, "_now", lambda: now)
+        for n in range(2, 8):
+            store.retire(f"W000{n}", f"W000{n - 1}" if n % 2 else "W0001", "test")
+        assert len([p for p in reads if p.name == "calls.jsonl"]) <= 1
+        times = [row["time"] for row in store.retired().values()]
+        assert store.later("W0007") > max(times)
+        store._kept.clear()
+        assert store.later("W0007") > max(times)
+
+
+def test_records_whose_times_go_back_are_read(run):
+    """A run from before the times only went up: a line in seconds, one without a zone, and a merge before both."""
+    lines = [{"time": "2026-12-31T12:00:00+00:00", "service": "inbox", "purpose": "inbox", "outcome": "ok",
+              "paper": "W0002", "by": "person"},
+             {"time": "2026-12-31T10:00:00", "service": "inbox", "purpose": "inbox", "outcome": "ok",
+              "paper": "W0001", "by": "person"}]
+    (run / "calls.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    (run / "retired.csv").write_text("id,merged_into,time,why\nW0002,W0001,2026-12-31T09:00:00+00:00,lit link\n")
+    store = Store(run)
+    assert store.later("W0001") > "2026-12-31T12:00:00" and store.later("W0009")
+    assert [c["time"] for c in store.calls()] == [x["time"] for x in lines]
+
+
+def test_a_screening_s_decision_after_a_merge_comes_after_it(run, monkeypatch):
+    """The merge has the time of a line from a computer whose clock is ahead: what is decided now was still decided
+    after it (Screening._pool)."""
+    now = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(lit_store, "_now", lambda: now + timedelta(hours=1))
+    decided(Store(run), "W0002")
+    monkeypatch.setattr(lit_store, "_now", lambda: now)
+    with Store.open(run, "screen") as store:
+        store.retire("W0002", "W0001", "lit link")
+        store.add_batch(stage="abstract", purpose="screen", papers=["W0001", "W0003"])
+        store.add_batch(stage="abstract", purpose="screen", papers=["W0003"])
+        store.add_decision(paper="W0001", stage="abstract", by="person", criteria="abc", decision="include")
+        merged, batches = store.retired()["W0002"]["time"], store.batches()
+        assert batches["B0001"]["time"] > merged and store.decisions()[0]["time"] > merged
+        assert batches["B0002"]["time"] == lit_store.iso_ms(now)

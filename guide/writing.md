@@ -37,7 +37,7 @@ A Markdown report (`reports:` in `.claude/research.yml`) goes through the same l
 `/kit:lit` keeps the literature map, verified `.bib` entries, saved searches and a copy of every source. Use it when you search for, add or cite literature. Searches for papers, their screening and their retrieval run in lit's [`/lit:search`, `/lit:screen` and `/lit:retrieve`](../plugins/lit/README.md).
 
 - `/kit:lit` builds each `.bib` entry from a retrieved source, never from memory.
-- It stores that source in the project, in `notes/lit/pdfs/<key>.pdf`, and checks that a PDF has the reference's title in its first pages. A reference with no copy to be had gets a reason that you approve. [What is stored, and where](how-it-works.md#what-is-stored-and-where) has the folders.
+- It stores that source as `notes/lit/pdfs/<key>.pdf`, in the project or, in a project that uses lit's collection, in the collection, and checks that a PDF has the reference's title in its first pages. A reference with no copy to be had gets a reason that you approve. [What is stored, and where](how-it-works.md#what-is-stored-and-where) has the folders.
 - `check_bib.py` flags a cited key the `.bib` lacks, or an entry with no DOI or URL. It also counts the cited references without a stored copy, and `sources.py check` lists them.
 
 ### The reference lookup

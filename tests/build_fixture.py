@@ -1,6 +1,7 @@
 """Builds throwaway research-kit projects for tests (spec §7)."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -21,6 +22,7 @@ lint:
 """
 
 GIT_ID = ["-c", "user.name=kit-test", "-c", "user.email=kit-test@example.invalid"]
+OUT = "KIT_TEST_COLLECTION_OUT"         # set: every repository made here is declared out of lit's collection (conftest)
 
 
 def git(repo: Path, *args: str) -> str:
@@ -47,7 +49,11 @@ def minimal_project(root: Path, config: str = CONFIG) -> Path:
 
 
 def init_repo(path: Path, branch: str = "main") -> Path:
+    """A repository with one commit of the folder. With KIT_TEST_COLLECTION_OUT set, that commit has a lit.toml which
+    declares the project out of lit's collection (collection wiring spec §8.1)."""
     path.mkdir(parents=True, exist_ok=True)
+    if os.environ.get(OUT):
+        write(path / "lit.toml", 'collection = "out"\n')
     git(path, "init", "-q", "-b", branch)
     git(path, "add", "-A")
     git(path, "commit", "-q", "--allow-empty", "-m", "init")

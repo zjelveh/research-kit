@@ -22,9 +22,17 @@
   a person's word (`--as` once settled, `confirm yes`), replacing what isn't a user's; else none, and the file goes to
   identification with the run's paper among its candidates. An id names only the identifiers of the one record it
   matched (a person's word: the record lit_identity's best version matched, else the paper's best index record), so
-  a preprint and its article that the run joined by title stay two papers (review fixes S7, S10). A person's
+  a preprint and its article that the run joined by title stay two papers (review fixes S7, S10). A file that
+  `lit fetch` found in the collection is identified already: it gets a `file` event, which says that this run uses it,
+  and no `auto` id, and a person's yes on it names the version that it is identified as (lit 0.8.0). A person's
   `confirm no` gives a `not-this-paper` withdrawing the file's settlements that name the paper. Bytes no longer in
   the run (and anything in pdfs/rejected/) are never stored.
+- **A file that the collection lost** (its bytes aren't whole here) is put back from the run, also when its event was
+  written before. It gets a new event only when this computer has none about it, so that the file is told as gone when
+  it is deleted later (lit 0.8.0).
+- **A line that says `stays`** is about a file of another project that isn't in the collection (lit_inbox.staying):
+  its bytes and its events never go there (lit 0.8.0). One that says `own` is about a project's own file: its event
+  says so too, and `lit fetch` gives the file to no other project.
 - **No run reached through a link** writes anything (lit 0.7.1), nor a run holding a link among its own files (its
   records, its calls, its decisions, its pdfs/ folder and the files directly in it, whose bytes the full-text
   decisions are checked against; inbox/ aside, which the collection never reads): run_link. After a command, the
@@ -54,9 +62,11 @@ import lit_collection_papers  # noqa: E402
 import lit_collection_text  # noqa: E402
 import lit_merge  # noqa: E402
 import lit_paths  # noqa: E402
+import lit_places  # noqa: E402
 import lit_project  # noqa: E402
 import lit_retrieval  # noqa: E402
 import lit_store  # noqa: E402
+import lit_where  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 
 STAGES = ("abstract", "fulltext")
@@ -77,7 +87,7 @@ def said_of(p: lit_project.Project) -> str:
 def said_of_blocked(p: lit_project.Project, why: str) -> str:
     """Why nothing of a run goes to the collection from a checkout whose declaration is older than the project's
     going out (review fix S2)."""
-    return f"{p.name} is declared in here, but was {why}, so nothing of this run goes to lit's collection from here"
+    return f"{p.name} is declared in here, but {why}, so nothing of this run goes to lit's collection from here"
 
 
 def after_command(store, command: str) -> None:
@@ -106,7 +116,7 @@ def after_command(store, command: str) -> None:
             elif p.declared == "out":
                 with contextlib.suppress(lit_collection.CollectionError):      # the next command marks it
                     db = lit_collection_db.current(lit_collection.open_collection(), wait=False)
-                    lit_collection_db.mark(db.coll, db, p)
+                    lit_where.mark(db.coll, db.index, p)
             return
         link = run_link(store.run)
         if link is not None:
@@ -115,7 +125,7 @@ def after_command(store, command: str) -> None:
             return
         lit_collection_db.need_fts5()
         db = lit_collection_db.current(lit_collection.open_collection(), wait=False)
-        why = lit_collection_db.blocked(db, p)
+        why = lit_where.blocked(p, db.index)
         if why:
             print(f"lit: collection: {said_of_blocked(p, why)}", file=sys.stderr)
             return
@@ -185,6 +195,11 @@ def kept_lines(store) -> list[dict]:
     return out
 
 
+def staying(lines: list[dict]) -> set[str]:
+    """The SHA-256s of the files that stay in the run, from kept_lines(): the last line that filed them says so."""
+    return {sha for sha, c in {c["sha256"]: c for c in lines if c["how"] == "kept"}.items() if c.get("stays")}
+
+
 def index_records(row: dict | None, records: dict) -> list[dict]:
     """A paper's index records, as lit_identity.paper_of chooses them (not known, web or a notice), as events carry
     them: source, record ID and fields."""
@@ -195,16 +210,17 @@ def index_records(row: dict | None, records: dict) -> list[dict]:
             if r["source"] not in lit_merge.NOT_INDEXED and not lit_merge.is_notice(r)]
 
 
-def kept_path(store, w: str, sha: str) -> Path | None:
-    """The bytes a kept line names, in the run: pdfs/<w>.pdf when they are its, else a .prev copy that has them. Never
-    pdfs/rejected/, and never a link (run_link refuses such a run first; this holds if one appears meanwhile)."""
+def kept_path(store, w: str, sha: str, coll=None) -> Path | None:
+    """The bytes a kept line names: in the run, pdfs/<w>.pdf when they are its, else a .prev copy that has them; and
+    last in the collection itself, for a run whose PDFs are only there. Never pdfs/rejected/, and never a link (run_link
+    refuses such a run first; this holds if one appears meanwhile)."""
     pdfs = store.run / "pdfs"
     if pdfs.is_symlink():
         return None
     for path in [pdfs / f"{w}.pdf", *sorted(pdfs.glob("W*.prev*.pdf"))]:
         if not path.is_symlink() and path.is_file() and lit_retrieval.digest(path) == sha:
             return path
-    return None
+    return coll.file_path(sha) if coll is not None else None
 
 
 def text_here(coll, view, sha: str) -> tuple[Path, dict] | None:
@@ -247,10 +263,13 @@ def matched_record(recs: list[dict], text: Path | None) -> dict:
 def kept_files(coll, db, store, p: lit_project.Project, subjects: dict) -> Counter:
     """The run's kept files and a person's word on them (collection spec §3.1), each log line once: a kept file is
     stored with its text and gets its `file` event, then an `id`: `user` for a person's filing that isn't a scan
-    waiting for confirm; `auto` for a script's, only when the automatic test (lit_identify.automatic) holds on page 1
-    with the run's paper as the only candidate; else none, and the file goes to identification. A person's yes gives
-    a `user` id; a no, a `not-this-paper` that withdraws the file's live settlements naming the paper. A `user` id
-    replaces the file's live settlements that aren't a user's. A paper with no index record gives no id."""
+    waiting for confirm; none for a file that lit fetch found in the collection; `auto` for a script's, only when the
+    automatic test (lit_identify.automatic) holds on page 1 with the run's paper as the only candidate; else none, and
+    the file goes to identification. A person's yes gives a `user` id; a no, a `not-this-paper` that withdraws the
+    file's live settlements naming the paper. A `user` id replaces the file's live settlements that aren't a user's. A
+    paper with no index record gives no id. A line whose event exists is read again only for bytes that the collection
+    lacks here, or that this command stored. The bytes of a file that stays in the run, by the last line that filed it,
+    are never taken from the run, and nothing is written of it unless the collection has it from elsewhere."""
     import lit_identify
     done: Counter = Counter()
     lines = kept_lines(store)
@@ -281,23 +300,32 @@ def kept_files(coll, db, store, p: lit_project.Project, subjects: dict) -> Count
     def live(sha: str) -> list[dict]:
         return lit_collection_papers.settle(settlements[sha], withdrawn)
 
-    def user(sha: str, where: dict, recs: list[dict]) -> None:
+    def user(sha: str, where: dict, recs: list[dict], given: bool = False) -> None:
         if not recs:
             return                      # no identifier to give: the file goes to identification (settled point 30)
+        if given:                       # the version that the file is identified as, when the paper has that record
+            named = {i for e in live(sha) for i in lit_collection_papers.settled_identifiers(e)}
+            recs = [r for r in recs if named & set(lit_collection_papers.identifiers(r["fields"]))] or recs
         here = texted.get(sha) or (text_here(coll, db.view, sha) or (None,))[0]
         record = matched_record(recs, here)
         put("id", where, sha256=sha, paper=True, identifiers=lit_collection_papers.identifiers(record["fields"]),
             record=record, by="user", replaces=[e["id"] for e in live(sha) if e.get("by") != "user"])
 
+    index = lit_where.Index(coll, db.events)
+    stay = staying(lines)
     for c in lines:
+        if c.get("stays") or c["how"] != "kept" and c["file_sha256"] in stay and c["file_sha256"] not in db.view.files:
+            continue
         w = store.resolve(c["paper"], retired)
         where = {"project": p.ident, "run": run, "lit_id": w, "line": c["line"]}
         first = {"kept": "file", "yes": "id", "no": "not-this-paper"}[c["how"]]
-        if lit_collection_db.subject({"kind": first, "from": where}) in subjects:
+        known = lit_collection_db.subject({"kind": first, "from": where}) in subjects
+        if known and (c["how"] != "kept" or c["sha256"] in db.view.here.files and c["sha256"] not in store.stored):
             continue
         recs = index_records(works.get(w), records)
+        given = c["service"] == "collection"            # lit fetch found the file in the collection
         if c["how"] == "yes":
-            user(c["file_sha256"], where, recs)
+            user(c["file_sha256"], where, recs, given)
             continue
         if c["how"] == "no":
             paper = {i for r in recs for i in lit_collection_papers.identifiers(r["fields"])}
@@ -306,11 +334,14 @@ def kept_files(coll, db, store, p: lit_project.Project, subjects: dict) -> Count
                                                                 if lit_collection_papers.settled_identifiers(e) & paper])
             continue
         sha = c["sha256"]
-        path = kept_path(store, w, sha)
+        path = coll.file_path(sha) if sha in stay else kept_path(store, w, sha, coll)
         kind = lit_collection_text.kind_of(path) if path else None
         if kind is None:
-            continue                    # its bytes are gone from the run: nothing to store
-        coll.store(path, sha, kind)
+            continue                    # its bytes are in neither: nothing to store
+        whole = coll.store(path, sha, kind) is not None
+        done["back"] += known and whole and sha not in store.stored
+        if known and (not whole or index.own(sha)):
+            continue                    # put back, or another computer's copy is arriving: its event says it already
         t = None
         if sha not in texted:
             texted[sha] = None
@@ -324,7 +355,10 @@ def kept_files(coll, db, store, p: lit_project.Project, subjects: dict) -> Count
         else:
             text = text_here(coll, db.view, sha)
             pages = text[1].get("pages") if text else (db.view.text_event(sha) or {}).get("pages")
-        put("file", where, sha256=sha, bytes=path.stat().st_size, ext=kind, pages=pages)
+        put("file", where, sha256=sha, bytes=path.stat().st_size, ext=kind, pages=pages, whole=whole,
+            **({"own": True} if c.get("own") else {}))
+        if known or given:
+            continue                    # who the paper is was settled when its first event was written, or before
         if c["by"] == "person":
             if c.get("identity") != "scan":             # a scan is settled only at its confirm yes
                 user(sha, where, recs)
@@ -378,6 +412,7 @@ def write_run(coll, db, store, p: lit_project.Project) -> Counter:
     the collection has no event of it (a new collection folder, an index file restored to an older copy). What it
     wrote, by kind."""
     coll.clean_parts()
+    lit_where.whole_now(coll, lit_where.Index(coll, db.events))
     done: Counter = Counter()
     have = db.subjects()
     key = checkout_key(store.run, coll.folder)
@@ -398,7 +433,7 @@ def write_run(coll, db, store, p: lit_project.Project) -> Counter:
         with coll.locked():
             lit_store.atomic(written_path(key), json.dumps({**read_written(key), **now}, sort_keys=True) + "\n")
     done.update(kept_files(coll, db, store, p, have))
-    marked = lit_collection_db.mark(coll, db, p)
+    marked = lit_where.mark(coll, db.index, p)
     if marked:
         done[marked] += 1
     return done
@@ -423,13 +458,12 @@ def run_link(run: Path) -> Path | None:
     return None
 
 
-def is_run(folder: Path) -> bool:
-    return (folder / "plan.md").is_file() and (folder / "records.jsonl").is_file()
-
-
 def written(done: Counter) -> str:
     parts = [f"{n} {noun if n == 1 else noun + 's'}" for kind, noun in WRITTEN if (n := done.get(kind))]
-    return f"{', '.join(parts)} written" if parts else "nothing new"
+    said = [f"{', '.join(parts)} written"] if parts else []
+    if n := done.get("back"):
+        said.append(f"{n} {'file' if n == 1 else 'files'} put back that the collection had lost")
+    return "; ".join(said) or "nothing new"
 
 
 def sync(coll, paths: list[Path], name: str | None) -> int:
@@ -440,7 +474,7 @@ def sync(coll, paths: list[Path], name: str | None) -> int:
         link = lit_project.through_link(path)
         if link is not None:
             raise LitError(f"{lit_project.link_said(path, link)}; {lit_project.USERS_CALL}")
-        if not is_run(path):
+        if not lit_places.is_run(path):
             raise LitError(f"{path}: not a lit run folder (no plan.md and records.jsonl)")
         link = run_link(path)
         if link is not None:
@@ -452,12 +486,12 @@ def sync(coll, paths: list[Path], name: str | None) -> int:
         p = lit_project.project_of(run, name)
         if not p.in_:
             if p.declared == "out":
-                lit_collection_db.mark(coll, db, p)
+                lit_where.mark(coll, db.index, p)
             lit_collection_db.seen(p)
             print(f"sync: {run}: {said_of(p)}")
             code = 2
             continue
-        why = lit_collection_db.blocked(db, p)
+        why = lit_where.blocked(p, db.index)
         if why:
             print(f"sync: {run}: {said_of_blocked(p, why)}")
             code = 2

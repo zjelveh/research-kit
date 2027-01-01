@@ -119,7 +119,8 @@ def strand_lines(plan: dict, calls: list[dict], records: list[dict], queue: list
             out.append(f"- {s['id']} (web): agents: {said['found']} found, {said['nothing']} nothing, "
                        f"{said['not-searched']} not searched ({used} searches), {found} records")
             continue
-        mine = [c for c in calls if c["purpose"] == s["id"]]
+        mine = [c for c in calls if c["purpose"] == s["id"]                # a file for a paper isn't a strand's answer
+                and not (c["service"] == "collection" and c.get("paper"))]
         requests = {c.get("request") for c in mine}
         last = mine[-1]["outcome"] if mine else None
         if s["id"] in queued:
@@ -154,21 +155,30 @@ def call_lines(calls: list[dict]) -> list[str]:
 
 
 def identical_files(store, works: dict) -> list[tuple[str, str]]:
-    """The pairs of papers whose PDFs are the same file, `lit link --distinct`'s left out. Only files of one size are
-    read, so this costs little on every command."""
-    from lit_retrieval import sha256
-    sizes: dict[int, list[str]] = {}
-    for w, row in works.items():
-        pdf = store.run / "pdfs" / f"{w}.pdf"
-        if has_file(row["retrieval"]) and pdf.is_file():
-            sizes.setdefault(pdf.stat().st_size, []).append(w)
+    """The pairs of papers whose PDFs are the same file, `lit link --distinct`'s left out: told by the SHA-256 on each
+    paper's line in calls.jsonl, so this costs little on every command. A PDF is read only where a paper has no
+    line."""
+    from lit_retrieval import digest
+    from lit_runfiles import line_of, sha_on
     same: dict[str, list[str]] = {}
-    for ws in (ws for ws in sizes.values() if len(ws) > 1):
-        for w in ws:
-            same.setdefault(sha256(store.run / "pdfs" / f"{w}.pdf"), []).append(w)
+    for w, row in works.items():
+        if has_file(row["retrieval"]):
+            sha, pdf = sha_on(line_of(store, w)), store.run / "pdfs" / f"{w}.pdf"
+            if sha or pdf.is_file():
+                same.setdefault(sha or digest(pdf), []).append(w)
     distinct = store.distinct() if any(len(ws) > 1 for ws in same.values()) else set()
     return sorted((p for ws in same.values() for p in combinations(sorted(ws, key=num), 2)
                    if frozenset(p) not in distinct), key=lambda p: (num(p[0]), num(p[1])))
+
+
+def look_at(store, wid: str, retrieval: str) -> str:
+    """What a person has to look at before `lit confirm`: the paper's file by its name in the run, or, where the
+    project's PDFs can be in lit's collection, the command that says where it is."""
+    import lit_where
+    scan = retrieval == "scan"
+    if lit_where.of(store).uses:
+        return f"{'look at its page image' if scan else 'check its PDF'} (`lit path <run> {wid}`)"
+    return f"look at pdfs/{wid}-p1.png" if scan else f"check pdfs/{wid}.pdf"
 
 
 def to_check(store, works: dict) -> list[str]:
@@ -181,9 +191,8 @@ def to_check(store, works: dict) -> list[str]:
                                for w, r in works.items() for v in r["possible_versions"].split() if num(w) < num(v)]),
         ("Links refused by --distinct", [f"- {b['record']} ({b['why']}) would link {' and '.join(b['papers'])}"
                                          for b in lit_merge.group(store).blocked]),
-        ("PDFs to confirm", [f"- {w}: {r['retrieval']}: "
-                             + (f"look at pdfs/{w}-p1.png" if r["retrieval"] == "scan" else f"check pdfs/{w}.pdf")
-                             + f", then `lit confirm <run> {w} yes` or `no`"
+        ("PDFs to confirm", [f"- {w}: {r['retrieval']}: {look_at(store, w, r['retrieval'])}, "
+                             f"then `lit confirm <run> {w} yes` or `no`"
                              for w, r in works.items() if r["retrieval"] in ("check", "scan")]),
         ("Identical files", [f"- {a} and {b} have the same file: one paper (`lit link <run> {a} {b}`), or two, with a "
                              "file that is wrong for one of them or holds both "

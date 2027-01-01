@@ -767,6 +767,16 @@ def test_yes_is_still_only_for_a_file_that_waits(run, capsys):
     assert "W0001 has no file waiting for a person (retrieval: ok (library))" in capsys.readouterr().err
 
 
+def test_a_reason_is_given_only_when_there_is_one(run, capsys):
+    put(run, "good.pdf", GOOD)
+    assert lit_cli.main(["inbox", str(run), "--apply"]) == 0
+    assert lit_cli.main(["confirm", str(run), "W0001", "yes"]) == 2
+    assert "(retrieval: ok (library))\n" in capsys.readouterr().err
+    (run / "pdfs" / "W0001.pdf").unlink()
+    assert lit_cli.main(["confirm", str(run), "W0001", "yes"]) == 2
+    assert "(retrieval: ok (library)): pdfs/W0001.pdf isn't on this computer\n" in capsys.readouterr().err
+
+
 def test_the_inbox_files_bytes_a_person_refused_only_when_the_user_names_the_paper(run, capsys):
     refuse_good(run)
     capsys.readouterr()

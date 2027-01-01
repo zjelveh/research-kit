@@ -6,8 +6,9 @@ Standard library only; Python 3.11+.
 - **add** stores each PDF and Word file of the projects declared in, with its `file` event and its text (§3.2), and
   counts per project. It refuses a folder whose files belong to more than one project: each project's folder goes on
   its own, with its own skip list. It never moves, changes or deletes an original, and never writes a project's
-  lit.toml: for a project not declared it prints the line to add. Files of projects not in, lit run folders (for `sync`), the skip list's files and kinds lit
-  doesn't keep are left out and listed. A project declared out that the collection still shows gets its
+  lit.toml: for a project not declared it prints the line to add. Files of projects not in, those that a run near them
+  or the kit got from a project not in (lit_places.marked), lit run folders (for `sync`), the skip list's files and
+  kinds lit doesn't keep are left out and listed. A project declared out that the collection still shows gets its
   `project-out`; one declared in again, its `project-in`.
 - **sync** writes what a lit run holds that the collection lacks, reading the run without opening it (§3.1); a run
   whose project isn't in is refused.
@@ -24,17 +25,24 @@ Standard library only; Python 3.11+.
 - **review** writes this computer's list for the user; **apply** records the answers filled in there (§3.3 step 4).
   **link** and **exclude** are the user's word on two identifiers, and on a paper or a file out of every search.
 - **status** counts the files and papers, how each file was identified, what waits for an agent, a search of an
-  agent's reading or the user (and the files identify hasn't looked at yet), the open batches with their age, the texts' troubles, exclusions,
-  projects in, out, seen without a declaration and hidden by another project's project-out, the papers known only by
-  a run, the records that cross a distinct pair, each computer's last event, unreadable lines, names lit didn't write
-  and queued calls (§3.3). It writes nothing.
+  agent's reading or the user (and the files identify hasn't looked at yet), the open batches with their age, the
+  texts' troubles, exclusions, projects in, out, seen without a declaration and hidden by another project's
+  project-out, the papers known only by a run, the records that cross a distinct pair, each computer's last event,
+  unreadable lines, names lit didn't write and queued calls (§3.3). It lists the files that are gone from the
+  collection, those not synced here for over 7 days, and those that no event names. It writes nothing.
 
 - **find**, **text** and **show** search the collection's records and the papers' text, from any folder (§4). They
   print no absolute path but a file's in the collection, and write nothing to the collection or to any project.
 
-Every action but `project` opens the collection (its folder must be there: lit never makes it) and checks that sqlite3
-has FTS5; every action but `project`, `find`, `text` and `show` removes this computer's `.part` files over a day
-old."""
+- **path** and **put** answer the kit's questions about a project's library, and **extract** makes missing texts
+  (lit_collection_put; collection wiring spec §3.7).
+- **collect** checks a run's PDFs against the collection, adds what is missing, and with `--delete --yes` deletes the
+  old copies; **restore** copies them back (lit_collection_move; collection wiring spec §5).
+
+Every action but `project`, `path` and `put` opens the collection (its folder must be there: lit never makes it) and
+all of those but `restore` check that sqlite3 has FTS5; every action but `project`, `path`, `restore`, `find`, `text`
+and `show` removes this computer's `.part` files over a day old, and makes files that can still be written over
+read-only."""
 from __future__ import annotations
 
 import argparse
@@ -49,13 +57,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lit_collection  # noqa: E402
 import lit_collection_db  # noqa: E402
 import lit_collection_find  # noqa: E402
+import lit_collection_move  # noqa: E402
 import lit_collection_papers  # noqa: E402
+import lit_collection_put  # noqa: E402
 import lit_collection_runs  # noqa: E402
 import lit_collection_text  # noqa: E402
 import lit_identify  # noqa: E402
+import lit_places  # noqa: E402
 import lit_project  # noqa: E402
 import lit_versions  # noqa: E402
 import lit_retrieval  # noqa: E402
+import lit_where  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 
 STORABLE = (".pdf", ".docx", ".doc")
@@ -105,6 +117,30 @@ def main(args: list[str]) -> int:
     out_ = actions.add_parser("exclude", help="take a paper or a file out of every search")
     out_.add_argument("what", metavar="identifier|sha256")
     out_.add_argument("--why", required=True, metavar="TEXT")
+    path_ = actions.add_parser("path", help="where files are, by SHA-256, and whether a project uses the collection")
+    path_.add_argument("sha256s", nargs="*", metavar="sha256")
+    path_.add_argument("--stdin", action="store_true", help="read SHA-256s from standard input too, one per line")
+    put_ = actions.add_parser("put", help="store files of a project's library, each under its name there")
+    put_.add_argument("--stdin", action="store_true", required=True,
+                      help="read one JSON object per line: sha256, name (relative to the project's folder) and, unless "
+                           "the file is in the collection already, path; `named`: true when a person named this one "
+                           "file, so that a link to it is followed")
+    for sub in (path_, put_):
+        sub.add_argument("--project-dir", type=Path, required=True, metavar="DIR")
+    extract_ = actions.add_parser("extract", help="make the text of stored files that have none")
+    extract_.add_argument("sha256s", nargs="+", metavar="sha256")
+    collect_ = actions.add_parser("collect", help="add what a run's pdfs/ has and the collection lacks, and say what "
+                                                  "isn't there; the run is left as it is")
+    collect_.add_argument("paths", nargs="+", type=Path, metavar="run")
+    collect_.add_argument("--delete", action="store_true",
+                          help="count the PDFs in pdfs/ that can be deleted, and say what stays and why")
+    collect_.add_argument("--yes", action="store_true", help="with --delete: delete them")
+    restore_ = actions.add_parser("restore", help="copy a run's PDFs back out of the collection, never over a file")
+    restore_.add_argument("paths", nargs="*", type=Path, metavar="run")
+    restore_.add_argument("--stdin", action="store_true",
+                          help="instead of runs, read one JSON object per line: name (relative to the project's "
+                               "folder) and sha256")
+    restore_.add_argument("--project-dir", type=Path, metavar="DIR")
     actions.add_parser("status", help="files, papers, identification, what waits, and each computer's last event")
     find_ = actions.add_parser("find", help="search the papers' titles, authors, venues and abstracts")
     find_.add_argument("words", nargs="+")
@@ -118,15 +154,27 @@ def main(args: list[str]) -> int:
     show_.add_argument("identifier", metavar="identifier|sha256")
     for sub in (find_, text_):
         sub.add_argument("--limit", type=positive, default=lit_collection_find.LIMIT, metavar="N")
-    for sub in (find_, text_, show_):
+    for sub in (find_, text_, show_, path_, put_, restore_):
         sub.add_argument("--json", action="store_true")
     a = ap.parse_args(args)
     if a.action == "ingest" and a.again and a.files:
         raise LitError("ingest --again takes no file: it judges again the refused answers this computer holds")
     if a.action == "ingest" and not a.again and not a.files:
         raise LitError("ingest: name the answers file of a batch, or give --again")
+    if a.action == "collect" and a.yes and not a.delete:
+        raise LitError("collect: --yes goes with --delete")
+    if a.action == "restore":
+        if bool(a.paths) == a.stdin or a.stdin != (a.project_dir is not None) or a.json and not a.stdin:
+            raise LitError("restore: name run folders, or give --stdin with --project-dir (and --json)")
+        coll = lit_collection.open_collection()
+        return lit_collection_move.restore_named(coll, a.project_dir, a.json) if a.stdin else \
+            lit_collection_move.restore(coll, a.paths)
     if a.action in ("find", "text", "show"):
         return lit_collection_find.run(a.action, a)
+    if a.action == "path":
+        return lit_collection_put.path(a.sha256s, a.stdin, a.project_dir, a.json)
+    if a.action == "put":
+        return lit_collection_put.put(a.project_dir, a.json)
     name = project_name(getattr(a, "project", None))
     if a.action == "project":
         return project(a.paths, name)
@@ -135,6 +183,8 @@ def main(args: list[str]) -> int:
     lit_collection_db.need_fts5()
     if a.action == "sync":
         return lit_collection_runs.sync(coll, a.paths, name)
+    if a.action == "collect":
+        return lit_collection_move.collect(coll, a.paths, a.delete, a.yes)
     if a.action in ("identify", "resume", "apply"):
         with lit_identify.open_calls() as (_, client):
             db = lit_collection_db.current(coll)        # the database's lock let go before any call (review fix S4)
@@ -151,6 +201,8 @@ def main(args: list[str]) -> int:
             if a.action == "review":
                 return lit_identify.review(coll, db)
             return lit_identify.claim(coll, db, a.sha256, a.frm)
+    if a.action == "extract":
+        return lit_collection_put.extract(coll, a.sha256s)
     if a.action == "link":
         return link(coll, a.a, a.b, a.distinct)
     if a.action == "exclude":
@@ -223,6 +275,36 @@ def counts_line(label: str, counts: list[int], text: str) -> str:
     return f"{label}: {text}" if any(counts) else f"{label}: none"
 
 
+LATE = 7                                        # days until a file that is arriving is listed
+
+
+def odd_files(coll, index: lit_where.Index, files: dict, missing: dict) -> list[str]:
+    """The files that someone has to look at (collection wiring spec §2, §3.7), a line for each kind that there is: gone
+    ones, those arriving for over LATE days, and files in files/ that no event names."""
+    import lit_store
+
+    def few(names: list[str]) -> str:
+        return "; ".join(names[:RUNS_SHOWN]) + (f"; and {len(names) - RUNS_SHOWN} more" if len(names) > RUNS_SHOWN
+                                                else "")
+
+    def source(sha: str) -> str:
+        where = next((w for w in files[sha].sources if isinstance(w.get("project"), dict)), None)
+        if where is None:
+            return sha
+        place = where.get("path") or f"{where.get('run')}, {where.get('lit_id')}"
+        return f"{sha} ({where['project']['name']}, {place})"
+    old = lit_store._now() - lit_store.timedelta(days=LATE)
+    first = {sha: index.files[sha][0]["time"] for sha in missing}
+    late = [sha for sha, why in missing.items() if why == lit_where.ARRIVING and lit_store.moment(first[sha]) < old]
+    unnamed = sorted(p.name for p in coll.files.iterdir() if (m := lit_collection.FILE_RE.fullmatch(p.name))
+                     and m.group(1) not in index.files)
+    kinds = (("gone from the collection, or not synced back yet",
+              [source(sha) for sha, why in missing.items() if why == lit_where.GONE]),
+             (f"not synced here for over {LATE} days", [f"{sha} (stored {first[sha][:10]})" for sha in late]),
+             ("files that no event names (a command stopped before it wrote one: run it again)", unnamed))
+    return [f"{label}: {counted(len(names), 'file')}: {few(names)}" for label, names in kinds if names]
+
+
 def status(coll, db) -> int:
     """`lit collection status` (§3.3): one line each for the files, papers, identification, what waits, the texts'
     troubles, exclusions, projects, the papers known only by a run, the computers, unreadable lines, names lit didn't
@@ -233,8 +315,13 @@ def status(coll, db) -> int:
     files, papers = view.files, view.papers
     out = [f"collection: {coll.folder}"]
     here = sum(f.here for f in files.values())
-    out.append(f"files: {len(files)}" + (f" ({here} synced here, {len(files) - here} not synced here yet)"
-                                         if files else ""))
+    index = lit_where.Index(coll, db.events)
+    missing = {sha: index.missing(sha) for sha, f in files.items() if not f.here}
+    lost = [sha for sha, why in missing.items() if why == lit_where.GONE]
+    out.append(f"files: {len(files)}" + (f" ({here} synced here, {len(missing) - len(lost)} not synced here yet"
+                                         + (f", {len(lost)} gone from the collection, or not synced back yet" if lost
+                                            else "") + ")" if files else ""))
+    out += odd_files(coll, index, files, missing)
     shown = view.counted()                              # files not a paper, or excluded unidentified, aside (I-M5)
     by_file = sum(p.key.startswith("file:") for p in shown)
     by_run = sum(p.key.startswith("run:") for p in shown)
@@ -364,11 +451,6 @@ def project(paths: list[Path], name: str | None) -> int:
 
 # -- add -------------------------------------------------------------------------------------------------------------
 
-def is_run(folder: Path) -> bool:
-    """A lit run folder: `sync` stores its kept files, knowing each one's paper (plan settled point 26)."""
-    return (folder / "plan.md").is_file() and (folder / "records.jsonl").is_file()
-
-
 def in_sources(rel: str) -> bool:
     """Whether a path is in a kit project's notes/lit/sources/ (drafts, coauthors' papers: no title search)."""
     parts = PurePosixPath(rel).parts
@@ -392,10 +474,11 @@ def read_skip_list(path: Path) -> tuple[set, set]:
 
 def walk(top: Path, collection: Path, runs: list[Path], links: list[Path] | None = None):
     """The files under a path, in order: hidden folders, the collection's own folder and lit run folders pruned (run
-    folders listed in `runs`). A file given inside a run folder is left for sync too. A linked file or folder is
+    folders listed in `runs`: `sync` stores their kept files, knowing each one's paper; plan settled point 26). A file
+    given inside a run folder is left for sync too. A linked file or folder is
     never followed, a broken one included, and is listed in `links` (lit 0.7.1)."""
     if not top.is_dir():
-        run = next((d for d in top.parents if is_run(d)), None)
+        run = next((d for d in top.parents if lit_places.is_run(d)), None)
         if run is not None:
             runs.append(run)
         else:
@@ -403,7 +486,7 @@ def walk(top: Path, collection: Path, runs: list[Path], links: list[Path] | None
         return
     for folder, dirs, names in os.walk(top):
         here = Path(folder)
-        if is_run(here):
+        if lit_places.is_run(here):
             runs.append(here)
             dirs[:] = []
             continue
@@ -450,11 +533,13 @@ class Added:
         self.texts: Counter = Counter()         # -> texts read
         self.met: set = set()                   # the projects whose files add stored or met in the collection
         self.listed = 0
+        self.stay: list[Path] = []              # files that came from a project not in, by the line of a run near them
         self.out: Counter = Counter()           # a project not in -> its files
         self.runs: list[Path] = []
         self.links: list[Path] = []             # linked files and folders, never followed (lit 0.7.1)
         self.not_kept: Counter = Counter()      # an extension -> files
         self.unsynced: list[str] = []
+        self.gone: list[str] = []               # as unsynced, but this computer had them whole before
         self.docs: set = set()
         self.scans: set = set()
 
@@ -478,9 +563,16 @@ class Added:
                        + ", ".join(f"{n} {ext}" for ext, n in sorted(self.not_kept.items())))
         if self.listed:
             out.append(f"add: left out by --skip-list: {self.listed}")
+        if self.stay:
+            out.append("add: left out, since a run's log or the kit's record says that they came from a project that "
+                       "isn't in the collection:")
+            out += [f"  {path}" for path in self.stay]
         if self.unsynced:
             out.append(f"add: still arriving from another computer (not synced here yet), left alone, their file "
                        f"events written: {', '.join(self.unsynced)}")
+        if self.gone:
+            out.append(f"add: {lit_where.AWAY[lit_where.GONE]}: a copy with other bytes has the name, and is left "
+                       f"alone: {', '.join(self.gone)}")
         last = []
         if self.docs:
             last.append(f"{counted(len(self.docs), '.doc file')} stored without "
@@ -529,7 +621,8 @@ def one_project(top: Path, collection: str, projects: lit_project.Projects, name
 
 
 def add(coll, paths: list[Path], name: str | None, skip_list: Path | None) -> int:
-    """`lit collection add` (§3.2). A path that is, or goes through, a link is refused (lit 0.7.1)."""
+    """`lit collection add` (§3.2). A path that is, or goes through, a link is refused (lit 0.7.1). A file that a run
+    near it calls a project's own (lit_places.marked) gets an event that says so, also after one that doesn't."""
     for path in paths:
         link = lit_project.through_link(path)
         if link is not None:
@@ -546,8 +639,13 @@ def add(coll, paths: list[Path], name: str | None, skip_list: Path | None) -> in
             one_project(top, collection, projects, name)
     db = lit_collection_db.current(coll)            # the database's lock let go before files are read (review fix S4)
     view = db.view
-    have = {(e["sha256"], json.dumps(e.get("from"), sort_keys=True)) for e in view.events if e["kind"] == "file"}
+    index = lit_where.Index(coll, view.events)
+    lit_where.whole_now(coll, index)
+    have = {(e["sha256"], json.dumps(e.get("from"), sort_keys=True), e.get("own", False)) for e in view.events
+            if e["kind"] == "file"}
     met, texted = set(), set()
+    nearby: dict[Path, tuple] = {}              # a folder -> the logs near it
+    marked: dict[tuple, tuple[set, set]] = {}   # these logs -> the files that they mark: stays, own
     blocked: dict[tuple, str | None] = {}       # a checkout -> why it writes nothing of its project (S2)
     for top in paths:
         for path in walk(top, collection, did.runs, did.links):
@@ -556,10 +654,10 @@ def add(coll, paths: list[Path], name: str | None, skip_list: Path | None) -> in
                 continue
             p = project_for(projects, path, name)
             if (p.name, p.roots, p.root) not in blocked:
-                blocked[(p.name, p.roots, p.root)] = lit_collection_db.blocked(db, p)
+                blocked[(p.name, p.roots, p.root)] = lit_where.blocked(p, db.index)
             if p.name is not None and (p.name, p.roots) not in met:
                 met.add((p.name, p.roots))
-                lit_collection_db.mark(coll, db, p)
+                lit_where.mark(coll, db.index, p)
                 lit_collection_db.seen(p)
             why = blocked[(p.name, p.roots, p.root)]
             if not p.in_ or why:
@@ -576,13 +674,24 @@ def add(coll, paths: list[Path], name: str | None, skip_list: Path | None) -> in
             if sha in skip_shas:
                 did.listed += 1
                 continue
+            folder = path.resolve().parent
+            if folder not in nearby:
+                nearby[folder] = tuple(lit_places.logs_near(folder))
+            near = nearby[folder]
+            if near not in marked:
+                marked[near] = lit_places.marks(near, "stays"), lit_places.marks(near, "own")
+            stays, owned = marked[near]
+            if sha in stays:
+                did.stay.append(path)
+                continue
             was = sha in view.here.files
             did.met.add(p.name)
-            if was or coll.store(path, sha, kind):
+            whole = was or coll.store(path, sha, kind) is not None
+            if whole:
                 did.stored[p.name] += 1
                 did.already[p.name] += was
             else:                       # a copy still arriving from another computer: left alone, events written
-                did.unsynced.append(f"files/{sha}.{kind}")
+                (did.gone if index.missing(sha) == lit_where.GONE else did.unsynced).append(f"files/{sha}.{kind}")
             text = None
             if sha not in texted:
                 texted.add(sha)
@@ -596,10 +705,11 @@ def add(coll, paths: list[Path], name: str | None, skip_list: Path | None) -> in
                 did.scans.add(sha)
             rel = (PurePosixPath(p.rel(path.parent)) / path.name).as_posix()
             where = {"project": p.ident, "path": rel, "sources": in_sources(rel)}
-            if (sha, json.dumps(where, sort_keys=True)) not in have:
-                coll.append("file", sha256=sha, bytes=path.stat().st_size, ext=kind, pages=pages,
-                            **{"from": where})
-                have.add((sha, json.dumps(where, sort_keys=True)))
+            own, said = sha in owned, (sha, json.dumps(where, sort_keys=True))
+            if (*said, own) not in have and (*said, True) not in have:
+                coll.append("file", sha256=sha, bytes=path.stat().st_size, ext=kind, pages=pages, whole=whole,
+                            **({"own": True} if own else {}), **{"from": where})
+                have.add((*said, own))
     for line in did.lines():
         print(line)
     return 0

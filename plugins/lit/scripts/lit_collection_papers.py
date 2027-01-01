@@ -299,6 +299,14 @@ def matches(out: dict, project: dict) -> bool:
     return bool(ra & rb) if ra and rb else out.get("name") == project.get("name")
 
 
+def hiding(marks: list[dict], project: dict) -> list[dict]:
+    """The `project-out` events that hide a project, among all `project-out` and `project-in` events by time: each one
+    that matches it (matches()) and that no later `project-in` of the same project as the `project-out`'s
+    (same_project) undoes."""
+    return [e for n, e in enumerate(marks) if e["kind"] == "project-out" and matches(e["project"], project) and not any(
+        later["kind"] == "project-in" and same_project(later["project"], e["project"]) for later in marks[n + 1:])]
+
+
 class View:
     """The events as papers, files and sightings. `here` says which files and texts are whole on this computer."""
 
@@ -331,17 +339,10 @@ class View:
 
     # -- projects that went out ------------------------------------------------------------------------------------
     def hidden_by(self, project: dict) -> list[dict]:
-        """The `project-out` events that hide a project: each one that matches it (matches()) and that no later
-        `project-in` of the same project as the `project-out`'s (same_project) undoes."""
+        """The `project-out` events that hide a project (hiding)."""
         key = _project_key(project)
         if key not in self._hiding:
-            out = []
-            for n, e in enumerate(self._project_events):
-                if e["kind"] == "project-out" and matches(e["project"], project) and not any(
-                        later["kind"] == "project-in" and same_project(later["project"], e["project"])
-                        for later in self._project_events[n + 1:]):
-                    out.append(e)
-            self._hiding[key] = out
+            self._hiding[key] = hiding(self._project_events, project)
         return self._hiding[key]
 
     def hidden(self, project: dict) -> bool:
@@ -414,13 +415,12 @@ class View:
         for e in self._kinds["file"]:
             self._file_events[e["sha256"]].append(e)
         self._sources: dict[str, list[dict]] = {}
-        for sha, files in self._file_events.items():
+        for sha in self._file_events:
             shown = []
-            for e in files:
+            for e in self.file_events(sha):
                 where = e.get("from") or {}
-                if isinstance(where.get("project"), dict) and self.hidden(where["project"]):
-                    continue
-                if where not in shown:
+                out = isinstance(where.get("project"), dict) and self.hidden(where["project"])
+                if where not in shown and not out:
                     shown.append(where)
             if shown:
                 self._sources[sha] = shown
@@ -435,7 +435,7 @@ class View:
         for e in self._kinds["paper"]:
             if not self.hidden(e["project"]):
                 latest[(*self._pkey(e["project"]), e["run"], e["lit_id"])] = e
-        absorbers: dict[tuple, set] = defaultdict(set)              # (project, run, lit ID) -> who absorbed it
+        self._absorbers = absorbers = defaultdict(set)              # (project, run, lit ID) -> who absorbed it
         for (name, roots, run, w), e in latest.items():
             for gone in e.get("absorbed") or []:
                 if gone != w:
@@ -934,6 +934,29 @@ class View:
         key = self._by_record.get(tuple(node))
         return self.papers.get(key) if key else None
 
+    def holding(self, names: list[str]) -> list[Paper]:
+        """The papers that have one of these identifiers, each once, in the order of the identifiers. A record's
+        identifiers (identifiers()) are taken as they are: one that is no identifier finds no paper."""
+        keys = dict.fromkeys(self._by_identifier[i] for i in names if i in self._by_identifier)
+        return [self.papers[k] for k in keys]
+
+    def refused(self, sha: str) -> set[str]:
+        """The identifiers of the papers that a person said this file is not, in any run (_refused)."""
+        return set(self._refusals.get(sha, ()))
+
+    def file_events(self, sha: str) -> list[dict]:
+        """A file's `file` events by time, then ID, those of projects that went out too. FileView.sources has the places
+        of the other projects only."""
+        return self._file_events.get(sha, [])
+
+    def merged(self, where: dict) -> tuple[tuple, set]:
+        """(the paper of a run that an event's `from` names, as (project, run, lit ID); the lit IDs of the run's papers
+        that it merged into and that didn't merge themselves)."""
+        project = _project_key(where["project"])
+        of_run = (*self._pgroup.get(project, project), where["run"])
+        into = {w for w in self._absorbers.get((*of_run, where["lit_id"]), ()) if (*of_run, w) not in self._absorbers}
+        return (*of_run, where["lit_id"]), into
+
     def text_events(self, sha: str) -> list[dict]:
         """A file's text events, from every computer, by time, then ID."""
         return list(self._texts_of.get(sha, ()))
@@ -952,12 +975,6 @@ class View:
         """Whether a file has text events and every one is a timeout (for status)."""
         texts = self._texts_of.get(sha, ())
         return bool(texts) and all(e.get("timeout") for e in texts)
-
-    def names(self, project: dict) -> bool:
-        """Whether a file source or a sighting in the view is of this same project (same_project)."""
-        return any(same_project(s.project, project) for s in self.sightings) or any(
-            isinstance(w.get("project"), dict) and same_project(w["project"], project)
-            for f in self.files.values() for w in f.sources)
 
     def owner(self, sha: str) -> str | None:
         """The computer that identifies a file; None for a file the view doesn't have."""

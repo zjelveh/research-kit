@@ -16,8 +16,18 @@ are filed only with --as; an unreadable file is reported and left. A file that a
 (`confirm no`) is filed for it again only with --as, which undoes a mistaken no. The inbox is never modified: files are read and
 copied, and lit never logs the names of files it didn't file. No network.
 
+In a project that uses lit's collection a file is filed there and not in pdfs/ (lit_retrieval.placed), and
+--apply stops first while the collection can't be reached. A file filed before is stored again when it is the paper's
+file and can't be opened here now: only its bytes, so the paper's line and retrieval stay.
+
+Whose a file is goes on its line, in every project, since a project can join the collection later (lit_places): `stays`
+when its real path is in another project that isn't in the collection. Such a file is filed in pdfs/, and lit never puts
+it in the collection (staying). `own` when it is a project's own file, such as a draft: `lit fetch` gives it to no other
+project (owned). A copy of a file that a line marks is marked too.
+
 `lit confirm <run> W yes|no` settles a `check` or a `scan`: yes makes it `ok`, by a person; no sets the file aside in
-pdfs/rejected/ (`wrong-paper`, by a person), and the paper is missing again. No also takes out an `ok` file, when
+pdfs/rejected/ (`wrong-paper`, by a person), and the paper is missing again. A file that is only in the collection is
+copied there: the collection keeps its own, which may be another paper's. No also takes out an `ok` file, when
 reading it showed that it is another document (screening spec §5). To undo a mistaken no, the folder is pdfs/rejected/
 and --as names the file."""
 from __future__ import annotations
@@ -26,19 +36,22 @@ import hashlib
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lit_identity  # noqa: E402
 import lit_pdf  # noqa: E402
+import lit_places  # noqa: E402
+import lit_runfiles  # noqa: E402
+import lit_where  # noqa: E402
 from lit_download import MAX_BYTES  # noqa: E402
 from lit_paths import LitError  # noqa: E402
-from lit_retrieval import (arrived, decisions, examine, file_lines, keep, ok_value, recover,  # noqa: E402
-                           refused, sha256, take_out, value_of)
-from lit_store import PAPER_RE, has_file, iso_ms, num  # noqa: E402
+from lit_retrieval import (collected, decisions, examine, file_lines, finished, keep, make_text,  # noqa: E402
+                           move_in, ok_value, placed, recover, refused, sha256, take_out, value_of)
+from lit_store import PAPER_RE, has_file, num  # noqa: E402
 
 AUTHOR_RANK = {True: 2, None: 1, False: 0}
+STAYS = "it came from another project, which isn't in lit's collection or which lit can't tell"    # no name: git has it
 
 
 def resolve(store, wid: str, works: dict, where: str) -> str:
@@ -71,16 +84,67 @@ def named(store, pairs: list[str], folder: Path, works: dict) -> dict[str, str]:
 def filed_before(store) -> dict[str, str]:
     """Every digest ever filed in this run -> its paper: the sha256 of each kept download and filing in calls.jsonl
     (but a paper's last one whose file never came in, its command stopped between the line and the move), and each
-    .prev copy in pdfs/."""
+    .prev copy in pdfs/. The line's own file is looked up, in the run and in lit's collection, not the paper's current
+    one."""
     retired, calls, pdfs = store.retired(), store.calls(), store.run / "pdfs"
     never = {id(c) for w, c in decisions(store, calls).items()
-             if c.get("sha256") and c["outcome"] == "ok" and not arrived(pdfs / f"{w}.pdf", c)}
+             if c.get("sha256") and c["outcome"] == "ok" and not lit_runfiles.has_been(store, w, c["sha256"])}
     out = {c["sha256"]: store.resolve(c["paper"], retired) for c in calls
            if c.get("sha256") and c.get("paper") and c["outcome"] == "ok" and (c.get("identity") or c.get("by"))
            and id(c) not in never}
     for p in pdfs.glob("W*.prev*.pdf"):
         out.setdefault(sha256(p), p.name.split(".", 1)[0])
     return out
+
+
+def staying(store, f: Path, digest: str) -> str:
+    """Why a file of the inbox stays in the run and never goes into lit's collection, "" when it may go there: its real
+    path is in another project that isn't in the collection (lit_places.other_project), or a line of a run near this one
+    or near the file says that these bytes came from one. It is so whatever the run's own project says of the
+    collection, and when none is set."""
+    folder, run = f.resolve().parent, store.run.resolve()
+    if (folder, "whose") not in store.looked:                       # once a command
+        store.looked[folder, "whose"] = lit_places.other_project(folder, lit_places.home(run))
+    return store.looked[folder, "whose"] or (
+        "it was filed before from another project that isn't in lit's collection"
+        if digest in _marked(store, folder, "stays") else "")
+
+
+def owned(store, f: Path, digest: str) -> bool:
+    """Whether a file of the inbox is a project's own, by its place or by a line about these bytes."""
+    real = f.resolve()
+    return lit_places.own_place(real, lit_places.home(store.run.resolve())) \
+        or digest in _marked(store, real.parent, "own")
+
+
+def _marked(store, folder: Path, mark: str) -> set[str]:
+    if (folder, mark) not in store.looked:                          # once a command
+        store.looked[folder, mark] = lit_places.marked([store.run.resolve(), folder], mark)
+    return store.looked[folder, mark]
+
+
+def missing(store, digest: str) -> lit_runfiles.PaperFile | None:
+    """The file of a paper, when it is this one and can't be opened here, in a project that uses lit's collection."""
+    if lit_where.of(store).state != lit_where.IN:
+        return None
+    named = store.cached("named", lambda: [(lit_runfiles.sha_on(lit_runfiles.line_of(store, w)), w)
+                                           for w in store.works()])
+    found = (lit_runfiles.paper_file(store, wid) for sha, wid in named if sha == digest)
+    return next((f for f in found if f.sha == digest and f.where in lit_runfiles.MISSING), None)
+
+
+def store_again(store, wid: str, digest: str, tmp: Path, stays: bool) -> None:
+    """The bytes of a file that a line names already, from the inbox: into the collection, or into the run when they
+    stay there or the collection has their name with other bytes. No line is written, and the retrieval changes only
+    when the filing that wrote the line stopped before the file came."""
+    if stays or not collected(store, wid, tmp, digest):
+        move_in(store, wid, tmp)
+    calls = store.calls()
+    value = finished(store, wid, store.works()[wid], decisions(store, calls).get(wid),
+                     file_lines(calls, store.retired()))
+    if value:
+        store.set_retrieval(wid, value)
+    lit_runfiles.beside(store, wid)
 
 
 def ranked(t: lit_identity.Text, papers: dict, works: dict) -> list[tuple[tuple, str, lit_identity.Score]]:
@@ -128,6 +192,8 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
     folder = Path(folder)
     if not folder.is_dir():
         raise LitError(f"no inbox folder at {folder}")
+    if apply:
+        lit_where.need(store)
     recover(store)                                        # first: what it finishes, the rest of the command sees
     works, records = store.works(), {r["id"]: r for r in store.records()}
     by_name = named(store, pairs, folder, works)
@@ -151,12 +217,26 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
             counts["left"] += 1
             continue
         held = bool(by_name) and f.name not in by_name      # with --as, only the named files are filed (lit 0.7.4)
-        if f.name not in by_name and (digest in seen or digest in would):
+        lost = None if f.name in by_name else missing(store, digest)
+        if lost is None and f.name not in by_name and (digest in seen or digest in would):
             print(f"  filed before (as {seen.get(digest) or would[digest]}); skipped")
             continue
+        if lost is not None:
+            print(f"  filed before (as {lost.wid}), and {lost.why}")
+            stays = bool(lost.line.get("stays"))
+            if not stays and staying(store, f, digest):
+                print("  left in place: this copy is in a project that isn't in lit's collection: name it with --as to "
+                      "file it in the run")
+                counts["left"] += 1
+                continue
+            if not apply or held:
+                print("  would be stored again " + ("by a run without --as" if held else "with --apply"))
+                counts["later" if held else "filed"] += 1
+                continue
         if (by_name.get(f.name), digest) in no:
             print(f"  a person said that this file isn't {by_name[f.name]} (lit confirm no); --as files it all the same")
-        if seen.get(digest) not in (None, "", by_name.get(f.name)) and (seen[digest], digest) not in no:
+        if lost is None and seen.get(digest) not in (None, "", by_name.get(f.name)) \
+                and (seen[digest], digest) not in no:
             print(f"  warning: filed before as {seen[digest]}, which keeps that file and its retrieval until a person "
                   "corrects it")
         fd, tmp = tempfile.mkstemp(dir=pdfs, prefix=".inbox-", suffix=".part")
@@ -164,7 +244,13 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
             fh.write(data)                     # checked and filed from this copy: the inbox file is never touched
         tmp = Path(tmp)
         try:
-            wid = file_one(store, f.name, digest, len(data), tmp, by_name, papers, works, records, apply and not held,
+            if lost is not None:
+                store_again(store, lost.wid, digest, tmp, stays)
+                works[lost.wid]["retrieval"] = store.works()[lost.wid]["retrieval"]
+                print("  stored again")
+                counts["filed"] += 1
+                continue
+            wid = file_one(store, f, digest, len(data), tmp, by_name, papers, works, records, apply and not held,
                            held)
         finally:
             tmp.unlink(missing_ok=True)
@@ -177,10 +263,10 @@ def inbox(store, folder: Path | None, apply: bool, pairs: list[str]) -> None:
           + (f"; {counts['later']} would be filed by a run without --as" if counts["later"] else ""))
 
 
-def file_one(store, name, digest, size, tmp, by_name, papers, works, records, apply, held=False) -> str | None:
+def file_one(store, f, digest, size, tmp, by_name, papers, works, records, apply, held=False) -> str | None:
     """Examine one inbox file's copy and file it, or say why not; the paper it was filed as (or, without --apply,
     would be), or None. `held`: a file --as doesn't name, which only a run without --as would file."""
-    t = examine(tmp)
+    name, t = f.name, examine(tmp)
     if t is None:
         print("  unreadable (poppler can't read it); left in place")
         return None
@@ -201,29 +287,43 @@ def file_one(store, name, digest, size, tmp, by_name, papers, works, records, ap
             return None
     s = lit_identity.score(t, lit_identity.paper_of(wid, works, records))
     value = ("scan" if s.scan else ok_value("inbox")) if person else value_of(s, "inbox")
-    current = store.run / "pdfs" / f"{wid}.pdf"
-    same = current.exists() and sha256(current) == digest
+    current = lit_runfiles.paper_file(store, wid)
+    same = current.path is not None and current.sha == digest        # else it is stored again from this copy
+    stays = staying(store, f, digest)
+    said = f"  it stays in the run: {stays}" if stays and lit_where.of(store).state != lit_where.UNSET else ""
     if not apply:                 # this command's copy of works.csv: later files see what --apply would have done
         print(f"  would be filed as {wid} ({value}) " + ("by a run without --as" if held else "with --apply")
               + (" (it is that file already)" if same else ""))
+        if said:
+            print(said)
         works[wid]["retrieval"] = value
         return wid
+    in_place = not same and placed(store, wid, tmp, digest, bool(stays))                      # before the line
     store.log_call(service="inbox", purpose="inbox", outcome="ok", request=digest, paper=wid,      # before the move
                    identity=s.identity if s.kept else None, by="person" if person else "script",
-                   sha256=digest, size=size, file=name, note=s.line())
-    if not same:
+                   sha256=digest, size=size, file=name, note=s.line(), stays=STAYS if stays else None,
+                   own=True if owned(store, f, digest) else None)
+    if not same and not in_place:
         keep(store, wid, tmp, s.scan)
     store.set_retrieval(wid, value)
+    if in_place:
+        make_text(store, wid, digest)
     works[wid]["retrieval"] = value
     print(f"  filed as {wid} ({value})" + (" (it was that file already)" if same else ""))
+    if said:
+        print(said)
     return wid
 
 
 def came(store, wid: str, value: str, answer: str = "no") -> tuple[dict, str | None]:
     """The line in calls.jsonl that brought the file which a person decides on, and the file's SHA-256: an `ok` file's
-    own line, or the last that kept one with this retrieval. lit takes out no file that it has no line for."""
-    pdf, calls, retired = store.run / "pdfs" / f"{wid}.pdf", store.calls(), store.retired()
-    digest = sha256(pdf) if pdf.exists() else None
+    own line, or the last that kept one with this retrieval. lit takes out no file that it has no line for. A file of
+    the collection that isn't here now is still the one that its line names. A no copies it out of the collection, so
+    it stops while that can't be reached."""
+    f, calls, retired = lit_runfiles.paper_file(store, wid), store.calls(), store.retired()
+    if f.where == lit_runfiles.UNREACHABLE:
+        lit_where.need(store)
+    digest = f.sha or None
     if value.startswith("ok"):
         last = file_lines(calls, retired)(wid)
         logged = last and (last.get("sha256") or last.get("file_sha256"))
@@ -236,7 +336,8 @@ def came(store, wid: str, value: str, answer: str = "no") -> tuple[dict, str | N
             last = kept[-1]                           # its file is gone, or a person says yes to the one that is there
     if last is None:
         raise LitError(f"{wid}: calls.jsonl doesn't say how its file came" + (
-            "; file it again with lit inbox --as" if answer == "yes" else f", so lit leaves it alone: take pdfs/{wid}.pdf "
+            "; file it again with lit inbox --as" if answer == "yes" or digest and f.path is None else
+            f", so lit leaves it alone: take pdfs/{wid}.pdf "
             "out of the run yourself, and run this again"))
     return last, digest
 
@@ -245,7 +346,7 @@ def confirm(store, wid: str, answer: str) -> None:
     recover(store)              # first: a filing or a confirm that stopped part-way, so this one sees the file there
     works = store.works()
     wid = resolve(store, wid, works, "confirm")
-    value, pdfs = works[wid]["retrieval"], store.run / "pdfs"
+    value = works[wid]["retrieval"]
     last = decisions(store).get(wid)
     said = "ok" if answer == "yes" else "wrong-paper"
     if value not in ("check", "scan") and last and last.get("by") == "person" and not last.get("sha256") \
@@ -253,13 +354,14 @@ def confirm(store, wid: str, answer: str) -> None:
         print(f"confirm: {wid}: {value} (confirmed already)")     # run again, after it finished or recover did
         return
     out = answer == "no" and value.startswith("ok")               # a wrong document, found by reading it
-    if not (out or value in ("check", "scan") and ((pdfs / f"{wid}.pdf").exists() or answer == "no")):
-        raise LitError(f"{wid} has no file waiting for a person (retrieval: {value or 'not tried'})")
+    f = lit_runfiles.paper_file(store, wid)
+    if not (out or value in ("check", "scan") and (f.path is not None or answer == "no")):
+        raise LitError(f"{wid} has no file waiting for a person (retrieval: {value or 'not tried'})"
+                       + (f": {f.why}" if has_file(value) and f.why else ""))
     last, digest = came(store, wid, value, answer)
     line = {"service": last["service"], "purpose": last["purpose"], "request": last.get("request"),
             "url": last.get("url"), "paper": wid, "identity": last.get("identity"), "by": "person",
-            "file_sha256": digest,               # the file decided on (not `sha256`, which marks a filing)
-            "time": iso_ms(datetime.now(timezone.utc))}     # to the millisecond, as merges: file_lines() orders them
+            "file_sha256": digest}               # the file decided on (not `sha256`, which marks a filing)
     kept = ""
     if answer == "yes":
         new = ok_value(last["purpose"])
@@ -267,6 +369,6 @@ def confirm(store, wid: str, answer: str) -> None:
     else:                       # the line first: a no that stopped part-way (the file perhaps gone) can be run again
         new = "missing: wrong-paper"
         store.log_call(outcome="wrong-paper", **line)
-        kept = take_out(store, wid)
+        kept = take_out(store, wid, digest)
     store.set_retrieval(wid, new)
     print(f"confirm: {wid}: {new}" + (f" (the file is kept as {kept})" if kept else ""))

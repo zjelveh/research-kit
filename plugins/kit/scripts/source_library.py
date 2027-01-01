@@ -10,13 +10,23 @@ Every write is made under one lock, in this order: the file (a checked copy, ren
 file), the index, the record. A stop in between leaves a file whose row `index` finds again. Nothing is deleted, and a
 file that git tracks is never moved. Nothing that is worked out is written: what a row's file is on this computer
 (stored, changed, moved, replaced, lost, settled, or on another computer) is read each time from the rows, the record
-and the files."""
+and the files.
+
+A project that uses lit's collection (collection wiring spec §4) has files that are only there, under the names of
+their rows: files() gives them with the others, each with its path in the collection, which source_collection asks lit
+for. The kit renames, replaces and deletes no file of the collection: every such call goes through own_path().
+
+A new file that goes there gets a line in the record that says so first (`storing`), then lit stores it, then come its
+row and its line (keep). A stop in between leaves a name that files() has once the bytes are there, so that `check`
+names it and `index` writes its row. A file that has to stay out of the collection is marked in the record (`stays`)
+before its copy is made in the project's folder, as a private one is, so that no later command puts it there."""
 from __future__ import annotations
 
 import contextlib
 import csv
 import datetime as dt
 import fcntl
+import functools
 import io
 import itertools
 import json
@@ -29,6 +39,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_collection  # noqa: E402
 from kitlib import CONFIG_REL, KitError, atomic_write, find_project, git  # noqa: E402
 from source_files import sha256  # noqa: E402
 
@@ -220,7 +231,11 @@ class Record:
     other bytes in its place, `replaces`), each with the last line that stored it. `names`: every (file, sha256) it
     ever stored, with that line; `by_sha`: the last line of some bytes. `dropped`: the (file, sha256) whose loss it
     settled, with why; `replaced`: those an explicit command replaced. `shas`, `keys`: what it holds as private;
-    `reasons`: its private `none` reasons, by key. `written`: every row as it wrote it."""
+    `reasons`: its private `none` reasons, by key. `written`: every row as it wrote it. `stays`: the bytes that have to
+    stay out of lit's collection, such as those from a project that isn't in it. A line with `collected` is of a file
+    that is only in the collection. `storing`: the (file, sha256) that an `add` was about to store there, with its line
+    (`was`: the link in the folders that it was given as), until the next line that names a file and has those bytes or
+    that name, or whose `storing` is empty."""
 
     def __init__(self, lines: list[dict]):
         self.own: dict[tuple[str, str], dict] = {}
@@ -232,11 +247,20 @@ class Record:
         self.keys: set[str] = set()
         self.reasons: dict[str, str] = {}
         self.written: set[str] = set()
+        self.stays: set[str] = set()
+        self.storing: dict[tuple[str, str], dict] = {}
         for x in lines:
             name, sha = str(x.get("file") or ""), str(x.get("sha256") or "")
             row = {c: str(x.get(c) or "") for c in COLUMNS}
+            if name or "storing" in x:
+                self.storing = {it: r for it, r in self.storing.items() if it[1] != sha and it[0] != name}
+            if x.get("storing"):
+                row["file"] = str(x["storing"])
+                self.storing[row["file"], sha] = {**x, **row}
             if not x.get("dropped"):                                    # a settled loss's line is no row
                 self.written.add(line(row))
+            if x.get("stays"):
+                self.stays.add(sha)
             if x.get("private"):
                 self.shas |= {sha} - {""}
                 self.keys |= {row["key"]} - {""}
@@ -356,10 +380,79 @@ class Library:
                 if base == self.lit:
                     folder.mkdir(parents=True, exist_ok=True)
                 if folder.is_dir():
-                    with contextlib.suppress(FileExistsError), (folder / ".gitignore").open("x") as fh:
+                    with contextlib.suppress(FileExistsError), self.own_path(folder / ".gitignore").open("x") as fh:
                         fh.write("*\n")
 
-    def files(self, base: Path | None = None) -> dict[str, Path]:
+    def outside(self, path: Path) -> bool:
+        """Whether a real path is in another project than this library's, as far as the folders say it: the first one up
+        with a repository, a kit project or a lit.toml isn't one of its own, nor a worktree of its repository. A clone
+        is another one."""
+        marks, up = (".git", CONFIG_REL, "lit.toml"), len(Path(self.prefix).parts)
+        near = next((d for d in path.parents if any(os.path.lexists(d / m) for m in marks)), None)
+        if near is None or near in {d for p in (self.home, self.project) for d in (p, (p, *p.parents)[up])}:
+            return False
+        try:
+            its = git(near, "rev-parse", "--git-common-dir", check=False, env=git_env()).strip()
+        except (KitError, OSError):
+            return True
+        return not its or self.common is None or (near / its).resolve() != self.common
+
+    def own_path(self, path: Path) -> Path:
+        """A path that the library is about to write, rename, replace or delete: the path itself. One that is in lit's
+        collection, whatever link leads there, stops the command."""
+        shared = vars(self).get("shared")                  # when lit was asked: a guard doesn't ask it
+        if source_collection.inside(Path(placed(path)), shared.folder if shared else None):
+            raise KitError(f"{path} is in lit's collection, where the kit never changes a file: nothing was changed")
+        return path
+
+    @functools.cached_property
+    def shared(self) -> source_collection.Shared:
+        """What lit says of the files that aren't in the folders: asked once, the first time that it is needed after
+        the index and the record were read."""
+        return source_collection.ask(self)
+
+    def pairs(self) -> set[tuple[str, str]]:
+        """Every (file, sha256) that the library has or had, by the index's rows and this computer's record, one that an
+        `add` was about to store too, unless its bytes have to stay out: what can be in lit's collection."""
+        return {*self.record.own, *(it for it in self.record.storing if it[1] not in self.record.stays),
+                *((r["file"], r["sha256"]) for r in self.rows or () if not is_reason(r))}
+
+    def collected(self) -> dict[tuple[str, str], Path]:
+        """The (file, sha256) of the library that are only in lit's collection, each with its path there."""
+        if self.shared.state != source_collection.IN:
+            return {}
+        here = {s: f.path for s, f in self.shared.files.items()
+                if f.state == source_collection.HERE and s not in self.shared.had}
+        return {(n, s): here[s] for n, s in sorted(self.pairs()) if s in here}
+
+    def files(self) -> dict[str, Path]:
+        """The library's files by their names from notes/lit/: those in the folders, and those that are only in lit's
+        collection, with their path there. A name in the folders wins. A name that two computers gave to two files is
+        this computer's own file, one that an `add` of its own was about to store too; without one of its own it is left
+        out (Shelf.collected has both)."""
+        here, only = self.in_folders(), self.collected()
+        if not only:
+            return here
+        fold = str.lower if self.caseless else str
+        taken = {fold(n) for n, p in here.items() if p.exists()}               # a link to nothing is no file
+        mine = {*self.record.own, *self.record.storing}
+        own, found = {n for n, _ in mine}, {}
+        for (name, sha), path in only.items():
+            if name not in own or (name, sha) in mine:
+                found.setdefault(name, []).append(path)
+        return {**here, **{n: at[0] for n, at in found.items() if len(at) == 1 and fold(n) not in taken}}
+
+    def apart(self, name: str) -> bool:
+        """Whether a file of the library is only in lit's collection."""
+        return self.files().get(name) in {*self.collected().values()}
+
+    def only_there(self, name: str, sha: str) -> Path | None:
+        """Where a (file, sha256) is when it is only in lit's collection; None also when a link in the folders that has
+        its name leads to those bytes."""
+        here = self.lit / name
+        return None if here.is_file() and self.sha_of(here) == sha else self.collected().get((name, sha))
+
+    def in_folders(self, base: Path | None = None) -> dict[str, Path]:
         """The files of pdfs/ and sources/ by their names from notes/lit/, those in subfolders too. Hidden files (the
         .gitignore, a copy that isn't checked yet) are left out, and so are names that can't stand in the index, which
         `odd_names` keeps for `index` and `check` to name."""
@@ -377,7 +470,7 @@ class Library:
         return out
 
     def name_of(self, path: Path, base: Path | None = None) -> str:
-        """A path's name from notes/lit/ when it is one of the library's files, as files() has it, else "": a file in
+        """A path's name from notes/lit/ when it is a file in the library's folders, else "": a file in
         a hidden folder there is no file of the library, and on a disk that doesn't tell cases apart the name is the
         one the file has, whatever case it was typed in."""
         base = base or self.lit
@@ -389,7 +482,7 @@ class Library:
                 if any(part.startswith(".") for part in rel.parts):
                     return ""
                 name = (Path(top) / rel).as_posix()
-                files = self.files(base)
+                files = self.in_folders(base)
                 if name in files:
                     return name
                 return next((n for n, p in files.items() if n.lower() == name.lower() and same_file(p, path)), "")
@@ -426,7 +519,7 @@ class Library:
                     time.sleep(0.05)
             for top in (PDFS, SOURCES):
                 for p in (self.lit / top).rglob(f"{TEMPORARY}*"):
-                    p.unlink(missing_ok=True)
+                    self.own_path(p).unlink(missing_ok=True)
             self.read_record(copy=True)
             if index:
                 self.read_index()
@@ -449,7 +542,7 @@ class Library:
                 fh.write(head.encode("utf-8", "replace") + raw)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, self.record_file)
+            os.replace(self.own_path(tmp), self.own_path(self.record_file))
         self.lines = [*missing, *(x for x in git_lines if x.get("project", "") == self.prefix)]
         self.record = Record(self.lines)
 
@@ -472,6 +565,7 @@ class Library:
         """The index's rows, as tidy() has them. `save` writes the index back when that changed it."""
         text = read_text(self.index)
         self.rows = tidy(parse_index(text, self.index))
+        vars(self).pop("shared", None)                     # an answer from before the rows and the record were read
         if save and text and dump(self.rows) != text:
             self.write_index()
 
@@ -486,8 +580,9 @@ class Library:
 
     def log(self, row: dict, **more) -> None:
         """A row in this computer's record, written last, after the file and the index: with the name it had before
-        (`was`), the (file, sha256) of its own that it replaces (`replaces`), whether it is `private`, or why its loss
-        is settled (`dropped`)."""
+        (`was`), the (file, sha256) of its own that it replaces (`replaces`), whether it is `private` or only in lit's
+        collection (`collected`), why it `stays` out of that, or why its loss is settled (`dropped`). A line without a
+        file is written before one: private bytes, bytes that stay, or what is about to be stored (Record)."""
         x = {"time": dt.datetime.now().isoformat(timespec="seconds"), "project": self.prefix, **row,
              **{k: v for k, v in more.items() if v}}
         with self.record_file.open("a+b") as fh:
@@ -512,6 +607,17 @@ class Library:
         return sha in self.record.shas or any(
             self.record.private({"file": n, "sha256": sha, "key": self.known(n, sha).get("key", "")}) for n in names)
 
+    def private_shas(self) -> set[str]:
+        """The SHA-256s that this computer holds as private: its record's, and those of each file in the folders, or
+        name that a row or the record gives some bytes, that is private by its name or its key (held_private), as
+        `add` reads them. A file with any of these bytes is private, whatever its own name."""
+        out = set(self.record.shas)
+        for name, path in self.in_folders().items():
+            if path.is_file() and self.held_private(sha := self.sha_of(path), [name]):
+                out.add(sha)
+        out |= {sha for name, sha in self.pairs() if self.held_private(sha, [name])}
+        return out
+
     def mine(self, row: dict) -> bool:
         """Whether this computer wrote a row, as its record has it."""
         return line(row) in self.record.written
@@ -535,19 +641,22 @@ class Library:
 
     def known(self, name: str, sha: str) -> dict:
         """What is written of a file, by its name and bytes: its rows, else this computer's record of (name, sha256),
-        else {}."""
+        also of one that it was about to store, else {}."""
         if row := self.row(name, sha):
             return row
-        mine = self.record.names.get((name, sha))
+        mine = self.record.names.get((name, sha)) or self.record.storing.get((name, sha))
         return {c: str(mine.get(c) or "") for c in COLUMNS} if mine else {}
 
     def sha_of(self, path: Path) -> str:
         """A file's sha256, read once a command while its size and time stay."""
-        at = path.stat()
-        it = (str(path), at.st_size, at.st_mtime_ns)
-        if it not in self._shas:
+        if (it := as_it_is(path)) not in self._shas:
             self._shas[it] = sha256(path)
         return self._shas[it]
+
+    def read_already(self, path: Path, sha: str) -> None:
+        """The sha256 of a file that lit read just now, which sha_of then doesn't read again."""
+        with contextlib.suppress(OSError):
+            self._shas[as_it_is(path)] = sha
 
     # -- files in, and from one name to another ----------------------------------------------------------------------
     def free_name(self, top: str, stem: str, ext: str, sha: str = "", but: str = "",
@@ -574,29 +683,29 @@ class Library:
 
     def _claim(self, src: Path, name: str) -> None:
         """src (a file in notes/lit/) under a name that is free, never over another file."""
-        to = self.lit / name
+        to = self.own_path(self.lit / name)
         to.parent.mkdir(parents=True, exist_ok=True)
         if to.exists() and not os.path.samefile(src, to):
             raise KitError(f"{to} is there already; nothing was changed")
         try:
-            os.link(src, to)                       # fails when the name was taken just now, as by a download
+            os.link(self.own_path(src), self.own_path(to))     # fails when the name was taken just now, by a download
         except FileExistsError:
             if not os.path.samefile(src, to):
                 raise KitError(f"{to} is there already; nothing was changed") from None
-            os.rename(src, to)                     # one file on a disk that doesn't tell cases apart
+            os.rename(self.own_path(src), self.own_path(to))    # one file on a disk that doesn't tell cases apart
         except OSError:                            # a disk without hard links: the name is taken first, then filled
             try:
                 os.close(os.open(to, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
             except FileExistsError:
                 raise KitError(f"{to} is there already; nothing was changed") from None
-            os.replace(src, to)
+            os.replace(self.own_path(src), self.own_path(to))
         else:
-            src.unlink()
+            self.own_path(src).unlink()
 
     def put(self, src: Path, name: str, sha: str) -> None:
         """A copy of src, its links followed, as notes/lit/<name>: made under a temporary name, read again, and only
         then given its own."""
-        tmp = self.lit / Path(name).parts[0] / f"{TEMPORARY}{os.getpid()}"
+        tmp = self.own_path(self.lit / Path(name).parts[0] / f"{TEMPORARY}{os.getpid()}")
         try:
             with src.open("rb") as a, tmp.open("wb") as b:
                 shutil.copyfileobj(a, b, 1 << 20)
@@ -607,44 +716,78 @@ class Library:
                                "try again")
             self._claim(tmp, name)
         finally:
-            tmp.unlink(missing_ok=True)
+            self.own_path(tmp).unlink(missing_ok=True)
 
-    def store(self, src: Path, name: str, row: dict, private: bool = False, *gone: tuple[str, str]) -> None:
-        """A new file: its copy, its row, its line in the record. New private bytes are marked private in the record
-        before the copy, so that a stop in between never lets `index` or the hook give them a row. `gone`: the (file,
-        sha256) of this computer's that it replaces (`add --replace`): their own rows give way to this one."""
-        if private and row["sha256"] not in self.record.shas:
-            self.log({"sha256": row["sha256"]}, private=True)          # a marker: no file stored
+    def mark(self, sha: str, private: bool = False, stays: str = "") -> None:
+        """What new bytes are, in the record before their copy is made or their file moves, so that a stop in between
+        never lets `index` or the hook give private ones a row, nor a later command put in lit's collection what has to
+        stay out."""
+        if private and sha not in self.record.shas:
+            self.log({"sha256": sha}, private=True)                    # a marker: no file stored
+        if stays and sha not in self.record.stays:
+            self.log({"sha256": sha}, stays=stays)
+
+    def store(self, src: Path, name: str, row: dict, private: bool = False, *gone: tuple[str, str],
+              stays: str = "") -> None:
+        """A new file in the project's folder: its mark, its copy, its row, its line in the record. `gone`: the (file,
+        sha256) of this computer's that it replaces (`add --replace`): their own rows give way to this one. `stays`: why
+        it stays out of lit's collection."""
+        self.mark(row["sha256"], private, stays)
         self.put(src, name, row["sha256"])
         self.set_row(row, *gone, private=private)
-        self.log(row, replaces=[list(g) for g in gone], private=private)
+        self.log(row, replaces=[list(g) for g in gone], private=private, stays=stays)
 
-    def rename(self, old: str, row: dict, private: bool = False, *gone: tuple[str, str]) -> None:
+    def keep(self, row: dict, *gone: tuple[str, str], link: str = "") -> None:
+        """A new file that lit's collection has now, and no folder of the project: its row, its line in the record.
+        `link`: the name of the link in the folders that led to it, which goes: a copy in its place would count as the
+        project's own file."""
+        if link:
+            self.own_path(self.lit / link).unlink()
+        self.set_row(row, *gone)
+        self.log(row, was=link if link != row["file"] else "", replaces=[list(g) for g in gone], collected=True)
+
+    def movable(self, old: str, new: str) -> None:
+        """Refuse a file in the folders that can't get a name, or be put in the place of a link, before it is
+        touched."""
+        path = self.own_path(self.lit / old)
+        if (path.is_symlink() or old != new) and self.tracked(path):
+            raise Refused(f"git tracks {LIT.as_posix()}/{old}, so it is neither moved nor replaced: keep the files out "
+                          f"of git with `git rm --cached {LIT.as_posix()}/{old}` (the file stays), and run this again")
+
+    def rename(self, old: str, row: dict, private: bool = False, *gone: tuple[str, str], stays: str = "") -> None:
         """This computer's file under the name that its row has now, which can be the one it had: an explicit command's
         (add). Once the file is in place, its own rows of (old, sha256), of the new (file, sha256), and of `gone` (the
         (file, sha256) of its own that this replaces: the bytes it stored there before) give way to this row; a row that
-        another computer wrote stays. The record's line comes last."""
-        path = self.lit / old
-        if (path.is_symlink() or old != row["file"]) and self.tracked(path):
-            raise Refused(f"git tracks {LIT.as_posix()}/{old}, so it is neither moved nor replaced: keep the files out "
-                          f"of git with `git rm --cached {LIT.as_posix()}/{old}` (the file stays), and run this again")
-        if private and row["sha256"] not in self.record.shas:
-            self.log({"sha256": row["sha256"]}, private=True)          # a marker before the file moves: see store()
-        if path.is_symlink():                      # a link in the folder becomes the file it points to
-            self.put_over(path, row["sha256"])
-        if old != row["file"]:
-            self._claim(path, row["file"])
-        self.set_row(row, (old, row["sha256"]), (row["file"], row["sha256"]), *gone, private=private)
-        self.log(row, was=old if old != row["file"] else "", replaces=[list(g) for g in gone], private=private)
+        another computer wrote stays. The record's line comes last. No file moves for one that is only in lit's
+        collection: lit gives it the name there. A private one is copied from there into the project's folder."""
+        sha, path = row["sha256"], self.lit / old
+        there = self.only_there(old, sha)
+        if there is None:
+            self.movable(old, row["file"])
+        self.mark(sha, private, stays)
+        if there and private:
+            self.put(there, row["file"], sha)
+        elif there:
+            _, why = source_collection.put(self, sha, row["file"])
+            if why:
+                raise KitError(f"{LIT.as_posix()}/{old} keeps its name: {why}")
+        else:
+            if path.is_symlink():                  # a link in the folder becomes the file it points to
+                self.put_over(path, sha)
+            if old != row["file"]:
+                self._claim(path, row["file"])
+        self.set_row(row, (old, sha), (row["file"], sha), *gone, private=private)
+        self.log(row, was=old if old != row["file"] else "", replaces=[list(g) for g in gone], private=private,
+                 collected=bool(there) and not private, stays=stays)
 
     def put_over(self, link: Path, sha: str) -> None:
         """The file that a link points to, in the link's place."""
         tmp = link.with_name(f"{TEMPORARY}{os.getpid()}")
         shutil.copyfile(link, tmp)
         if sha256(tmp) != sha:
-            tmp.unlink()
+            self.own_path(tmp).unlink()
             raise KitError(f"{link} changed while it was copied; nothing was changed: try again")
-        os.replace(tmp, link)
+        os.replace(self.own_path(tmp), self.own_path(link))
 
 
 def says_more(rows: list[dict], row: dict) -> bool:
@@ -661,6 +804,12 @@ def says_more(rows: list[dict], row: dict) -> bool:
 def placed(path: Path) -> str:
     """A path with its folders' links followed, but not a link of its own: the file as git and a folder list it."""
     return os.path.join(os.path.realpath(path.parent), path.name)
+
+
+def as_it_is(path: Path) -> tuple[str, int, int]:
+    """A file by its path, size and time."""
+    at = path.stat()
+    return str(path), at.st_size, at.st_mtime_ns
 
 
 def same_file(a: Path, b: Path) -> bool:

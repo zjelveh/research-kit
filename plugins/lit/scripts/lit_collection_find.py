@@ -7,8 +7,9 @@ Python 3.11+.
   are two searches, and every line that says what was found says so.
 - **find** searches the index records' titles, authors, venues and abstracts, and gives each paper in rank order (the
   best BM25 of its records): its key and other identifiers, its best record's authors, year, title and venue, its
-  files (here, not synced here yet, or none), its other versions and parts marked as such, and each run it is in
-  with its latest state there.
+  files (here, not synced here yet, gone, or none), its other versions and parts marked as such, and each run it is in
+  with its latest state there. A file that isn't here is gone when this computer had it, else still arriving
+  (lit_where); --json says which in `missing`, which a file that is here doesn't have.
 - **text** searches the papers' text page by page, and gives passages: the paper, the PDF page (counted from the
   file's first page), and the lines around each match.
 - **show** gives one paper, by any of its identifiers, a key or a file's SHA-256: everything the collection knows.
@@ -32,7 +33,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -44,6 +45,7 @@ import lit_match  # noqa: E402
 import lit_paths  # noqa: E402
 import lit_project  # noqa: E402
 import lit_store  # noqa: E402
+import lit_where  # noqa: E402
 from lit_collection_papers import SOURCE_ORDER, computer_of, identifiers, same_project  # noqa: E402
 from lit_http import Stopped  # noqa: E402
 from lit_paths import LitError  # noqa: E402
@@ -172,11 +174,16 @@ def relation(f) -> str | None:
     return "version" if e.get("relation") == "version" else "part"
 
 
-def file_entry(coll, f) -> dict:
-    """A file as find, text and show give it: its path when it is whole here (None when it isn't), kind, pages, how
-    it was identified, its relation to the paper (a part's: review fix I-I5), where it came from, and why it is
-    excluded."""
-    return {"sha256": f.sha, "path": str(coll.files / f"{f.sha}.{f.ext}") if f.here else None, "kind": f.ext,
+def place(db, f) -> dict:
+    """Where a file is: its `path` when it is whole here; else no path, and `missing`, gone or arriving."""
+    return {"path": str(db.coll.files / f"{f.sha}.{f.ext}")} if f.here else {
+        "path": None, "missing": db.index.missing(f.sha)}
+
+
+def file_entry(db, f) -> dict:
+    """A file as find and show give it: its place, kind, pages, how it was identified, its relation to the paper (a
+    part's: review fix I-I5), where it came from, and why it is excluded."""
+    return {"sha256": f.sha, **place(db, f), "kind": f.ext,
             "pages": f.pages, "state": f.state, "identified": how_identified(f), "relation": relation(f),
             "from": where_from(f), "excluded": f.excluded}
 
@@ -206,10 +213,10 @@ def summary(db, paper, titles: dict | None = None) -> dict:
     records = sorted(paper.records, key=lit_identify.rank)
     return {"key": paper.key, "identifiers": list(paper.identifiers), "title": title or None,
             "authors": [str(a) for a in authors], "year": f.get("year") or None, "venue": f.get("venue") or None,
-            "files": [file_entry(db.coll, x) for x in ordered(view, paper.files)],
+            "files": [file_entry(db, x) for x in ordered(view, paper.files)],
             "in": sightings, "records": records,
             "abstract": next((r["fields"]["abstract"] for r in records if r["fields"].get("abstract")), None),
-            "parts": [file_entry(db.coll, x) for x in ordered(view, paper.parts)], "excluded": paper.excluded}
+            "parts": [file_entry(db, x) for x in ordered(view, paper.parts)], "excluded": paper.excluded}
 
 
 def findable(view, paper) -> bool:
@@ -329,8 +336,9 @@ def find(db, words: str, *, year: str | None = None, author: str | None = None, 
         for rel in (None, "version", "part"):
             mark = f" ({PART_OF[rel]})" if rel else ""
             mine = [x for x in s["files"] if x["relation"] == rel]
-            away = sum(1 for x in mine if not x["path"])
-            bits += [brief(x) + mark for x in mine if x["path"]] + ([f"{away} not synced here yet{mark}"] if away else [])
+            away = Counter(x["missing"] for x in mine if not x["path"])
+            bits += [brief(x) + mark for x in mine if x["path"]] + [
+                f"{away[why]} {lit_where.AWAY[why]}{mark}" for why in (lit_where.ARRIVING, lit_where.GONE) if away[why]]
         print(f"   files: {'; '.join(bits) if bits else 'none'}")
         for x in s["in"]:
             print(f"   {x['project']}, {x['run']}, {x['lit_id']}: {x['state']} ({x['computer']})")
@@ -385,8 +393,7 @@ def text(db, words: str, *, paper: str | None = None, limit: int = LIMIT, as_jso
         lines = []
         for n, w in enumerate(windows(db.passage(pid, q))):
             lines += ([GAP] if n else []) + w
-        out.append({"key": f.key, "sha256": sha, "page": page,
-                    "path": str(db.coll.files / f"{sha}.{f.ext}") if f.here else None, "lines": lines})
+        out.append({"key": f.key, "sha256": sha, "page": page, **place(db, f), "lines": lines})
         papers.append(f.key)
         if len(out) >= limit:
             break
@@ -397,7 +404,7 @@ def text(db, words: str, *, paper: str | None = None, limit: int = LIMIT, as_jso
         print(f"text: no passage matches. {MEANING}.")
         return 0
     for x in out:
-        print(f"{x['key']}, PDF page {x['page']} ({x['path'] or 'not synced here yet'})")
+        print(f"{x['key']}, PDF page {x['page']} ({x['path'] or lit_where.AWAY[x['missing']]})")
         for line in x["lines"]:
             print(f"  {line}")
     print(f"text: {counted(len(out), 'passage')} in {counted(len(set(papers)), 'paper')}. {MEANING} too.")
@@ -410,7 +417,7 @@ def file_line(x: dict) -> str:
     what = ", ".join(str(v) for v in (KIND.get(x["kind"], x["kind"]),
                                       f"{x['pages']} page{'' if x['pages'] == 1 else 's'}"
                                       if x["kind"] == "pdf" and x["pages"] else "") if v)
-    bits = [x["path"] or "not synced here yet", what, x["identified"]]
+    bits = [x["path"] or lit_where.AWAY[x["missing"]], what, x["identified"]]
     if x["from"]:
         bits.append(f"from {x['from']}")
     if x["excluded"] is not None:

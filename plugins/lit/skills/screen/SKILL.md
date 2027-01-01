@@ -166,6 +166,8 @@ Once papers have been read in full, do the same for that stage, with `--stage fu
 
 A paper is read once it has gone forward and has a file that passed. Papers without a file count as not retrieved, and nobody decides on them. Settle the files that wait for `lit confirm` first (`/lit:retrieve`, section 5).
 
+In a project that uses lit's collection (its `lit.toml` says `collection = "in"`), a paper's file is often only in the collection: lit finds it there and gives the readers its path. A paper whose file can't be opened here is left out, and `batch` names it with the reason, such as a file not synced here yet, a collection that can't be reached, or a file that doesn't look like the paper. Tell the user each one. In a project that no longer uses the collection, the reason names `lit collection restore <run>`, which copies the run's files back from it.
+
 The readers and the checkers run on this session's model, never on a cheaper one. A mistake at this stage takes a paper out of the review, or puts one in. Dispatch them without naming a model. When agents get another model by default, name this session's.
 
 1. Before the first batch, go over the settings for this stage with the user:
@@ -191,7 +193,7 @@ The readers and the checkers run on this session's model, never on a cheaper one
    "${CLAUDE_PLUGIN_ROOT}/bin/lit" screen <run> batch --stage fulltext --again checks --all
    ```
    Dispatch one new agent for each, with `checker-brief.md`. A checker is never the agent that read the paper. An exclusion counts once its checker upholds it.
-7. Then the user's checks, with `review` and `apply` (section 5). Say first how many PDFs the sample asks the user to read. Each row's `file` is the PDF in the run folder. For a `fulltext` row, the `agents` column starts with the reason it waits:
+7. Then the user's checks, with `review` and `apply` (section 5). Say first how many PDFs the sample asks the user to read. Each row's `file` is the PDF's name in the run folder. In a project that uses lit's collection, give the user the path that `"${CLAUDE_PLUGIN_ROOT}/bin/lit" path <run> <W>` prints for each PDF to read. For a `fulltext` row, the `agents` column starts with the reason it waits:
    - a reader is unsure, or the checker doesn't uphold the exclusion;
    - the two readers differ;
    - a quote wasn't in the paper, twice;
@@ -209,7 +211,7 @@ A decision at full text is `include`, `exclude` with a code, `review` or `wrong-
 
 When the sample has more wrong exclusions than `max_errors`, lit advises a second pass at this stage: one more reader for every exclusion. Count it, get approval, and write it, as in section 5, with `--stage fulltext`.
 
-When more PDFs come in later, start again at step 2: only the papers not read yet go out. A paper whose PDF was replaced is read again.
+When more PDFs come in later, or a file that was left out can be opened here, start again at step 2: only the papers not read yet go out. A paper whose PDF was replaced is read again.
 
 ## 9. The flow
 

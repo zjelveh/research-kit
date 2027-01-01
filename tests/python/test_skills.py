@@ -111,7 +111,7 @@ def test_code_skill_reads_the_map_first_and_states_the_hard_rule():
 
 def test_checkpoint_reports_the_code_map_and_the_readme_lists_code():
     text = (SKILLS / "checkpoint" / "SKILL.md").read_text()
-    assert "8. **Code map**" in text and "steps 1–9" in text
+    assert "8. **Code map**" in text and "steps 1 to 9" in text
     readme = (KIT / "README.md").read_text()
     assert "| `/kit:code` |" in readme and "explore scripts" in readme
     assert "analysis/explore/" in (GUIDE / "code-and-parameters.md").read_text()
@@ -461,9 +461,11 @@ def test_the_skills_store_every_source():
     checkpoint = (SKILLS / "checkpoint" / "SKILL.md").read_text()
     quick, full = checkpoint.split("## Full mode", 1)
     assert "sources.py strays" in quick and "sources.py check" in full.split("## Commit", 1)[0]
+    assert "sources.py check --collection" in quick                  # the files that lit's collection lacks
     assert "`notes/lit/sources.csv`" in section(checkpoint, "## Commit", end="\n## ")
     writing = (SKILLS / "writing" / "SKILL.md").read_text()
-    assert "sources.py check" in writing and "`notes/lit/sources/`" in writing
+    assert "sources.py check" in writing and "sources.py path" in writing      # a stored file can be in lit's collection
+    assert "`notes/lit/pdfs/` or `notes/lit/sources/`" not in writing
     rules = (KIT / "plugins" / "kit" / "defaults" / "rules.md").read_text()
     line = next(x for x in rules.splitlines() if x.startswith("- No citation from memory"))
     assert "stored with /kit:lit, never only in a temp folder" in line

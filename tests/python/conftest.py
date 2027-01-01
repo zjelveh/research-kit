@@ -61,6 +61,17 @@ def offline(tmp_path_factory, monkeypatch):
     net_guard.install(monkeypatch)
 
 
+@pytest.fixture(autouse=True)
+def collection_out(offline, tmp_path_factory, monkeypatch):
+    """With KIT_TEST_COLLECTION_OUT set (collection wiring spec §8.1): a collection is set, lit is read as 0.8.0, and
+    every repository that build_fixture.init_repo makes declares itself out of the collection in a committed lit.toml.
+    A project that is out behaves as one without a collection, so every test passes as it is."""
+    from build_fixture import OUT
+    if os.environ.get(OUT):
+        from shared_kit import declared_out
+        declared_out(tmp_path_factory.mktemp("collection"), monkeypatch)
+
+
 def _touch(path, text=""):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)

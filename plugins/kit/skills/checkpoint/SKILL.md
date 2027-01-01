@@ -54,8 +54,9 @@ Update `state/CURRENT_STATE.md`. Its sections are fixed: Goal, Blocker, Next ste
 8. **Sources**: run
    ```
    "${CLAUDE_PLUGIN_ROOT}/bin/kit" sources.py strays --project "${CLAUDE_PROJECT_DIR}"
+   "${CLAUDE_PLUGIN_ROOT}/bin/kit" sources.py check --collection --project "${CLAUDE_PROJECT_DIR}"
    ```
-   It lists documents that exist only in this session's temporary folders, which the next restart can erase. Say which of them are sources, and add those now, as `/kit:lit` says ("Sources: the library"). Report only: this step never stops the checkpoint, whatever its exit code.
+   `strays` lists documents that exist only in this session's temporary folders, which the next restart can erase. Say which of them are sources, and add those now, as `/kit:lit` says ("Sources: the library"). `check --collection` lists the library's files that lit's collection lacks, in a project that uses it: report them, and that `sources.py collect` adds them. Report only: this step never stops the checkpoint, whatever the exit codes.
 
 ## Full mode
 
@@ -78,7 +79,7 @@ Quick mode, then:
    ```
    with `--base none` when `code_head` is `null`, so that typed values committed during the session count too.
    Then report its summary line, any warning line, and the items it lists. Report only. If it exits 2, report its error line and go on: this step never stops the checkpoint.
-9. **Library**: run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" sources.py check --project "${CLAUDE_PROJECT_DIR}"` and report its lists: references without a stored copy, lost files, files that aren't in the index, files waiting in the inbox. Report only, as in step 8; `/kit:lit` has what each one asks.
+9. **Library**: run `"${CLAUDE_PLUGIN_ROOT}/bin/kit" sources.py check --project "${CLAUDE_PROJECT_DIR}"` and report its lists: references without a stored copy, lost files, files that aren't in the index, files waiting in the inbox, and, in a project that uses lit's collection, the files that it lacks, can't open, or hasn't synced here yet. Report only, as in step 8; `/kit:lit` has what each one asks.
 
 ## A decision
 
@@ -167,7 +168,7 @@ git -C "${CLAUDE_PROJECT_DIR}" commit -m "Checkpoint <YYYY-MM-DD>" -- <paths>
 
 ## Report
 
-End with: the checkpoint commit, what changed in each state file, the size against the allotment, the review status line from `"${CLAUDE_PLUGIN_ROOT}/bin/kit" codex_review.py --project "${CLAUDE_PROJECT_DIR}" --status`, the sources that were only in a temporary folder, what still waits for the user, and in full mode the findings from steps 1–9.
+End with: the checkpoint commit, what changed in each state file, the size against the allotment, the review status line from `"${CLAUDE_PLUGIN_ROOT}/bin/kit" codex_review.py --project "${CLAUDE_PROJECT_DIR}" --status`, the sources that were only in a temporary folder, the files that lit's collection lacks, what still waits for the user, and in full mode the findings from steps 1 to 9.
 
 ## Done when
 - [ ] This conversation's start record exists and matches its id, and its entry is added or updated in place.

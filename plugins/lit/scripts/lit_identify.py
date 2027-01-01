@@ -77,6 +77,7 @@ import lit_openalex  # noqa: E402
 import lit_paths  # noqa: E402
 import lit_quotes  # noqa: E402
 import lit_store  # noqa: E402
+import lit_where  # noqa: E402
 from lit_collection_papers import computer_of, identifiers, same_project  # noqa: E402
 from lit_http import Deferred, Stopped  # noqa: E402
 from lit_match import CITATION_YEAR_RE, answers, institutional, surname  # noqa: E402
@@ -355,6 +356,7 @@ class Known:
 
     def __init__(self, view):
         papers: dict[tuple, dict] = {}
+        self.events, self.index = view.events, None
         self.refusals: dict[str, list[dict]] = defaultdict(list)
         self.texts: dict[str, list[dict]] = defaultdict(list)
         for e in view.events:
@@ -378,6 +380,11 @@ class Known:
         w = where.get("lit_id")
         return next((e for e in mine if w in (e.get("absorbed") or []) and e["lit_id"] != w), None) or \
             next((e for e in mine if e["lit_id"] == w), None)
+
+    def gone(self, coll, sha: str) -> bool:
+        """Whether a file that isn't here was here before (lit_where), rather than still arriving."""
+        self.index = self.index or lit_where.Index(coll, self.events)
+        return self.index.missing(sha) == lit_where.GONE
 
     def refused(self, sha: str) -> set:
         """The identifiers of the papers a person said this file is not (`confirm no`, plan settled point 10)."""
@@ -480,14 +487,16 @@ class Tally:
     """What identify and resume did, for their line."""
 
     def __init__(self):
-        self.auto = self.agent = self.user = self.unsynced = self.other = self.queued = 0
+        self.auto = self.agent = self.user = self.unsynced = self.gone = self.other = self.queued = 0
 
     def line(self, prefix: str) -> str:
         out = (f"{prefix}: {files(self.auto + self.agent + self.user)}: {self.auto} settled by the automatic test, "
                f"{self.agent} for agents (lit collection batch --count), {self.user} for the user's list "
                "(lit collection review)")
         if self.unsynced:
-            out += f"; {self.unsynced} not synced here yet"
+            out += f"; {self.unsynced} {lit_where.AWAY[lit_where.ARRIVING]}"
+        if self.gone:
+            out += f"; {self.gone} {lit_where.AWAY[lit_where.GONE]}"
         if self.other:
             out += f"; {self.other} owned by another computer"
         if self.queued:
@@ -520,9 +529,9 @@ def route(sha: str, where: str, why: str = "", cands: list | None = None, *, aft
 def identify_one(coll, view, client, known: Known, sha: str, tally: Tally, after: str | None = None) -> str | None:
     """One file this computer owns, unidentified: a `.doc`, an unreadable file or a scan to the user; else its
     candidates, and an `auto` id when the automatic test gives a record, or the agents. A file whose text isn't here
-    yet is left. `after`: the time of its latest agent's answer, which a routing comes after (route). Returns
-    "auto", "agent", "user", or None when it left the file. Raises Deferred or Stopped (the caller queues the
-    file)."""
+    yet is left, and counted as gone when the file is gone from the collection too. `after`: the time of its latest
+    agent's answer, which a routing comes after (route). Returns "auto", "agent", "user", or None when it left the
+    file. Raises Deferred or Stopped (the caller queues the file)."""
     f = view.files[sha]
     if f.text is None:
         readable = [e for e in known.texts.get(sha, []) if e.get("text_sha256") and not e.get("unreadable")]
@@ -530,7 +539,10 @@ def identify_one(coll, view, client, known: Known, sha: str, tally: Tally, after
             route(sha, "user", "no text", after=after)
             tally.user += 1
             return "user"
-        tally.unsynced += 1
+        if not f.here and known.gone(coll, sha):
+            tally.gone += 1
+        else:
+            tally.unsynced += 1
         return None
     if f.text.get("scan"):
         route(sha, "user", "scan", after=after)

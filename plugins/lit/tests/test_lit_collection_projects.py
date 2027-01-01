@@ -248,7 +248,7 @@ def test_a_checkout_made_before_the_project_went_out_writes_nothing(tmp_path, co
     write(wt / "notes" / "paper.pdf", "%PDF-1.4 an invented file\n")
     assert lit("collection", "add", wt / "notes") == 0
     out = capsys.readouterr().out
-    assert "proj-a (declared in here, but declared out on " in out
+    assert "proj-a (declared in here, but was declared out on " in out
     assert len(events(coll)) == n
 
     (a / "lit.toml").write_text('collection = "in"\n', encoding="utf-8")

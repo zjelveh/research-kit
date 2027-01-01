@@ -179,7 +179,6 @@ class Screening:
         self._affected: dict[tuple, lit_criteria.Affected] = {}
         self._populations: dict[str, list[str]] = {}
         self._pdfs: dict[str, str] = {}
-        self._logged = None                         # what calls.jsonl says of the papers' files, read when asked for
 
     # -- papers and their decisions ------------------------------------------------------------------------------------
     def papers(self) -> list[str]:
@@ -226,22 +225,14 @@ class Screening:
                      and (last is None or moment(row["time"]) > last)), "")
 
     def current_pdf(self, wid: str) -> str:
-        """The SHA-256 of the paper's file, or "" when it has none: read from the file, or, since a run can be on a
-        computer without its PDFs, as calls.jsonl says."""
+        """The SHA-256 of the paper's file, or "" when it has none: read from the file in the run, or, when that isn't
+        the paper's or isn't there, as calls.jsonl says (lit_runfiles.current_sha)."""
         wid = self._resolve(wid)
         if wid not in self._pdfs:
-            self._pdfs[wid] = self._pdf(wid) if has_file(self.works[wid]["retrieval"]) else ""
+            import lit_runfiles
+            self._pdfs[wid] = lit_runfiles.current_sha(self._store, wid) if has_file(self.works[wid]["retrieval"]) \
+                else ""
         return self._pdfs[wid]
-
-    def _pdf(self, wid: str) -> str:
-        import lit_retrieval
-        path = self._store.run / "pdfs" / f"{wid}.pdf"
-        if path.is_file():
-            return lit_retrieval.digest(path)
-        if self._logged is None:
-            self._logged = lit_retrieval.file_lines(self._store.calls(), self.retired)
-        line = self._logged(wid) or {}
-        return line.get("sha256") or line.get("file_sha256") or ""
 
     # -- the decisions that count, at either stage (§6) --------------------------------------------------------------
     def _full(self, was: str, stage: str, but: set = frozenset()) -> tuple[dict, ...] | None:
@@ -1014,7 +1005,8 @@ def close(store, bid: str) -> None:
 def finish(store) -> None:
     """What a command that stopped part-way left of the papers' files: a wrong document taken out halfway is out."""
     import lit_retrieval
-    if (store.run / "pdfs").is_dir():
+    import lit_where
+    if (store.run / "pdfs").is_dir() or lit_where.of(store).uses:
         lit_retrieval.recover(store)
 
 

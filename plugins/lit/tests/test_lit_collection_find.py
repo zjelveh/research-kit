@@ -150,7 +150,7 @@ def test_find_shows_files_and_sightings(coll, capsys):
     sha = put_text(coll, b"widgets", [page("Invented widget study in small towns")])
     ided(sha, ONE)
     far = "f" * 64                                         # a file whose bytes haven't synced here
-    c().append("file", sha256=far, bytes=10, ext="pdf", pages=3,
+    c().append("file", sha256=far, bytes=10, ext="pdf", pages=3, whole=False,
                **{"from": {"project": B, "path": "notes/lit/pdfs/doe.pdf", "sources": False}})
     ided(far, ONE)
     me = first.rsplit(":", 1)[0]
@@ -217,7 +217,7 @@ def test_show_by_any_identifier_or_sha256(coll, capsys):
     sha = put_text(coll, b"widgets", [page("Invented widget study in small towns")])
     ided(sha, ONE, rule="page 1: title, first author, year")
     far = "e" * 64
-    c().append("file", sha256=far, bytes=10, ext="pdf", pages=3,
+    c().append("file", sha256=far, bytes=10, ext="pdf", pages=3, whole=False,
                **{"from": {"project": B, "run": RUN, "lit_id": "W0004"}})
     agent = ided(far, ONE, by="agent", evidence={"title": "Invented widget study", "author": "Doe", "year": "2019"})
     me = agent.rsplit(":", 1)[0]
@@ -353,7 +353,7 @@ def test_find_lists_a_paper_s_other_versions_and_parts(coll, capsys):
     c().append("part", sha256=pre, relation="version", of={"identifiers": ["doi:10.5555/w.1"]}, by="agent",
                evidence={}, replaces=[])
     far = "e" * 64                                      # a part whose bytes haven't synced here
-    c().append("file", sha256=far, bytes=10, ext="pdf", pages=2,
+    c().append("file", sha256=far, bytes=10, ext="pdf", pages=2, whole=False,
                **{"from": {"project": A, "path": "notes/lit/pdfs/appendix.pdf", "sources": False}})
     c().append("part", sha256=far, relation="part", of={"identifiers": ["doi:10.5555/w.1"]}, by="user",
                answer="part of doi:10.5555/w.1", replaces=[])
@@ -370,3 +370,37 @@ def test_find_lists_a_paper_s_other_versions_and_parts(coll, capsys):
     one = json.loads(out(capsys, "show", "doi:10.5555/w.1", "--json"))
     assert [(f["sha256"], f["relation"]) for f in one["files"]] == [(own, None)]
     assert [(f["sha256"], f["relation"]) for f in one["parts"]] == [(pre, "version"), (far, "part")]
+
+
+# -- a file that isn't here: gone, or arriving (collection wiring spec §2) ---------------------------------------------
+
+def test_a_file_that_is_gone_is_told_from_one_that_is_arriving(coll, tmp_path, monkeypatch, capsys):
+    """The files of one paper: one is here, one was here and is gone, two are another computer's."""
+    from collection_kit import computer
+    held(ONE)
+    here = put_text(coll, b"widgets", [page("Invented widget study in small towns")])
+    gone = put_text(coll, b"widgets, later", [page("Invented widget study in small towns, corrected")])
+    with monkeypatch.context() as m:
+        computer(m, tmp_path, "host-b")
+        far = [put_text(coll, data, [page("Invented widget study in small towns, again")])
+               for data in (b"widgets, another", b"widgets, one more")]
+        for sha in (here, gone, *far):
+            ided(sha, ONE)
+    for sha in (gone, *far):
+        (coll / "files" / f"{sha}.pdf").unlink()
+    lost, late = "gone from the collection, or not synced back yet", "not synced here yet"
+    lines = out(capsys, "find", "invented").splitlines()
+    assert f"   files: {coll}/files/{here}.pdf (1 page); 2 {late}; 1 {lost}" in lines
+    shown = [x.split(", PDF")[0].strip() for x in out(capsys, "show", "doi:10.5555/w.1").splitlines() if ", PDF" in x]
+    assert shown == [f"{coll}/files/{here}.pdf", *(lost if s == gone else late for s in sorted((gone, *far)))]
+    [said] = [x for x in out(capsys, "text", "corrected").splitlines() if "PDF page" in x]
+    assert said == f"doi:10.5555/w.1, PDF page 1 ({lost})"
+    assert all(x == f"doi:10.5555/w.1, PDF page 1 ({late})" for x in out(capsys, "text", "again").splitlines()
+               if "PDF page" in x)
+    states = {here: None, gone: "gone", **dict.fromkeys(far, "arriving")}
+    [found] = json.loads(out(capsys, "find", "invented", "--json"))
+    one = json.loads(out(capsys, "show", "doi:10.5555/w.1", "--json"))
+    passages = json.loads(out(capsys, "text", "invented", "--json"))
+    for files in (found["files"], one["files"], passages):
+        assert {f["sha256"]: f.get("missing") for f in files} == states
+        assert all((f["path"] is None) == ("missing" in f) for f in files)

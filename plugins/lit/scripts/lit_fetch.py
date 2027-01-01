@@ -1,5 +1,5 @@
 """lit fetch (lit spec §6.1, §5.4). For each selected paper, by priority, across all its versions:
-1. a file already in pdfs/ (the paper is skipped);
+1. a file that the paper has already (the paper is skipped);
 2. OpenAlex's pdf_urls, then S2's openAccessPdf (asked in batches first, with OpenAlex's locations);
 3. a record's URL that ends in .pdf;
 4. arXiv;
@@ -9,7 +9,10 @@ Every try is logged; a file that fails the identity check goes to pdfs/rejected/
 URL) is asked once a command, and one a past run answered for good (paywalled, not-found, wrong-paper) isn't asked
 again. Crossref's updated-by is read for every selected paper with a DOI (retractions). Only index records' ids are
 used: a known.csv row's or an agent's may be wrong. A deferral of a lookup lets the downloads go on; the command is then
-queued."""
+queued. In a project that uses lit's collection a download goes there and not into pdfs/, and nothing is asked while the
+collection can't be reached. There a paper without a file gets the collection's, when it has one, before the lookups or
+right after them (lit_collection_fetch); one whose file is still arriving is asked about at Crossref only; and a paper
+whose own file can't be opened here is named, and not downloaded again."""
 from __future__ import annotations
 
 import sys
@@ -17,25 +20,23 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lit_collection_fetch  # noqa: E402
 import lit_crossref  # noqa: E402
 import lit_identity  # noqa: E402
 import lit_merge  # noqa: E402
 import lit_openalex  # noqa: E402
 import lit_pdf  # noqa: E402
+import lit_runfiles  # noqa: E402
 import lit_s2  # noqa: E402
+import lit_where  # noqa: E402
 from lit_download import NOT_TRIED, Downloader, doi_url, on_host  # noqa: E402
 from lit_http import Deferred  # noqa: E402
-from lit_merge import NOT_INDEXED, arxiv_key, is_notice  # noqa: E402
+from lit_merge import arxiv_key, index_records  # noqa: E402
 from lit_retrieval import is_pdf_url, recover, tried_before, try_url  # noqa: E402
 from lit_store import has_file, num  # noqa: E402
 
 LANDINGS = 3
 INDEX_PAGES = ("openalex.org", "semanticscholar.org", "pubmed.ncbi.nlm.nih.gov", "arxiv.org")
-
-
-def index_records(row: dict, records: dict) -> list[dict]:
-    recs = [records[r] for r in row["records"].split() if r in records]
-    return sorted((r for r in recs if r["source"] not in NOT_INDEXED and not is_notice(r)), key=lit_merge.rank)
 
 
 def paper_ids(row: dict, records: dict) -> dict:
@@ -47,12 +48,14 @@ def paper_ids(row: dict, records: dict) -> dict:
     return ids
 
 
-def lookups(store, client, selected: list[str], works: dict, records: dict) -> Deferred | None:
+def lookups(store, client, selected: list[str], works: dict, records: dict,
+            arriving=frozenset()) -> Deferred | None:
     """OpenAlex's locations and S2's openAccessPdf for the selected papers without a file, and Crossref's updated-by
     (retractions, lit spec §5.4) for every selected paper with a DOI but no Crossref record of it; the answers added
-    as records. A deferral moves on to the next source; the first is returned."""
+    as records. Papers whose file is `arriving` in lit's collection need no link. A deferral moves on to the next
+    source; the first is returned."""
     ids = {w: paper_ids(works[w], records) for w in selected}
-    todo = [t for w, t in ids.items() if not has_file(works[w]["retrieval"])]
+    todo = [t for w, t in ids.items() if not has_file(works[w]["retrieval"]) and w not in arriving]
     first = None
     steps = [lambda: lit_openalex.by_ids(client, [t["openalex"] for t in todo if t["openalex"]], "fetch")
              + lit_openalex.by_dois(client, [t["doi"] for t in todo if t["doi"] and not t["openalex"]], "fetch"),
@@ -120,31 +123,51 @@ def label(value: str) -> str:
     return value.split(" ", 1)[0].rstrip(":")
 
 
+def in_order(selected: dict[str, int], papers) -> list[str]:
+    """The selected ones of these papers, by priority, then by ID."""
+    return sorted((w for w in selected if w in papers), key=lambda w: (selected[w], num(w)))
+
+
 def run(store, client) -> None:
     lit_pdf.need()
+    lit_where.need(store)
     recover(store)
     lit_merge.merge(store)
     works, records = store.works(), {r["id"]: r for r in store.records()}
-    first = lookups(store, client, [w for w in store.selected() if w in works], works, records)
+    look, chosen = lit_collection_fetch.Look(store), store.selected()
+    papers = [w for w in chosen if w in works]
+    look.look(in_order(chosen, papers), records)
+    first = lookups(store, client, papers, store.works(), records, look.arriving)
     lit_merge.merge(store)
     selected, works, records = store.selected(warn=False), store.works(), {r["id"]: r for r in store.records()}
+    look.look(in_order(selected, works), records)
+    works = store.works()
     dl, counts = Downloader(store, "fetch"), Counter()
     dl.answered.update(tried_before(store))
-    for wid in sorted(selected, key=lambda w: (selected[w], num(w))):
+    for wid in in_order(selected, selected):
         if wid not in works:
             print(f"fetch: {wid} is in selected.txt but not in works.csv; skipped", file=sys.stderr)
             continue
         if has_file(works[wid]["retrieval"]):
             value = works[wid]["retrieval"]
-        elif (store.run / "pdfs" / f"{wid}.pdf").exists():
+            if lit_where.of(store).uses and (f := lit_runfiles.paper_file(store, wid)).path is None:
+                print(f"fetch: {wid}: {f.why}; not downloaded again")
+            elif said := lit_runfiles.to_restore(store, wid):
+                print(f"fetch: {wid}: {said}; not downloaded again")
+        elif lit_runfiles.unfiled(store, wid):
             print(f"fetch: {wid}: pdfs/{wid}.pdf is there but lit didn't file it; file it with lit inbox --as")
-            continue
+            continue                                     # an old copy isn't the paper's file: it gets another one
+        elif wid in look.arriving:
+            look.wait(wid)
+            print(f"fetch: {wid}: {lit_collection_fetch.WAITS}")
+            continue                                     # its retrieval stays
         else:
             value = fetch_paper(store, dl, wid, works[wid], records)
             print(f"fetch: {wid}: {value}")
         counts[label(value)] += 1
     print("fetch: " + ", ".join(f"{counts[k]} {k}" for k in ("ok", "check", "scan", "missing"))
-          + f" of {len(selected)} selected")
+          + f" of {len(selected)} selected"
+          + (f"; {len(look.arriving)} {lit_collection_fetch.WAITS}" if look.arriving else ""))
     if first:
         raise first
 

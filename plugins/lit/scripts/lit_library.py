@@ -3,7 +3,8 @@ screening forwards) still without a file, in priority order,
 then by year (unknown last), each with its title, authors, year, venue, DOI or ISBN, a link and what was tried (each
 request by its last word, a person's included). A DOI's link (percent-encoded) goes through `library_proxy` when that
 is set; a paper without a DOI gets `library_search` with its title. The list is generated and never edited; hand
-notes about a paper go in notes.md. Scripts never use the proxy. The file is committed: no path goes in it."""
+notes about a paper go in notes.md. Scripts never use the proxy. The file is committed: no path goes in it. A paper that
+waits for a file of lit's collection (lit_collection_fetch) is listed apart, not among those to download."""
 from __future__ import annotations
 
 import sys
@@ -17,7 +18,7 @@ from lit_download import doi_url  # noqa: E402
 from lit_paths import LitError  # noqa: E402
 from lit_store import DECISIONS, has_file, num  # noqa: E402
 
-TRIES = ("download", "page", "inbox")
+TRIES = ("download", "page", "inbox", "collection")
 NO_SEARCH = "; set library_search in lit's settings for a catalogue link"
 
 
@@ -38,6 +39,8 @@ def tried(store) -> dict[str, str]:
         if not c.get("paper") or c["outcome"] in ("cached", "rate-limited"):
             continue
         wid = store.resolve(c["paper"], retired)
+        if c["service"] == "collection" and c["outcome"] == "deferred":
+            continue                                      # it waited for a file: no try
         if c["service"] in TRIES:                         # a person's confirm counts as the request's last word
             last[(wid, c.get("request") or c.get("url"))] = c["outcome"]
         elif c["service"] == "web" and c["purpose"] == "find" and c.get("agent_status"):
@@ -59,6 +62,22 @@ def tried(store) -> dict[str, str]:
     return out
 
 
+def waiting(store, papers: list[str]) -> set[str]:
+    """Those of these papers without a file that wait for one of lit's collection: the last answer about it was that it
+    is still arriving, and it isn't gone since."""
+    retired, last = store.retired(), {}
+    for c in store.calls():
+        if c.get("paper") and c["service"] == "collection":
+            last[store.resolve(c["paper"], retired), c.get("sha256")] = c["outcome"]
+    waits = [(w, sha) for (w, sha), outcome in last.items() if outcome == "deferred" and w in papers]
+    if not waits:
+        return set()
+    import lit_where
+    use = lit_where.of(store)
+    return {w for w, sha in waits if use.state == lit_where.IN
+            and use.answer(sha).state in (lit_where.ARRIVING, lit_where.HERE)}
+
+
 def library_text(store) -> str:
     try:
         settings, error = lit_paths.settings(), None
@@ -78,6 +97,15 @@ def library_text(store) -> str:
             out += [f"This list lacks the papers that the screening brought forward: {why}", ""]
             if not missing:
                 return "\n".join(out)
+    waits = waiting(store, missing)
+    missing, later = [w for w in missing if w not in waits], [w for w in missing if w in waits]
+    if later:
+        later = ["## Not to download: in lit's collection already", "",
+                 "Another computer stored these papers' files, and they weren't synced here at the last `lit fetch`. "
+                 "Run `lit fetch` again later.", "",
+                 *(f"- {w}: {works[w]['title'] or '(no title)'}" for w in later), ""]
+        if not missing:
+            return "\n".join(out + later)
     if not missing:
         return "\n".join(out + ["Nothing to download: every selected paper has a file." if selected
                                 else "No papers are selected yet: none in selected.txt, and none forwarded by lit "
@@ -97,4 +125,4 @@ def library_text(store) -> str:
                 f"- {ident}{where}",
                 f"- tried: {notes.get(w) or 'nothing yet (run lit fetch)'}"
                 + (f"; {row['retrieval']}" if row["retrieval"] else ""), ""]
-    return "\n".join(out)
+    return "\n".join(out + later)

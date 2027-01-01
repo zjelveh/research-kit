@@ -198,6 +198,22 @@ def work_key(work: dict) -> str:
     return json.dumps({k: work[k] for k in ("command", "strand", "key", "file") if k in work}, sort_keys=True)
 
 
+def busy(run: Path) -> bool:
+    """Whether another command has the run's lock now, for a command that only reads. It takes the lock for that moment
+    when no command has it, and writes nothing."""
+    try:
+        fd = os.open(Path(run) / LOCK, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
 def exit_code_for(exc: BaseException | None, store: "Store | None") -> int:
     """The exit code main() returns for this outcome (lit usage spec §8): one function for the end line and main()."""
     if exc is None:
@@ -222,6 +238,12 @@ class Store:
         self.loaded = None                 # lit_screen.load()'s Screening, until something it read is written
         self._decided = None               # the last decision's number, read once
         self._told = False                 # whether selected() has said why it adds no forwarded paper
+        self.use = None                    # whether the run's project uses lit's collection (lit_where.of), asked once
+        self.held = False                  # whether this command has the run's lock
+        self.looked: dict = {}             # what lit_runfiles.opened() found on a paper's file, and lit_inbox on
+                                           # a folder's, once a command
+        self.stored: set[str] = set()      # the SHA-256s of files that this command stored in lit's collection
+        self._kept: dict = {}              # what cached() made of the store's files
 
     @classmethod
     @contextlib.contextmanager
@@ -239,6 +261,7 @@ class Store:
             os.ftruncate(fd, 0)
             os.pwrite(fd, f"{command} {os.getpid()}\n".encode(), 0)
             store = cls(run)
+            store.held = True
             timed = command not in NOT_TIMED
             if timed:
                 import lit_http
@@ -269,16 +292,41 @@ class Store:
         finally:
             os.close(fd)                                   # closing releases the lock
 
+    def cached(self, what: str, make):
+        """make()'s answer from the calls, records, works and merges, kept under a name until one of them is written.
+        It is only read: a caller that changes it asks the store itself."""
+        if what not in self._kept:
+            self._kept[what] = make()
+        return self._kept[what]
+
     # -- calls.jsonl: one line per call, appended, never rewritten (lit spec §4) -----------------------------------
     def log_call(self, *, service: str, purpose: str, outcome: str, **fields) -> None:
         if outcome not in OUTCOMES:
             raise ValueError(f"not an outcome: {outcome!r}")
-        line = {"time": iso(_now()), "service": service, "purpose": purpose, "outcome": outcome, **fields}
+        when = self.later(fields["paper"]) if fields.get("by") and fields.get("paper") else iso(_now())
+        line = {"time": when, "service": service, "purpose": purpose, "outcome": outcome, **fields}
         append_jsonl(self.run / CALLS, {k: scrub(v, self.secrets) if isinstance(v, str) else v
                                         for k, v in line.items() if v is not None})
+        self._kept.clear()
 
     def calls(self) -> list[dict]:
         return read_jsonl(self.run / CALLS)
+
+    def later(self, *papers: str) -> str:
+        """The time of a new line about these papers that decides on a file (one with `by`), of a merge of them, or of a
+        screening's decision or batch: now, or, when that is later, a millisecond after the last such line or merge
+        about them. lit_retrieval.file_lines() orders a person's no and a merge by their times, and lit_screen a merge
+        and a decision, but this computer's clock can go back, and another one's can be ahead."""
+        def read() -> tuple[dict[str, dict], dict[str, datetime]]:
+            retired, last = self.retired(), {}
+            for wid, text in [(c["paper"], c["time"]) for c in self.calls() if c.get("by") and c.get("paper")] \
+                    + [(old, row["time"]) for old, row in retired.items()]:
+                wid, when = self.resolve(wid, retired), moment(text)
+                last[wid] = max(when, last.get(wid, when))
+            return retired, last
+        retired, last = self.cached("last", read)
+        return iso_ms(max([_now(), *(last[w] + timedelta(milliseconds=1)
+                                     for w in {self.resolve(p, retired) for p in papers} if w in last)]))
 
     # -- commands.jsonl: each command's start and end lines (lit usage spec §8), written by open() --------------------
     def commands(self) -> list[dict]:
@@ -329,6 +377,7 @@ class Store:
                 row["verify"] = rec["verify"]
             ids.append(row["id"])
         atomic(self.run / RECORDS, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        self._kept.clear()
         return ids
 
     # -- works.csv, retired.csv, distinct.csv (lit spec §4) ---------------------------------------------------------
@@ -338,6 +387,7 @@ class Store:
     def write_works(self, rows: dict[str, dict]) -> None:
         atomic(self.run / WORKS, csv_text(WORK_COLUMNS, [rows[w] for w in sorted(rows, key=num)]))
         self.loaded = None
+        self._kept.clear()
 
     def retired(self) -> dict[str, dict]:
         return {row["id"]: row for row in read_csv(self.run / RETIRED)}
@@ -348,19 +398,34 @@ class Store:
     def retire(self, old: str, kept: str, why: str) -> None:
         """Papers only merge, never split: the lower ID is kept, the other retired for good, and its files go to the
         kept paper (rehome). retired.csv is written first, so finish_retires() can end moves that stopped part-way.
-        Its time has milliseconds, as decisions and batches do: lit_screen tells what was made before a merge by it."""
-        append_csv(self.run / RETIRED, RETIRED_COLUMNS, {"id": old, "merged_into": kept, "time": iso_ms(_now()),
-                                                         "why": why})
+        Its time (later) has milliseconds, as decisions and batches do: lit_screen tells what was made before a merge by
+        it."""
+        row = {"id": old, "merged_into": kept, "time": self.later(old, kept), "why": why}
+        append_csv(self.run / RETIRED, RETIRED_COLUMNS, row)
         self.loaded = None
+        retired, last = self._kept["last"]          # what later() read, with this merge: many come in one command
+        self._kept.clear()
+        retired[old] = row
+        last[self.resolve(kept, retired)] = moment(row["time"])
+        self._kept["last"] = retired, last
         self.rehome(old, kept)
 
     def rehome(self, old: str, kept: str) -> None:
         """A retired paper's files moved to the paper it merged into. Its PDF (with its text and a scan's page image)
         becomes <kept>.pdf when the kept paper has none, else <kept>.prev.pdf, or <kept>.prev-<old>.pdf when that is
-        taken; its own earlier copies (<old>.prev*) take the next free names. No file is ever overwritten. Each set
-        moves its PDF first: a text or page image left behind without its PDF (a move that stopped) is deleted, and
-        lit_retrieval.recover() writes the kept paper's again."""
+        taken; its own earlier copies (<old>.prev*) take the next free names. A kept paper whose file is only in lit's
+        collection has one, and a file that a person refused for the paper goes to pdfs/rejected/
+        (lit_runfiles.takes_name). No file is ever overwritten. Each set moves its PDF first: a text or page image left
+        behind without its PDF (a move that stopped) is deleted, and lit_retrieval.recover() writes the kept paper's
+        again. The texts and page images of files in the collection (<old>-<12 hex>.txt and -p1.png), named by the
+        retired paper, are deleted: they can be made again under the kept one's name."""
+        import lit_runfiles
         pdfs = self.run / "pdfs"
+        made = re.compile(rf"{re.escape(old)}-[0-9a-f]{{12}}(?:\.txt|-p1\.png)")
+        for p in pdfs.iterdir() if pdfs.is_dir() else ():
+            if made.fullmatch(p.name):
+                p.unlink(missing_ok=True)
+        takes = lit_runfiles.takes_name(self, kept, old)
         stems = [old] + sorted({p.name.removesuffix(ext) for p in pdfs.glob(f"{old}.prev*") for ext in PAPER_FILES
                                 if p.name.endswith(ext)})
         for stem in stems:
@@ -368,7 +433,7 @@ class Store:
                 for ext in BESIDE:
                     (pdfs / f"{stem}{ext}").unlink(missing_ok=True)
                 continue
-            to = kept if stem == old and not (pdfs / f"{kept}.pdf").exists() else free_stem(pdfs, kept, old)
+            to = kept if stem == old and takes else free_stem(pdfs, kept, old)
             os.replace(pdfs / f"{stem}.pdf", pdfs / f"{to}.pdf")
             for ext in BESIDE:
                 if (pdfs / f"{stem}{ext}").exists():
@@ -395,8 +460,8 @@ class Store:
         return wid
 
     def set_retrieval(self, wid: str, value: str) -> None:
-        """A paper's retrieval (lit spec §6.1): ok (script), ok (agent link), ok (library), check, scan, or
-        missing: <last outcome>."""
+        """A paper's retrieval (lit spec §6.1): ok (script), ok (agent link), ok (library), ok (collection),
+        check, scan, or missing: <last outcome>."""
         rows = self.works()
         if wid not in rows:
             raise LitError(f"{wid}: no such paper in works.csv")
@@ -475,7 +540,8 @@ class Store:
     def add_batch(self, **fields) -> str:
         """Log a batch whose file is written: stage, purpose, lens, criteria, papers, file. Returns its id."""
         bid = self.next_batch()
-        append_jsonl(self.run / BATCHES, {"id": bid, "event": "open", "time": iso_ms(_now()), **fields})
+        append_jsonl(self.run / BATCHES, {"id": bid, "event": "open", "time": self.later(*fields.get("papers", ())),
+                                          **fields})
         self.loaded = None
         return bid
 
@@ -500,7 +566,7 @@ class Store:
         if self._decided is None:
             self._decided = max((int(d["id"][1:]) for d in self.decisions()), default=0)
         did = f"D{self._decided + 1:05d}"
-        append_jsonl(self.run / DECISIONS, {"id": did, "time": iso_ms(_now()), "paper": paper, "stage": stage,
+        append_jsonl(self.run / DECISIONS, {"id": did, "time": self.later(paper), "paper": paper, "stage": stage,
                                             "batch": batch, "by": by, "criteria": criteria, "decision": decision,
                                             "code": code, "note": note, **more})
         self._decided += 1

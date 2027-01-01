@@ -7,7 +7,7 @@
 - **Going out is dated.** out_commit() is the commit that declared a project out (the latest that changed its
   lit.toml's `collection` to "out", else HEAD), kept in the `project-out` event for people to read. declared_since()
   is when a checkout's lit.toml was last committed (its file's time outside git): a checkout whose lit.toml was last
-  committed before the project went out (an older branch) doesn't bring it back in (lit_collection_db.blocked). A
+  committed before the project went out (an older branch) doesn't bring it back in (lit_where.blocked). A
   commit's time survives an amend, a rebase or a squash as a time after the `project-out`, so the project can come
   back in.
 - **No declaration means out.** Nothing of such a project goes to the collection, and nothing is read from it.
@@ -15,10 +15,12 @@
   `git rev-parse --git-common-dir`. So a linked worktree, and a project in a subfolder of its repository, take the
   repository's name. Outside git, the name is the one given with `--project`; inside git, `--project` is refused.
 - **What can't be computed is out:** a bare repository, a git folder kept apart from its checkout (a bare
-  repository's worktree, a separate git folder, a submodule), a temporary folder, and a folder outside git with no
-  `--project`.
+  repository's worktree, a separate git folder, a submodule), a folder with a .git on the way up where git doesn't
+  answer (dot_git), a shallow clone, which lacks the first commits, a temporary folder, and a folder outside git with
+  no `--project`.
 - **No file is read through a link** (lit 0.7.1, the user 2026-12-21): through_link() finds a link on the way to a
-  path, the path itself included, so that add, sync and a run's command refuse it (link_said()).
+  path, the path itself included, so that add, sync and a run's command refuse it (link_said()). The one file that a
+  person named to the kit's `add` is the exception (lit_collection_put).
 - **lit never writes lit.toml.** Declaring is the project's own change, made in that project's session with the
   user's OK; lit prints the line to add (line())."""
 from __future__ import annotations
@@ -77,6 +79,12 @@ def _git(folder: Path, *args: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def dot_git(folder: Path) -> Path | None:
+    """The first folder from a real folder up that has a .git, whatever git says of it. A project is in git there, also
+    when git isn't installed, or refuses a folder of another user."""
+    return next((f for f in (folder, *folder.parents) if os.path.lexists(f / ".git")), None)
+
+
 def declaration(start: Path) -> tuple[str | None, Path | None]:
     """Outside git: the first lit.toml from `start` up, its answer and its folder."""
     for folder in (start, *start.parents):
@@ -113,10 +121,14 @@ def project_of(path: Path, name: str | None = None) -> Project:
             return Project(None, None, (), None, True, folder, "it is in a bare repository")
         if inside[1:2] == ["true"]:
             return Project(None, None, (), None, True, folder, "it is inside a git folder, not a checkout")
+        if dot_git(folder) is not None:
+            return Project(None, None, (), None, True, folder, no_answer(folder))
         if not name:
             return Project(None, None, (), None, False, folder, "it is outside git, and no --project gives its name")
         declared, at = declaration(folder)
         return Project(name, at or folder, (), declared, False, at or folder, "")
+    if dot_git(folder) != Path(top).resolve():              # git went past a .git that it can't read
+        return Project(None, None, (), None, True, folder, no_answer(folder))
     if name:
         raise LitError(f"--project is for a folder outside git; {path} is in a git repository, whose name lit "
                        "computes")
@@ -126,10 +138,20 @@ def project_of(path: Path, name: str | None = None) -> Project:
         return Project(None, None, (), None, True, folder,
                        f"its git folder ({common}) is kept apart from the checkout, as in a bare repository's worktree, "
                        "a separate git folder or a submodule")
+    shallow = _git(folder, "rev-parse", "--is-shallow-repository")
+    if shallow == "true":
+        return Project(None, None, (), None, True, Path(top), "it is a shallow clone, without the first commits, which "
+                       "tell a project from another: `git fetch --unshallow` gets them")
+    if shallow is None:
+        return Project(None, None, (), None, True, folder, no_answer(folder))
     roots = tuple(sorted((_git(folder, "rev-list", "--max-parents=0", "HEAD") or "").split()))
     path_toml = Path(top) / FILE
     declared = _read(path_toml) if path_toml.is_file() else None      # only the top folder's counts inside git
     return Project(common.parent.name, Path(top), roots, declared, True, Path(top), "")
+
+
+def no_answer(folder: Path) -> str:
+    return f"there is a .git in {dot_git(folder)}, and git doesn't answer there"
 
 
 def nested(path: Path) -> list[Path]:
@@ -175,6 +197,17 @@ def out_commit(p: Project) -> str | None:
             break
         found = commit
     return found or _git(p.root, "rev-parse", "HEAD")
+
+
+def outdated_out(p: Project) -> bool:
+    """Whether a checkout's `out` is an older declaration than the repository's newest, on any branch, and that one
+    says `in`: a worktree on a branch from before the project joined. False for an `out` that isn't committed yet, or
+    that is on top of the `in`, whatever the commits' times say."""
+    if not p.git or p.root is None or _git(p.root, "status", "--porcelain", "--ignored", "--", FILE) != "":
+        return False
+    newest = _git(p.root, "log", "--all", "-1", "--format=%H", "--", FILE)
+    return bool(newest) and _declared_at(p.root, newest) == "in" \
+        and _git(p.root, "merge-base", "--is-ancestor", newest, "HEAD") is None
 
 
 def git_dir(path: Path) -> Path | None:

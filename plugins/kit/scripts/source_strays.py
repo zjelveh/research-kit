@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib import KitError, claude_config_dir, git  # noqa: E402
+from source_collection import says_in  # noqa: E402
 from source_files import have, kind, page, pdf_info, sha256  # noqa: E402
 from source_library import Library, git_env  # noqa: E402
 
@@ -146,8 +147,9 @@ def session_folders(lib: Library, session: str | None) -> tuple[list[Path], list
 # -- what is left out ------------------------------------------------------------------------------------------------
 
 def project_files(lib: Library) -> dict[int, list[Path]]:
-    """The project's files by size, in the checkout that holds the sources. Its linked worktrees are passed over, since
-    what is only there goes with them; so are links, and Claude Code's own folders when they are in the project."""
+    """The project's files by size, in the checkout that holds the sources, and those that are only in lit's collection.
+    Its linked worktrees are passed over, since what is only there goes with them; so are links, and Claude Code's own
+    folders when they are in the project."""
     out: dict[int, list[Path]] = {}
     apart = {temporary_root().resolve(), claude_config_dir().resolve()}
     for folder, dirs, files in os.walk(lib.home):
@@ -159,6 +161,9 @@ def project_files(lib: Library) -> dict[int, list[Path]]:
                 at = (here / name).lstat()
                 if stat.S_ISREG(at.st_mode):
                     out.setdefault(at.st_size, []).append(here / name)
+    for path in {*lib.collected().values()}:
+        with contextlib.suppress(OSError):
+            out.setdefault(path.stat().st_size, []).append(path)
     return out
 
 
@@ -273,6 +278,11 @@ def strays(lib: Library, every: bool = False, names: bool = False, ignore: str |
         Ignored(lib).add(Path(ignore))
         print(f"sources: ignored from now on: {ignore}")
         return 0
+    try:
+        lib.read_index(save=False)                      # what is only in lit's collection is found by its rows
+    except KitError:
+        if says_in(lib):
+            raise
     session = None if every else os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
     if session == "":
         raise KitError("this session's id isn't known (CLAUDE_CODE_SESSION_ID isn't set): use strays --all")

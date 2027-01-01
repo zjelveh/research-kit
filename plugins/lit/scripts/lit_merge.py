@@ -185,15 +185,21 @@ def merge(store) -> dict:
     """Group, assign paper IDs (the lower kept, new ones after the highest ever used), retire, and write works.csv.
     A paper's row is built from every row now its own: the papers it keeps and retires, and any that retired.csv
     already folds into them (a crash between `lit link`'s two writes leaves one in works.csv), so their retrieval,
-    which goes with the file retire() moved, isn't lost. Files a retire() that stopped left behind move on first."""
+    which goes with the file retire() moved, isn't lost. The rows are in the order in which lit_retrieval.file_lines()
+    asks the papers for the file, since the first one with a file gives the retrieval. Files a retire() that stopped
+    left behind move on first."""
     store.finish_retires()
     g = group(store)
     records = {r["id"]: r for r in store.records()}
     works = store.works()
-    before = store.retired()
-    folded: dict[str, list[str]] = defaultdict(list)                    # the rows that are now each paper's
-    for w in works:
-        folded[store.resolve(w, before)].append(w)
+    into: dict[str, list[str]] = defaultdict(list)                      # the papers that merged into each one
+    for old, row in store.retired().items():
+        into[row["merged_into"]].append(old)
+
+    def folded(w: str) -> list[str]:
+        """The rows that are now a paper's: its own, then those of each paper that merged into it."""
+        return [w] * (w in works) + [x for old in into.get(w, ()) for x in folded(old)]
+
     members: dict[str, list[str]] = defaultdict(list)
     for rid in records:
         members[g.find(rid)].append(rid)
@@ -208,7 +214,7 @@ def merge(store) -> dict:
             store.retire(old, wid, next((why for papers, why in g.joins if old in papers), "merged"))
             retired.append((old, wid))
         rids = sorted(members[root], key=rid_num)
-        prev = sorted((w for kept in ws for w in folded[kept]), key=lambda w: (w != wid, num(w)))
+        prev = [w for kept in ws for w in folded(kept)]
         rows[wid] = paper_row(wid, [records[r] for r in rids], [works[w] for w in prev])
     possible_versions(rows, set(store.selected(warn=False)) | {w for w, row in rows.items() if row["known"]},
                       store.distinct())
@@ -231,6 +237,12 @@ def completeness(r: dict) -> int:
 def rank(r: dict) -> tuple:
     """The published version first, then the most complete record; known and web records last."""
     return preprint(r), r["source"] in NOT_INDEXED, -completeness(r), rid_num(r["id"])
+
+
+def index_records(row: dict, records: dict) -> list[dict]:
+    """A paper's index records, the best first: not known.csv's or an agent's, whose IDs may be wrong, and no notice."""
+    recs = [records[r] for r in row["records"].split() if r in records]
+    return sorted((r for r in recs if r["source"] not in NOT_INDEXED and not is_notice(r)), key=rank)
 
 
 def shown(v) -> str:

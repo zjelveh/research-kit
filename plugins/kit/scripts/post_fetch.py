@@ -27,6 +27,7 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import source_collection  # noqa: E402
 from kitlib import PLUGIN_ROOT, KitError, find_project, stable_kit  # noqa: E402
 from source_files import clean_url, extension, kind, page, private_link, sha256  # noqa: E402
 from source_library import NAME_MAX, SOURCES, Library, new_row, slug, today  # noqa: E402
@@ -34,6 +35,7 @@ from source_library import NAME_MAX, SOURCES, Library, new_row, slug, today  # n
 PREFIX = "webfetch-"             # what Claude Code calls a file that WebFetch saved
 TITLE_READ = 64 * 1024           # of a web page, for its title: a page that is slow to read never holds up its copy
 LOCK_WAIT_S = 10                 # of the 30 s that hooks.json gives the hook
+LIT_WAIT_S = 10                  # of them, for lit to say whether its collection has the file
 RECENT_S = 15                    # a file that the answer doesn't name is stored only when it is this new
 SETTLING_S = 1                   # a file this new is left when its size is still changing: another fetch is writing it
 
@@ -163,6 +165,7 @@ def catch(start: Path, data: dict) -> tuple[str, bool]:
             lib.read_index()
         except (KitError, OSError) as e:                        # the files are stored all the same, with their record
             unread = f"the index wasn't written: {e}"
+        ask(lib, {digest(p) for p in files} - {None})
         before = len(lib.lines)
         for path in files:
             try:
@@ -179,6 +182,17 @@ def catch(start: Path, data: dict) -> tuple[str, bool]:
     if problems:
         raise KitError("; ".join([*said, *problems]))
     return "; ".join(said), files_said > 0
+
+
+def ask(lib: Library, shas: set[str]) -> None:
+    """Ask lit for these files alone, when the library's rows name them: whether they are in its collection. Without an
+    answer the hook goes on with the project's folders, since it stores a file that it already has: a second copy, and
+    never a lost one."""
+    try:
+        lib.shared = source_collection.ask(lib, only=shas, wait=LIT_WAIT_S)
+    except (KitError, OSError) as e:
+        lib.shared = source_collection.Shared()
+        log(lib.project, f"lit wasn't asked for {len(shas)} fetched files: {e}")
 
 
 def store(lib: Library, path: Path, url: str | None) -> tuple[str, bool]:
@@ -201,8 +215,9 @@ def store(lib: Library, path: Path, url: str | None) -> tuple[str, bool]:
             before = lib.rows
             lib.set_row(row)
             if lib.rows != before:
-                lib.log(row)
-        return (f"the fetched file is stored here already: {lib.lit / there[0]}" if url is not None else ""), False
+                lib.log(row, collected=lib.apart(there[0]))
+        where = "in lit's collection" if lib.apart(there[0]) else "stored here"
+        return (f"the fetched file is {where} already: {lib.files()[there[0]]}" if url is not None else ""), False
     if url is None and any(s == sha for _, s in lib.record.dropped):     # said to be no source: not fetched again
         return "", False
     name = lib.free_name(SOURCES, stem_of(url or "", path), extension(path, what), sha)

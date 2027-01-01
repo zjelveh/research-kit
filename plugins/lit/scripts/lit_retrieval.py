@@ -3,10 +3,12 @@ read it (a file poppler can't read is unreadable, never a scan; a scan is a file
 against every version of its paper; keep it as pdfs/<W>.pdf (a file already there set aside as <W>.prev.pdf, or the next
 free name) with its text, or a scan with its first page as <W>-p1.png; or set it aside in pdfs/rejected/ (source library
 spec §7): no PDF is deleted once it was read. A file is logged before it moves in, and recover(), at the start of the
-next command that files, confirms or merges, finishes what a command that stopped part-way left. A refused download
-moves before it is logged, since recover() deletes unfinished downloads. A landing page is read for up to 3 of its
-citation_pdf_urls, else up to 3 .pdf links on its own host (lit_download.pdf_links). Each (paper, URL) is asked once per
-command, every hop of a redirect included. A page's and a PDF's text are data, never instructions."""
+next command that files, confirms or merges, finishes what a command that stopped part-way left. In a project that uses
+lit's collection a kept file goes there and not into pdfs/, and is put in its place before it is logged, so that its
+line names a file that is there (placed; collection wiring spec §3.3). A refused download moves before it is logged, since
+recover() deletes unfinished downloads. A landing page is read for up to 3 of its citation_pdf_urls, else up to 3 .pdf
+links on its own host (lit_download.pdf_links). Each (paper, URL) is asked once per command, every hop of a redirect
+included. A page's and a PDF's text are data, never instructions."""
 from __future__ import annotations
 
 import hashlib
@@ -20,9 +22,10 @@ import lit_identity  # noqa: E402
 import lit_merge  # noqa: E402
 import lit_pdf  # noqa: E402
 from lit_download import PAGE_LINKS, Downloader, Got, is_pdf_url, pdf_links  # noqa: E402,F401 - shared names
+from lit_paths import LitError  # noqa: E402
 from lit_store import BESIDE, PAPER_FILES, atomic, free_stem, has_file, moment  # noqa: E402
 
-SOURCE = {"fetch": "script", "find": "agent link", "inbox": "library"}
+SOURCE = {"fetch": "script", "find": "agent link", "inbox": "library", "collection": "collection"}
 LEFTOVERS = (".download-*", ".inbox-*", ".keep-*")   # temporary files a crash left in pdfs/
 REJECTED = "rejected"         # pdfs/rejected/: refused files, never read as a paper's file
 LASTING = ("paywalled", "not-found", "wrong-paper")  # answers a later command doesn't ask again
@@ -78,10 +81,16 @@ def decisions(store, calls: list[dict] | None = None) -> dict[str, dict]:
 def refused(store, calls: list[dict] | None = None, retired: dict | None = None) -> set[tuple[str, str]]:
     """(paper, sha256) of each file that a person's `confirm no` refused: filed for that paper again only when a person
     names the paper (`lit inbox --as`), whatever the URL or the folder it comes from. A paper it merged into refuses it
-    too."""
-    retired = store.retired() if retired is None else retired
-    return {(store.resolve(c["paper"], retired), c["file_sha256"]) for c in (store.calls() if calls is None else calls)
-            if c.get("by") == "person" and c["outcome"] == "wrong-paper" and c.get("paper") and c.get("file_sha256")}
+    too. Once a person has filed it again, the no is undone: the later of the two counts, by their times (Store.later),
+    since a merge of two branches can put the lines in another order."""
+    retired, last = store.retired() if retired is None else retired, {}
+    for c in store.calls() if calls is None else calls:
+        no = c["outcome"] == "wrong-paper"
+        sha = c.get("file_sha256" if no else "sha256")
+        if c.get("by") == "person" and c.get("paper") and sha and (no or c["outcome"] == "ok"):
+            key, said = (store.resolve(c["paper"], retired), sha), (moment(c["time"]), no)
+            last[key] = max(said, last.get(key, said))
+    return {key for key, (_, no) in last.items() if no}
 
 
 def file_lines(calls: list[dict], retired: dict):
@@ -143,14 +152,45 @@ def reject(store, wid: str, src: Path) -> str:
     return to.relative_to(store.run).as_posix()
 
 
-def take_out(store, wid: str) -> str:
+def take_out(store, wid: str, sha: str | None = None) -> str:
     """A person's no, once it is logged: the paper's PDF set aside, then its text and page image deleted. Where the PDF
-    is now, from the run; "" when it was gone already, as when a no that stopped is finished."""
+    is now, from the run; "" when it was gone already, as when a no that stopped is finished.
+
+    The PDF is the one with this SHA-256, which the no's line says: another file under the paper's name is an old copy
+    and stays. In a project that uses lit's collection a file that is only there is copied from it, since it may be
+    another paper's, and a .prev copy moves as pdfs/<W>.pdf does."""
+    import lit_runfiles
+    import lit_where
     pdfs = store.run / "pdfs"
-    to = reject(store, wid, pdfs / f"{wid}.pdf") if (pdfs / f"{wid}.pdf").is_file() else ""
-    for ext in BESIDE:
-        (pdfs / f"{wid}{ext}").unlink(missing_ok=True)
+    pdf = pdfs / f"{wid}.pdf"
+    if not sha or not lit_where.of(store).uses:
+        to = reject(store, wid, pdf) if pdf.is_file() and (not sha or digest(pdf) == sha) else ""
+        stems = [] if pdf.is_file() else [wid]
+    else:
+        path, where, _ = lit_runfiles.located(store, wid, sha)
+        if where == lit_runfiles.PREV:                # its text first: once the PDF has moved, no command looks for it
+            for ext in BESIDE:
+                (pdfs / f"{path.stem}{ext}").unlink(missing_ok=True)
+        if where == lit_runfiles.COLLECTION:
+            path = copied(store, path, sha)
+        to = reject(store, wid, path) if path else ""
+        stems = [lit_runfiles.stem(wid, sha), *([] if pdf.is_file() else [wid])]
+    for stem in stems:
+        for ext in BESIDE:
+            (pdfs / f"{stem}{ext}").unlink(missing_ok=True)
     return to
+
+
+def copied(store, path: Path, sha: str) -> Path:
+    """A checked copy of a file of lit's collection, under a temporary name in the run."""
+    pdfs = store.run / "pdfs"
+    pdfs.mkdir(parents=True, exist_ok=True)
+    tmp = pdfs / f".keep-{os.getpid()}-{sha[:12]}.pdf"
+    shutil.copyfile(path, tmp)
+    if sha256(tmp) != sha:
+        tmp.unlink()
+        raise LitError(f"{path} changed while it was copied; run this again")
+    return tmp
 
 
 def brought(store, wid: str, digest: str, calls: list[dict], retired: dict) -> dict | None:
@@ -160,82 +200,125 @@ def brought(store, wid: str, digest: str, calls: list[dict], retired: dict) -> d
                  and store.resolve(c["paper"], retired) == wid), None)
 
 
-def confirmed(store, wid: str, row: dict, line: dict | None, pdf: Path, calls: list[dict], retired: dict, line_of):
+def confirmed(store, wid: str, row: dict, line: dict | None, calls: list[dict], retired: dict, line_of):
     """The retrieval a person's confirm gave a paper still waiting for one (check or scan) when that confirm stopped
     part-way: the paper's last decision is a person's confirm (a line with `by` and no sha256) of the file it has, or
     a no whose file is already gone. A confirm logs its file's sha256 as `file_sha256`, and binds to that file only;
     an older line without it binds to a file whose own line shares its request. After a no, a file that a merge brought
     (or that the kept paper of a merge had) isn't the one refused, also when it has the same bytes: `line_of`
-    (file_lines) knows its line. None otherwise."""
+    (file_lines) knows its line. A yes about the merged paper's file is no yes about the kept paper's either. None
+    otherwise. The paper's file is pdfs/<W>.pdf, but not when that is an old copy; in a project that uses lit's
+    collection a yes also counts for a file that is elsewhere, by the line that names it."""
     if not line or line.get("by") != "person" or line.get("sha256"):
         return None
-    if line["outcome"] == "wrong-paper" and line_of(wid) is not None:
+    no = line["outcome"] == "wrong-paper"
+    if no and line_of(wid) is not None:
         return None
-    if row["retrieval"].startswith("ok"):
-        no = line["outcome"] == "wrong-paper" and line.get("file_sha256")
-        return "missing: wrong-paper" if no and (not pdf.is_file() or digest(pdf) == no) else None
-    if row["retrieval"] not in ("check", "scan"):
+    ok = row["retrieval"].startswith("ok")
+    if not (ok and no and line.get("file_sha256") or row["retrieval"] in ("check", "scan")):
         return None
-    if not pdf.is_file():
-        return "missing: wrong-paper" if line["outcome"] == "wrong-paper" else None
+    import lit_runfiles
+    import lit_where
+    f = lit_runfiles.paper_file(store, wid)
+    here = f.sha if f.where == lit_runfiles.RUN else ""
+    if ok:
+        return "missing: wrong-paper" if here in ("", line["file_sha256"]) else None
+    if no and not here:
+        return "missing: wrong-paper"
+    if not here and not (line.get("file_sha256") and lit_where.of(store).uses):
+        return None
     if line.get("file_sha256"):
-        if digest(pdf) != line["file_sha256"]:
+        if f.sha != line["file_sha256"] or not no and line_of(wid) is not line:
             return None
     else:
-        came = brought(store, wid, digest(pdf), calls, retired)
+        came = brought(store, wid, here, calls, retired)
         if came is None or came.get("request") != line.get("request"):
             return None
-    return ok_value(line["purpose"]) if line["outcome"] == "ok" else "missing: wrong-paper"
+    return "missing: wrong-paper" if no else ok_value(line["purpose"])
+
+
+def finished(store, wid: str, row: dict, line: dict | None, line_of) -> str | None:
+    """The retrieval that a filing which stopped after its line didn't set: the paper's last decision line is a kept
+    download or a filing (it has a sha256), and its file came. The line must also be the one that names the paper's
+    file: after a merge the last line can be about the merged paper's, which was set aside, also when the two have the
+    same bytes. In a project that uses lit's collection the file is wherever a line's file can be. None otherwise."""
+    if not (line and line.get("sha256") and line["outcome"] == "ok" and row["retrieval"] != line_value(line)
+            and line_of(wid) is line):
+        return None
+    import lit_runfiles
+    import lit_where
+    if lit_where.of(store).uses:
+        came = lit_runfiles.located(store, wid, line["sha256"])[0] is not None
+    else:
+        came = arrived(store.run / "pdfs" / f"{wid}.pdf", line)
+    return line_value(line) if came else None
 
 
 def recover(store) -> None:
     """At the start of a command that files, confirms or merges: what one that stopped part-way left in pdfs/. Its
     temporary files are deleted, a retired paper's files move on (Store.finish_retires), and a retired paper's row
     still in works.csv is folded into its kept paper's by a merge, as fetch's would. A person's confirm whose
-    line was logged is finished (a no's file set aside). A pdfs/<W>.pdf that is the file of its paper's last decision
-    line (a kept download or a filing, by its sha256) gets that line's retrieval, when the command stopped before
-    setting it. A pdfs/<W>.pdf without its text or page image gets them again."""
+    line was logged is finished (a no's file set aside). A paper whose file came gets the retrieval of its last decision
+    line, when the command stopped before setting it (finished). A pdfs/<W>.pdf without its text or page image gets them
+    again, but not an old copy. No file is set aside for a new one here: keep() and placed() do that, before or after
+    the line. A run without a pdfs/ folder has nothing to finish, unless its files are in lit's collection."""
+    import lit_runfiles
+    import lit_where
     clear_leftovers(store)
     store.finish_retires()
     if set(store.works()) & set(store.retired()):         # a link or merge stopped before writing works.csv
         lit_merge.merge(store)                             # folds those rows; it never recovers, so no loop
     pdfs = store.run / "pdfs"
-    if not pdfs.is_dir():
+    if not pdfs.is_dir() and not lit_where.of(store).uses:
         return
     calls, retired = store.calls(), store.retired()
     last, line_of = decisions(store, calls), file_lines(calls, retired)
     for wid, row in store.works().items():
         pdf, line = pdfs / f"{wid}.pdf", last.get(wid)
-        settled = confirmed(store, wid, row, line, pdf, calls, retired, line_of)
+        settled = confirmed(store, wid, row, line, calls, retired, line_of)
         if settled:
             if not has_file(settled):
-                take_out(store, wid)
+                take_out(store, wid, line.get("file_sha256"))
             store.set_retrieval(wid, settled)
             print(f"lit: {wid}: a person's confirm stopped part-way; retrieval set to {settled}", file=sys.stderr)
             continue
-        if not pdf.is_file():
-            continue
-        if line and line.get("sha256") and line["outcome"] == "ok" and row["retrieval"] != line_value(line) \
-                and arrived(pdf, line):
-            store.set_retrieval(wid, line_value(line))
-            print(f"lit: {wid}: pdfs/{wid}.pdf came in a command that stopped; retrieval set to {line_value(line)}",
-                  file=sys.stderr)
-        if not any((pdfs / f"{wid}{ext}").exists() for ext in BESIDE):
-            text = lit_pdf.text(pdf)
-            if text is not None and lit_identity.read(text).chars < lit_identity.SCAN_CHARS:
-                lit_pdf.render_first_page(pdf, pdfs / f"{wid}-p1.png")
-            elif text is not None:
-                atomic(pdfs / f"{wid}.txt", lit_pdf.text(pdf, 1, None) or "")
+        value = finished(store, wid, row, line, line_of)
+        if value:
+            store.set_retrieval(wid, value)
+            print(f"lit: {wid}: its PDF came in a command that stopped; retrieval set to {value}", file=sys.stderr)
+        if pdf.is_file() and not any((pdfs / f"{wid}{ext}").exists() for ext in BESIDE) \
+                and lit_runfiles.paper_file(store, wid).old is None:
+            write_beside(pdf, pdfs / f"{wid}.txt", pdfs / f"{wid}-p1.png")
 
 
-def examine(pdf: Path) -> lit_identity.Text | None:
-    """A PDF's pages 1-3 read for the identity check, with a scan's first page rendered beside it (<pdf>.png). None
-    when poppler can't read it, or can't render a scan's first page: unreadable, not a scan."""
+def write_beside(pdf: Path, text: Path, image: Path) -> None:
+    """What goes with a PDF, at the paths given: its whole text (pdftotext -layout), or for a scan its first page as an
+    image. Neither when poppler can't read it. Each is written under a temporary name in its own folder, then
+    renamed."""
+    t = lit_pdf.text(pdf)
+    if t is None:
+        return
+    if lit_identity.read(t).chars >= lit_identity.SCAN_CHARS:
+        atomic(text, lit_pdf.text(pdf, 1, None) or "")
+        return
+    image.parent.mkdir(parents=True, exist_ok=True)
+    tmp = image.with_name(f".keep-{os.getpid()}-{image.name}")
+    try:
+        if lit_pdf.render_first_page(pdf, tmp):
+            os.replace(tmp, image)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def examine(pdf: Path, image: Path | None = None) -> lit_identity.Text | None:
+    """A PDF's pages 1-3 read for the identity check, with a scan's first page rendered at `image`, or beside a
+    temporary copy in the run (<pdf>.png). None when poppler can't read it, or can't render a scan's first page:
+    unreadable, not a scan. For a file in lit's collection the image has a path in the run."""
     text = lit_pdf.text(pdf)
     if text is None:
         return None
     t = lit_identity.read(text)
-    if t.chars < lit_identity.SCAN_CHARS and not lit_pdf.render_first_page(pdf, pdf.with_suffix(".png")):
+    if t.chars < lit_identity.SCAN_CHARS and not lit_pdf.render_first_page(pdf, image or pdf.with_suffix(".png")):
         return None
     return t
 
@@ -257,16 +340,14 @@ def _same(a: Path, b: Path) -> bool:
     return os.path.samefile(a, b) or (a.stat().st_size == b.stat().st_size and sha256(a) == sha256(b))
 
 
-def keep(store, wid: str, tmp: Path, scan: bool) -> None:
-    """Move an examined file into pdfs/<wid>.pdf, with its full text (pdftotext -layout) as <wid>.txt, or a scan's
-    rendered page as <wid>-p1.png. A file already there, with its text and page image, is set aside as <wid>.prev.*,
-    or the next free name (<wid>.prev-2.*, ...: lit never overwrites a copy it set aside; one that already is this file,
-    as a replacement that stopped left it, is used again). It is set aside while it stays in place, then the new one
-    takes its name in one rename, so a crash never leaves the paper without a file. Its old text and page image go
-    before that, so they never stay beside the new file; recover() writes them again for whichever file a crash
-    left."""
+def set_aside(store, wid: str) -> Path | None:
+    """The file under a paper's name, with its text and page image, copied to <wid>.prev.*, or the next free name
+    (<wid>.prev-2.*, ...: lit never overwrites a copy it set aside; one that already is this file, as a replacement that
+    stopped left it, is used again). The PDF stays in place too, for a caller that takes its name in one rename; its
+    text and page image go, so they never stay beside a new file. The PDF's copy; None when no file has the name."""
     pdfs = store.run / "pdfs"
     pdf = pdfs / f"{wid}.pdf"
+    to = None
     if pdf.exists():
         to = next((p.name.removesuffix(".pdf") for p in sorted(pdfs.glob(f"{wid}.prev*.pdf")) if _same(p, pdf)),
                   None) or free_stem(pdfs, wid)
@@ -275,11 +356,87 @@ def keep(store, wid: str, tmp: Path, scan: bool) -> None:
                 _aside(pdfs / f"{wid}{ext}", pdfs / f"{to}{ext}")
     for ext in BESIDE:
         (pdfs / f"{wid}{ext}").unlink(missing_ok=True)
+    return pdfs / f"{to}.pdf" if to else None
+
+
+def free_name(store, wid: str) -> None:
+    """The file under a paper's name in the run, when there is one, set aside as a .prev copy, and the name freed: for a
+    paper whose file is in lit's collection."""
+    aside = set_aside(store, wid)
+    if aside is not None:
+        pdf = store.run / "pdfs" / f"{wid}.pdf"
+        os.replace(pdf, aside)
+        pdf.unlink(missing_ok=True)   # rename() does nothing when both names are one file
+
+
+def move_in(store, wid: str, tmp: Path) -> None:
+    """A file into pdfs/<wid>.pdf, another one that is there set aside first. The new one takes the name in one rename,
+    so a crash never leaves the paper without a file. One that is there with the same bytes (a filing that stopped
+    before its line) is only replaced."""
+    pdf = store.run / "pdfs" / f"{wid}.pdf"
+    if not (pdf.is_file() and _same(pdf, tmp)):
+        set_aside(store, wid)
     os.replace(tmp, pdf)
+
+
+def keep(store, wid: str, tmp: Path, scan: bool) -> None:
+    """Move an examined file into pdfs/<wid>.pdf (move_in), with its full text (pdftotext -layout) as <wid>.txt, or a
+    scan's rendered page as <wid>-p1.png. A crash before that leaves a file without them; recover() writes them
+    again."""
+    pdfs = store.run / "pdfs"
+    pdf = pdfs / f"{wid}.pdf"
+    move_in(store, wid, tmp)
     if scan:
         os.replace(tmp.with_suffix(".png"), pdfs / f"{wid}-p1.png")
     else:
         atomic(pdfs / f"{wid}.txt", lit_pdf.text(pdf, 1, None) or "")
+
+
+def collected(store, wid: str, src: Path, sha: str) -> bool:
+    """A paper's file stored in lit's collection, when the run's project uses it: copied and checked, so `src` stays.
+    False when the file is to be kept in the run instead: in every other project; in a run with a link among its files,
+    of which nothing goes to the collection (lit_collection_runs.run_link); and while the collection has the file's name
+    with other bytes, a copy of another computer that is still arriving, or with bytes that can't be read: lit never
+    writes over it."""
+    import lit_collection_runs
+    import lit_where
+    use = lit_where.need(store)
+    if use.state != lit_where.IN or lit_collection_runs.run_link(store.run) is not None:
+        return False
+    unread = use.answer(sha).state == lit_where.UNREADABLE
+    if unread or use.coll.store(src, sha, "pdf") is None:
+        print(f"lit: {wid}: lit's collection has this file's name" + (
+            ", and it can't be read here" if unread else " with other bytes (another computer's copy, still arriving, "
+            "or one that was changed)") + f": the PDF stays in the run, as pdfs/{wid}.pdf", file=sys.stderr)
+        return False
+    store.stored.add(sha)
+    return True
+
+
+def placed(store, wid: str, src: Path, sha: str, stays: bool = False) -> bool:
+    """A paper's new file put in its place before its line in calls.jsonl is written, in a project that uses lit's
+    collection (collection wiring spec §3.3): stored there; then the file under the paper's name in the run, when there
+    is one, set aside as a .prev copy and its name freed. A file that `stays`, or that can't go there now (collected),
+    moves into the run instead. After a stop before the line, the paper's line still names its older file, which is
+    found under either name. make_text() is for after the line. False in every other project, where keep() moves the
+    file in after its line."""
+    import lit_where
+    if lit_where.need(store).state != lit_where.IN:
+        return False
+    if stays or not collected(store, wid, src, sha):
+        move_in(store, wid, src)
+    else:
+        free_name(store, wid)
+    return True
+
+
+def make_text(store, wid: str, sha: str) -> None:
+    """The text or page image of a file that this command checked against the paper just now and that is in its place
+    (placed), or was in the collection before (lit_collection_fetch). After a stop before this, the next reader makes
+    it (lit_runfiles.beside)."""
+    import lit_runfiles
+    store.looked[wid, sha] = ""                              # not checked against the paper a second time
+    lit_runfiles.beside(store, wid)
 
 
 def settle_pdf(store, dl: Downloader, got: Got, paper: lit_identity.Paper, *, service: str = "download",
@@ -287,8 +444,8 @@ def settle_pdf(store, dl: Downloader, got: Got, paper: lit_identity.Paper, *, se
     """A downloaded PDF examined and checked against its paper: kept, (its retrieval value, "ok"); or set aside in
     pdfs/rejected/, (None, "wrong-paper"), also when a person refused these bytes for the paper, or (None, "error") when
     it is unreadable. Logged either way, with its sha256 and size: a kept file before it moves in, so recover() can
-    finish its filing; a refused one after it moved, so that a stop in between means the URL is asked again and no file
-    is lost."""
+    finish its filing, but after it is in its place in a project that uses lit's collection (placed); a refused one
+    after it moved, so that a stop in between means the URL is asked again and no file is lost."""
     if dl.refused is None:
         dl.refused = refused(store)
     try:
@@ -307,14 +464,18 @@ def settle_pdf(store, dl: Downloader, got: Got, paper: lit_identity.Paper, *, se
             reject(store, paper.wid, got.pdf)
             dl.log(got, paper=paper.wid, outcome="wrong-paper", service=service, note=score.line(), **extra)
             return None, "wrong-paper"
+        in_place = placed(store, paper.wid, got.pdf, got.sha256)
         dl.log(got, paper=paper.wid, service=service, identity=score.identity, by="script", note=score.line(),
                **extra)
-        keep(store, paper.wid, got.pdf, score.scan)
+        if not in_place:
+            keep(store, paper.wid, got.pdf, score.scan)
+        value = value_of(score, dl.purpose)
+        store.set_retrieval(paper.wid, value)
+        if in_place:
+            make_text(store, paper.wid, got.sha256)
     finally:
-        got.pdf.unlink(missing_ok=True)                      # gone already once kept or set aside
+        got.pdf.unlink(missing_ok=True)                      # gone already once kept in the run or set aside
         got.pdf.with_suffix(".png").unlink(missing_ok=True)
-    value = value_of(score, dl.purpose)
-    store.set_retrieval(paper.wid, value)
     return value, "ok"
 
 
